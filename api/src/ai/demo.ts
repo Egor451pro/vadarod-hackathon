@@ -7,6 +7,7 @@ import { randomUUID } from 'node:crypto';
 import type { AiContext, AiProvider, AiResponse } from './interface.js';
 import { formatByn, type AgentUiBlock } from '@vadarod/shared';
 import { formatMinskDateTime } from './dates.js';
+import { bankFailureIntroduction, bankFailureStage, type BankFailureWording } from './bankFailure.js';
 import { explainFromReferences, getKnowledgeReferences, isKnowledgeQuestion } from './knowledge.js';
 import { findSelectedAccount, getPaymentFollowup, rememberPaymentDetails, requestedRecipientAccount } from './paymentContext.js';
 import { buildCashflowCalendar, extractRehearsalFromText } from '../modules/agent/cashflow.js';
@@ -96,7 +97,7 @@ function withWhyButton(blocks: AgentUiBlock[]): AgentUiBlock[] {
   ];
 }
 
-function recoveryActions(userMessage: string): AgentUiBlock {
+function recoveryActions(userMessage: string, stage: ReturnType<typeof bankFailureStage>): AgentUiBlock {
   const retry = userMessage.trim() || 'Покажи все операции';
   return {
     type: 'actions',
@@ -114,12 +115,12 @@ function recoveryActions(userMessage: string): AgentUiBlock {
         style: 'secondary',
         action: { type: 'message', text: 'Покажи баланс' },
       },
-      {
-        id: 'message:Найди платежи за октябрь 2026',
-        label: 'Изменить период',
-        style: 'secondary',
-        action: { type: 'message', text: 'Найди платежи за октябрь 2026' },
-      },
+      ...(stage === 'history' ? [{
+        id: 'message:Покажи все операции',
+        label: 'Все операции',
+        style: 'secondary' as const,
+        action: { type: 'message' as const, text: 'Покажи все операции' },
+      }] : []),
     ],
   };
 }
@@ -128,7 +129,7 @@ export class DemoAiProvider implements AiProvider {
   private readonly bank: BankDataSource;
   private readonly requestBank = new AsyncLocalStorage<BankDataSource>();
 
-  constructor(bank?: BankDataSource) {
+  constructor(bank?: BankDataSource, private readonly chooseFailureWording?: BankFailureWording) {
     this.bank = bank ?? createDrizzleBankDataSource();
   }
 
@@ -155,39 +156,23 @@ export class DemoAiProvider implements AiProvider {
     return fn();
   }
 
-  private bankErrorResponse(
-    err: BankUpstreamError,
-    steps: string[],
-    userMessage: string,
-  ): AiResponse {
-    const onCreate = /POST \/api\/v1\/clients\/\{id\}\/documents/i.test(err.operation);
-    steps.push(`Ошибка банковского API (HTTP ${err.statusCode} / UPSTREAM_ERROR) на шаге: ${err.operation}`);
-    steps.push(`Остановлено на: ${err.operation}`);
-    steps.push('Деньги не отправлялись, черновик не создан');
-    const text = onCreate
-      ? `Остановка посреди цепочки: сервер банка ответил ошибкой на шаге создания документа (${err.operation}). ` +
-        `Уже выполненные шаги сохранены в объяснении. Деньги не отправлялись, черновик не создан.`
-      : err.operation.includes('/balance')
-        ? 'Не удалось получить остаток: банковский сервис ответил ошибкой. Повторите запрос.'
-        : 'Не получил историю платежей: сервер банка ответил ошибкой. Деньги не отправлялись, черновик не создан.';
+  private async bankErrorResponse(err: BankUpstreamError, intent: Intent, userMessage: string): Promise<AiResponse> {
+    const stage = bankFailureStage(err.operation);
+    const introduction = await bankFailureIntroduction(stage, this.chooseFailureWording);
+    const preparingPayment = intent === 'create_payment' || intent === 'repeat_payment';
+    const paymentStatus = preparingPayment ? 'Черновик не создан, деньги не списаны.' : undefined;
+    const steps = stage === 'draft'
+      ? [intent === 'repeat_payment' ? 'Найден предыдущий платёж и подготовлены реквизиты.' : 'Проверены реквизиты получателя и сумма.',
+          'Запрос остановился при сохранении черновика.']
+      : [introduction];
     return {
-      text,
-      blocks: [
-        {
-          type: 'text',
-          text: `Код: UPSTREAM_ERROR (HTTP ${err.statusCode}). Шаг: ${err.operation}.`,
-        },
-        {
-          type: 'explain',
-          steps: [...steps],
-          facts: [`failedStep=${err.operation}`, `httpStatus=${err.statusCode}`, 'paymentSent=false'],
-          assumptions: ['DEMO_MODE: сбой симулирован панелью «Сломай меня» или /bank-500'],
-        },
-        recoveryActions(userMessage),
-      ],
+      text: [introduction, paymentStatus, 'Попробуйте ещё раз позже.'].filter(Boolean).join(' '),
+      blocks: stage === 'draft' || paymentStatus
+        ? [{ type: 'explain', steps, facts: paymentStatus ? [paymentStatus] : [], assumptions: [] }, recoveryActions(userMessage, stage)]
+        : [recoveryActions(userMessage, stage)],
       intent: 'error',
       explainSteps: steps,
-      pendingDocumentId: null,
+      bankFailure: { operation: err.operation, statusCode: err.statusCode },
     };
   }
 
@@ -365,7 +350,7 @@ export class DemoAiProvider implements AiProvider {
         }
       } catch (err) {
         if (err instanceof BankUpstreamError) {
-          return this.bankErrorResponse(err, steps, userMessage);
+          return this.bankErrorResponse(err, bankIntent, userMessage);
         }
 
         steps.push('Не удалось получить данные для ответа');
@@ -407,7 +392,7 @@ export class DemoAiProvider implements AiProvider {
     if (!accs.length) {
       return {
         text: 'По этому клиенту счета в демо-банке не найдены. Проверьте активную организацию в переключателе или запросите операции позже.',
-        blocks: [{ type: 'text', text: 'Счета не найдены в mock API.' }],
+        blocks: [{ type: 'text', text: 'По этому клиенту счета не найдены.' }],
         explainSteps: steps,
       };
     }
@@ -475,7 +460,7 @@ export class DemoAiProvider implements AiProvider {
       };
     }
 
-    steps.push('Поиск операций через bank mock API');
+    steps.push('Поиск в истории операций');
     const dateRange = extractDateRange(userMessage);
     const hint = extractCounterpartyHint(userMessage);
     if (hint) steps.push(`Фильтр по контрагенту: «${hint}»`);
@@ -1485,16 +1470,9 @@ export class DemoAiProvider implements AiProvider {
       blocks: [
         {
           type: 'explain',
-          steps: steps.concat([
-            'Данные получены из таблицы documents (bank mock)',
-            'Балансы — из таблицы accounts',
-            'Запланированные платежи — из scheduled_payments',
-          ]),
+          steps: steps.concat('Проверена история операций банка.'),
           facts: docFacts,
-          assumptions: [
-            'DEMO_MODE: OTP всегда принимается как 000000',
-            'Оператор автоматически переводит статус через 5 сек.',
-          ],
+          assumptions: [],
         },
       ],
       intent: 'explain',

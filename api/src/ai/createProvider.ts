@@ -1,5 +1,6 @@
 import type { Config } from '../config.js';
 import { DemoAiProvider } from './demo.js';
+import { createBankFailureWording } from './bankFailure.js';
 import type { AiProvider } from './interface.js';
 import { DeepSeekAiProvider } from './deepseek.js';
 import { OpenAiCompatibleProvider } from './openai.js';
@@ -13,28 +14,35 @@ export function createAiProvider(
 ): AiProvider {
   const name = (cfg.AI_PROVIDER || 'demo').toLowerCase().trim();
 
+  const failureWording = cfg.DEEPSEEK_API_KEY
+    ? createBankFailureWording('https://api.deepseek.com', cfg.DEEPSEEK_API_KEY, 'deepseek-flash', true)
+    : undefined;
+
   switch (name) {
     case 'demo':
-      return new DemoAiProvider();
+      return new DemoAiProvider(undefined, failureWording);
     case 'deepseek':
       if (!cfg.DEEPSEEK_API_KEY) throw new Error('DEEPSEEK_API_KEY is required for DeepSeek');
       return new DeepSeekAiProvider(cfg.DEEPSEEK_API_KEY);
     case 'openai':
     case 'aiai':
       if (cfg.AI_BASE_URL && cfg.AI_API_KEY) {
+        const model = cfg.AI_MODEL || 'deepseek-v4-pro';
         return new OpenAiCompatibleProvider(
           cfg.AI_BASE_URL,
           cfg.AI_API_KEY,
-          cfg.AI_MODEL || 'deepseek-v4-pro',
+          model,
+          false,
+          failureWording ?? (/deepseek/i.test(model) ? createBankFailureWording(cfg.AI_BASE_URL, cfg.AI_API_KEY, model) : undefined),
         );
       }
       console.warn('[ai] AI_BASE_URL or AI_API_KEY missing, falling back to demo provider.');
-      return new DemoAiProvider();
+      return new DemoAiProvider(undefined, failureWording);
     default:
       console.warn(
         `[ai] Unknown AI_PROVIDER="${cfg.AI_PROVIDER}", falling back to demo. ` +
           'HTTP LLM providers will be registered here later.',
       );
-      return new DemoAiProvider();
+      return new DemoAiProvider(undefined, failureWording);
   }
 }

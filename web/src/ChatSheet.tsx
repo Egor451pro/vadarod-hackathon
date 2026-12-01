@@ -156,15 +156,8 @@ function parseRehearsalAmount(query: string): number | null {
 function buildFaultReply(fault: DemoFault): { text: string; blocks: AgentUiBlock[] } | null {
   if (fault === "bank_500") {
     return {
-      text: "Банк временно вернул ошибку 500. Черновик сохранён, деньги не списаны — попробуйте повторить операцию через минуту.",
-      blocks: [
-        {
-          type: "insight",
-          title: "Временный сбой банка (500)",
-          severity: "critical",
-          body: "Операция заблокирована на стороне АБС до подтверждения. Повторное нажатие не создаст дубль платежа.",
-        },
-      ],
+      text: "Не получилось сохранить черновик платежа. Деньги не списаны. Попробуйте ещё раз позже.",
+      blocks: [],
     };
   }
   if (fault === "ambiguous") {

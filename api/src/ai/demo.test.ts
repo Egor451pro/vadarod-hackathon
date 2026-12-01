@@ -80,12 +80,13 @@ test('a demo fault stops the selected bank call and gives a recovery action', as
   assert.equal(extractDemoBankFault('Покажи платежи на 500 BYN'), undefined);
   const query = extractDemoBankFault('/bank-500 Найди платежи')!;
   const result = await new DemoAiProvider(bank).respond({ ...ctx, simulateBankError: 500 }, query);
-  assert.match(result.text, /Не получил историю платежей/i);
+  assert.match(result.text, /не удалось загрузить историю платежей/i);
   assert.ok(result.blocks.some((block) => block.type === 'actions'));
   assert.ok(result.blocks.some((block) =>
     block.type === 'actions' && block.buttons.some((button) => button.label === 'Повторить'),
   ));
-  assert.equal(result.pendingDocumentId, null);
+  assert.equal(result.pendingDocumentId, undefined);
+  assert.equal(result.bankFailure?.statusCode, 500);
 });
 
 test('session api500 fault returns empty-history recovery copy', async () => {
@@ -93,8 +94,8 @@ test('session api500 fault returns empty-history recovery copy', async () => {
     { ...ctx, demoFaults: { api500: true, searchEmpty: false, slow: false } },
     'Найди платежи Ромашке за ноябрь',
   );
-  assert.match(result.text, /Не получил историю платежей/i);
-  assert.ok(result.explainSteps?.some((step) => /Остановлено на:/u.test(step)));
+  assert.match(result.text, /не удалось загрузить историю платежей/i);
+  assert.ok(result.explainSteps?.some((step) => /историю платежей/u.test(step)));
 });
 
 test('searchEmpty fault yields empty search without calling documents', async () => {
@@ -173,7 +174,8 @@ test('repeat mid-chain api500 finds source then fails on draft create', async ()
   const result = await faultRun;
   assert.equal(created, false);
   assert.match(result.text, /черновик не создан/i);
-  assert.ok(result.explainSteps?.some((step) => /Остановлено на:.*POST/u.test(step)));
+  assert.doesNotMatch(JSON.stringify({ text: result.text, blocks: result.blocks, steps: result.explainSteps }), /UPSTREAM_ERROR|HTTP|\/api\/|\b500\b/u);
+  assert.ok(result.explainSteps?.some((step) => /при сохранении черновика/u.test(step)));
   assert.ok(result.blocks.some((block) =>
     block.type === 'actions' && block.buttons.some((button) => button.label === 'Повторить'),
   ));

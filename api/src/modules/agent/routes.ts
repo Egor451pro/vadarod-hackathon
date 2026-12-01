@@ -90,12 +90,13 @@ function lastExplainFromAi(aiResp: {
   blocks: AgentUiBlock[];
 }) {
   const forecast = aiResp.blocks.find((block) => block.type === 'forecast');
+  const explanation = aiResp.blocks.find((block) => block.type === 'explain');
   return {
     steps: aiResp.explainSteps ?? [],
     intent: aiResp.intent ?? null,
     text: aiResp.text,
-    facts: forecast?.type === 'forecast' ? forecast.facts : undefined,
-    assumptions: forecast?.type === 'forecast' ? forecast.assumptions : undefined,
+    facts: explanation?.facts ?? forecast?.facts,
+    assumptions: explanation?.assumptions ?? forecast?.assumptions,
   };
 }
 
@@ -351,6 +352,10 @@ export async function registerAgentRoutes(app: FastifyInstance) {
       };
 
       const aiResp = await aiProvider.respond(aiCtx, faultQuery ?? text);
+      if (aiResp.bankFailure) {
+        request.log.warn({ code: 'UPSTREAM_ERROR', ...aiResp.bankFailure }, 'Agent bank operation failed');
+      }
+
 
       // Save assistant message
       const [assistantMsg] = await db
@@ -462,7 +467,7 @@ export async function registerAgentRoutes(app: FastifyInstance) {
       if (session.status !== 'awaiting_otp') {
         throw new ApiError(
           'CONFIRMATION_REQUIRED',
-          'Сначала подтвердите платёж (POST /confirm), затем вводите OTP',
+          'Сначала подтвердите платёж в чате, затем введите код подписи',
         );
       }
 
@@ -680,6 +685,10 @@ export async function registerAgentRoutes(app: FastifyInstance) {
       };
 
       const aiResp = await aiProvider.respond(aiCtx, echoText);
+      if (aiResp.bankFailure) {
+        request.log.warn({ code: 'UPSTREAM_ERROR', ...aiResp.bankFailure }, 'Agent bank operation failed');
+      }
+
 
       const [assistantMsg] = await db
         .insert(agentMessages)
@@ -731,16 +740,8 @@ export async function registerAgentRoutes(app: FastifyInstance) {
         steps: explain?.steps?.length
           ? explain.steps
           : ['Нет данных об объяснении для этой сессии'],
-        facts: explain?.facts?.length
-          ? explain.facts
-          : ['Данные получены из bank mock DB'],
-        assumptions: explain?.assumptions?.length
-          ? explain.assumptions
-          : [
-              config.DEMO_MODE
-                ? 'DEMO_MODE активен — реальных транзакций нет'
-                : 'Данные из bank mock; реального OTP-провайдера нет',
-            ],
+        facts: explain?.facts ?? [],
+        assumptions: explain?.assumptions ?? [],
       };
 
       return reply.send({

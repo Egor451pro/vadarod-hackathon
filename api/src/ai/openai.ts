@@ -1,5 +1,6 @@
 import { z } from 'zod';
 import { DemoAiProvider } from './demo.js';
+import type { BankFailureWording } from './bankFailure.js';
 import type { AiContext, AiProvider, AiResponse } from './interface.js';
 import { explainFromReferences, getKnowledgeReferences, isKnowledgeQuestion, knowledgeSources } from './knowledge.js';
 import { detectIntent } from './nlu.js';
@@ -8,14 +9,17 @@ import { getPaymentFollowup, requestedRecipientAccount } from './paymentContext.
 const llmReplySchema = z.object({ text: z.string().trim().min(1).max(4000) });
 
 export class OpenAiCompatibleProvider implements AiProvider {
-  private readonly bank = new DemoAiProvider();
+  private readonly bank: DemoAiProvider;
 
   constructor(
     private readonly baseUrl: string,
     private readonly apiKey: string,
     private readonly model: string,
     private readonly disableThinking = false,
-  ) {}
+    chooseFailureWording?: BankFailureWording,
+  ) {
+    this.bank = new DemoAiProvider(undefined, chooseFailureWording);
+  }
 
   async proactiveOpen(ctx: AiContext): Promise<AiResponse> {
     return this.bank.proactiveOpen(ctx);

@@ -12,6 +12,7 @@ export interface AiResponse {
   pendingDocumentId?: number | null;
   pendingAction?: string;
   explainSteps?: string[];
+  bankFailure?: { operation: string; statusCode: number };
 }
 
 export type DemoFaultFlags = {

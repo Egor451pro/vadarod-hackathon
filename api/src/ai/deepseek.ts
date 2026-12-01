@@ -1,6 +1,7 @@
 import type { AiMessage } from './interface.js';
 import type { Intent } from './demo.js';
 import { OpenAiCompatibleProvider } from './openai.js';
+import { createBankFailureWording } from './bankFailure.js';
 
 const intents: Intent[] = ['balance', 'search_ops', 'expenses', 'repeat_payment', 'create_payment', 'forecast', 'cashflow', 'explain', 'clarify'];
 
@@ -45,6 +46,7 @@ export async function classifyIntent(
 
 export class DeepSeekAiProvider extends OpenAiCompatibleProvider {
   constructor(apiKey: string) {
-    super('https://api.deepseek.com', apiKey, 'deepseek-flash', true);
+    const baseUrl = 'https://api.deepseek.com';
+    super(baseUrl, apiKey, 'deepseek-flash', true, createBankFailureWording(baseUrl, apiKey, 'deepseek-flash', true));
   }
 }
