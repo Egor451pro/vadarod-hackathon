@@ -33,12 +33,12 @@ export function Blocks({ blocks, disabled, onConfirm, onCancel, onOtp, onUiActio
   );
 
   function fireButton(button: AgentUiButton) {
-    if (button.action.type === "confirm" && onConfirm) {
-      onConfirm();
+    if (button.action.type === "confirm") {
+      onConfirm?.();
       return;
     }
-    if (button.action.type === "cancel" && onCancel) {
-      onCancel();
+    if (button.action.type === "cancel") {
+      onCancel?.();
       return;
     }
     onUiAction?.({ actionId: button.id, action: button.action });
@@ -169,12 +169,18 @@ export function Blocks({ blocks, disabled, onConfirm, onCancel, onOtp, onUiActio
             </strong>
           </section>
         );
-      case "actions":
+      case "actions": {
+        const buttons = block.buttons.filter(({ action }) => {
+          if (action.type === "confirm") return Boolean(onConfirm);
+          if (action.type === "cancel") return Boolean(onCancel);
+          return true;
+        });
+        if (buttons.length === 0) return null;
         return (
           <section className="block" key={key}>
             {block.title && <h3>{block.title}</h3>}
             <div className="chat-actions genui-actions">
-              {block.buttons.map((button) => (
+              {buttons.map((button) => (
                 <button
                   key={button.id}
                   type="button"
@@ -188,6 +194,7 @@ export function Blocks({ blocks, disabled, onConfirm, onCancel, onOtp, onUiActio
             </div>
           </section>
         );
+      }
       case "chart":
         return <ChartBlock key={key} title={block.title} kind={block.kind} series={block.series} unit={block.unit} />;
       case "calendar_cashflow":

@@ -187,14 +187,7 @@ export function ChatSheet({ token, onClose }: Props) {
 
   function onUiAction(event: UiActionEvent) {
     if (!sessionId || blocked) return;
-    if (event.action.type === "confirm") {
-      onConfirm();
-      return;
-    }
-    if (event.action.type === "cancel") {
-      onCancel();
-      return;
-    }
+    if (event.action.type === "confirm" || event.action.type === "cancel") return;
     const payload = event.action.type === "message"
       ? { ...(event.payload ?? {}), text: event.action.text }
       : event.action.type === "ui"
