@@ -1,0 +1,24 @@
+node_modules/
+dist/
+build/
+.env
+.env.local
+*.log
+.DS_Store
+uploads/
+coverage/
+.turbo/
+*.tsbuildinfo
+web/dist/
+api/dist/
+packages/shared/dist/
+~$*.docx
+~$ *
+.vscode/
+.idea/
+
+# Local hackathon materials (keep on disk, do not publish)
+Хакатон/
+ТЗ на Хакатон_v2.docx
+Татьяна Ставпец.pdf
+READMEпримердругогопроекта.md
