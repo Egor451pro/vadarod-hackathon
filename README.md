@@ -315,8 +315,12 @@ Demo-агент отдаёт generative UI сам: расходы → `chart`+`o
 
 ### Контракт для голосового модуля
 
-Голосовым взаимодействием занимается другой член команды. Точка встраивания —
-`web/src/voice/VoicePort.ts`. Final transcript **не** ходит в agent API напрямую:
+Голосовым взаимодействием занимается другой член команды. Рабочий путь чата —
+`BrowserVoice` → `POST /voice/transcribe|tts` (прокси на `VOICE_SERVICE_URL`).
+Клиент пишет Opus/webm с noise suppression; API шлёт файл с расширением,
+`language=ru` и banking `prompt` (Да/Нет, баланс, платёж…). Если upstream эти
+поля игнорирует, качество STT правится на стороне ASR-сервиса.
+Точка контракта — `web/src/voice/VoicePort.ts`. Final transcript **не** ходит в agent API напрямую:
 его роутит `ChatSheet` (cancel / confirm / message) через те же busy-guards, что
 кнопки. STT/TTS реализуют только `VoicePort`.
 
@@ -426,6 +430,8 @@ Web: phone-shell главной «Рахунак» + FAB чата.
 | `DEMO_MODE` | нет | `true` — OTP `000000`, упрощённый вход |
 | `AI_PROVIDER` | да для агента | Идентификатор провайдера в защищённом контуре |
 | `AI_*` | по провайдеру | URL / ключ / модель — только на сервере |
+| `VOICE_SERVICE_URL` | для голоса | Базовый URL внешнего STT/TTS (`/transcribe`, `/tts`) |
+| `VOICE_SERVICE_TOKEN` | нет | Bearer для voice upstream |
 | `PORT` | нет | Порт API, по умолчанию `3000` |
 | `WEB_ORIGIN` | нет | CORS для `web/` |
 
