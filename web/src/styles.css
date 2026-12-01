@@ -6,6 +6,7 @@
   --ink: #172a26;
   --muted: #566a63;
   --line: #dce7e1;
+  --account-bg: #263d40;
   --nav-bg: #1d2729;
   --nav-label: #bac8c5;
   font-family: "Segoe UI", system-ui, sans-serif;
@@ -73,12 +74,12 @@ select:focus-visible {
   display: flex;
   align-items: center;
   gap: 8px;
-  padding: max(14px, env(safe-area-inset-top)) 16px 12px;
+  padding: max(6px, env(safe-area-inset-top)) 12px 4px;
+  background: var(--account-bg);
 }
 
 .avatar,
 .icon-btn,
-.account-icon,
 .operation-icon {
   display: grid;
   place-items: center;
@@ -89,14 +90,20 @@ select:focus-visible {
 }
 
 .avatar {
-  background: #cceadd;
-  color: var(--teal-deep);
+  background: #ebf1ef;
+  color: var(--account-bg);
+  width: 36px;
+  height: 36px;
+  border-radius: 50%;
 }
 
 .icon-btn {
   border: 0;
-  background: #e5eeea;
-  color: var(--muted);
+  background: #ffffff19;
+  color: #f0f5f4;
+  width: 36px;
+  height: 36px;
+  border-radius: 50%;
 }
 
 .client-picker {
@@ -110,7 +117,7 @@ select:focus-visible {
   top: 4px;
   left: 8px;
   pointer-events: none;
-  color: var(--muted);
+  color: #c6d6d5;
   font-size: 11px;
   font-weight: 600;
 }
@@ -121,7 +128,7 @@ select:focus-visible {
   top: 18px;
   width: 16px;
   height: 16px;
-  color: var(--teal-deep);
+  color: #e2eeed;
   pointer-events: none;
 }
 
@@ -133,7 +140,8 @@ select:focus-visible {
   border-radius: 8px;
   padding: 15px 20px 0 8px;
   background: transparent;
-  color: var(--ink);
+  color: white;
+  color-scheme: dark;
   font-size: 14px;
   font-weight: 700;
   text-overflow: ellipsis;
@@ -143,38 +151,35 @@ select:focus-visible {
 .scroll {
   overflow: auto;
   overscroll-behavior: contain;
-  padding: 4px 16px 12px;
+  padding: 0 12px 8px;
 }
 
 .account-card {
-  padding: 16px;
-  border-radius: 22px;
-  background: linear-gradient(140deg, #233e44, #176159);
+  margin-inline: -12px;
+  padding: 6px 12px 12px;
+  background: var(--account-bg);
   color: white;
+  text-align: center;
 }
 
 .account-heading {
   display: flex;
-  justify-content: space-between;
-  align-items: start;
-  gap: 8px;
+  align-items: center;
+  justify-content: center;
+  flex-wrap: wrap;
+  gap: 4px 8px;
 }
 
-.account-heading p,
 .account-status {
   margin: 0;
   color: #d0e9df;
-  font-size: 13px;
+  font-size: 12px;
 }
 
 .account-heading h1 {
-  margin: 4px 0 0;
-  font-size: 21px;
-  line-height: 1.2;
-}
-
-.account-icon {
-  background: #ffffff20;
+  margin: 0;
+  font-size: 14px;
+  line-height: 1.25;
 }
 
 .account-picker {
@@ -183,8 +188,8 @@ select:focus-visible {
   min-height: 44px;
   padding: 0 8px;
   border: 1px solid #ffffff50;
-  border-radius: 12px;
-  background: #254f4c;
+  border-radius: 7px;
+  background: #344c4e;
   color: #fff;
   font-size: 13px;
   cursor: pointer;
@@ -195,14 +200,14 @@ select:focus-visible {
 }
 
 .account-details {
-  margin: 8px 0 12px;
+  margin: 0 0 8px;
 }
 
 .iban-row {
   min-height: 28px;
   display: flex;
   align-items: center;
-  justify-content: space-between;
+  justify-content: center;
   gap: 4px;
 }
 
@@ -245,10 +250,9 @@ select:focus-visible {
 }
 
 .balance {
-  margin-top: 6px;
-  font-size: clamp(29px, 9vw, 37px);
-  font-weight: 750;
-  letter-spacing: -0.045em;
+  font-size: clamp(24px, 7vw, 30px);
+  font-weight: 700;
+  letter-spacing: -0.02em;
   font-variant-numeric: tabular-nums;
   overflow-wrap: anywhere;
 }
@@ -280,7 +284,17 @@ select:focus-visible {
   font-weight: 600;
 }
 
+.account-actions {
+  grid-template-columns: repeat(4, minmax(0, 1fr));
+  gap: 4px;
+}
+
 .account-actions button {
+  flex-direction: column;
+  gap: 4px;
+  padding: 4px 0;
+  border-radius: 7px;
+  font-size: 10px;
   color: #e1f4ec;
   background: #ffffff20;
 }
@@ -292,13 +306,14 @@ select:focus-visible {
 }
 
 .quick {
-  margin: 10px 0 12px;
+  margin: 8px 0;
 }
 
 .quick button {
-  min-height: 48px;
+  min-height: 44px;
+  border-radius: 8px;
   background: var(--card);
-  color: var(--teal-deep);
+  color: var(--ink);
   box-shadow: 0 0 0 1px var(--line);
 }
 
@@ -339,10 +354,10 @@ select:focus-visible {
   align-items: flex-start;
   justify-content: space-between;
   gap: 4px;
-  min-height: 84px;
+  min-height: 78px;
   padding: 8px 10px;
   border-radius: 12px;
-  background: linear-gradient(145deg, #155b65, #176d65);
+  background: #21606b;
   color: #fff;
   scroll-snap-align: start;
   font-size: 13px;
@@ -351,11 +366,11 @@ select:focus-visible {
 }
 
 .promo-card:nth-child(2) {
-  background: linear-gradient(145deg, #373b65, #625079);
+  background: #4a566d;
 }
 
 .promo-card:nth-child(3) {
-  background: linear-gradient(145deg, #164f48, #337655);
+  background: #2a6959;
 }
 
 .home .promo-card svg {
@@ -371,13 +386,13 @@ select:focus-visible {
 .operations {
   background: var(--card);
   border: 1px solid var(--line);
-  border-radius: 20px;
-  padding: 12px;
+  border-radius: 11px;
+  padding: 10px;
 }
 
 .operations-heading h2 {
   margin: 0;
-  font-size: 18px;
+  font-size: 14px;
   line-height: 1.3;
 }
 
@@ -386,23 +401,18 @@ select:focus-visible {
   font-size: 12px;
 }
 
-.operations-heading .operations-demo-note {
-  display: block;
-  margin-top: 4px;
-}
-
 .tabs {
   display: grid;
   grid-template-columns: 0.75fr 1.2fr 1fr;
   gap: 4px;
-  margin: 12px 0 6px;
+  margin: 8px 0 4px;
   padding: 4px;
   background: #eaf1ed;
   border-radius: 12px;
 }
 
 .tab {
-  min-height: 40px;
+  min-height: 34px;
   padding: 4px;
   border: 0;
   border-radius: 8px;
@@ -516,10 +526,10 @@ select:focus-visible {
   margin: 4px 16px 10px 0;
   display: grid;
   place-items: center;
-  width: 56px;
-  height: 56px;
+  width: 44px;
+  height: 44px;
   border: 1px solid #b6d6cc;
-  border-radius: 18px;
+  border-radius: 50%;
   color: var(--teal-deep);
   background: var(--card);
   box-shadow: 0 4px 12px #163a3020;
@@ -531,26 +541,9 @@ select:focus-visible {
   height: 24px;
 }
 
-.fab-label {
-  position: absolute;
-  right: 64px;
-  white-space: nowrap;
-  background: #e0efe8;
-  color: var(--teal-deep);
-  font-size: 11px;
-  font-weight: 650;
-  letter-spacing: 0.01em;
-  padding: 6px 10px;
-  border-radius: 999px;
-}
-
 .fab:disabled {
   opacity: 0.5;
   cursor: default;
-}
-
-.fab:disabled .fab-label {
-  opacity: 0.85;
 }
 
 .muted {

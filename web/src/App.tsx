@@ -147,10 +147,7 @@ export function App() {
         <main className="scroll">
           <section className="account-card" aria-labelledby="account-heading">
             <div className="account-heading">
-              <div>
-                <p>Текущий расчётный счёт</p>
-                <h1 id="account-heading">{accounts.length > 1 ? "Мои счета" : "Основной"}</h1>
-              </div>
+              <h1 id="account-heading">Расчётный счёт</h1>
               {accounts.length > 1 ? (
                 <select
                   className="account-picker"
@@ -169,9 +166,7 @@ export function App() {
                     </option>
                   ))}
                 </select>
-              ) : (
-                <span className="account-icon"><HomeIcon name="wallet" /></span>
-              )}
+              ) : null}
             </div>
 
             <div className="account-details" aria-live="polite">
@@ -196,8 +191,10 @@ export function App() {
             </div>
 
             <div className="account-actions">
+              <button type="button" disabled><HomeIcon name="wallet" /> Карты</button>
               <button type="button" disabled><HomeIcon name="details" /> Реквизиты</button>
               <button type="button" disabled><HomeIcon name="document" /> Выписка</button>
+              <button type="button" disabled><HomeIcon name="info" /> Ограничения</button>
             </div>
           </section>
 
@@ -238,7 +235,6 @@ export function App() {
             <div className="operations-heading">
               <h2 id="operations-heading">Операции по счетам</h2>
               <span>По всем счетам</span>
-              <span className="operations-demo-note">В демо доступны только исходящие платежи.</span>
             </div>
             <div className="tabs" role="group" aria-label="Тип операций">
               {operationFilters.map(({ id, label }) => (
@@ -297,7 +293,6 @@ export function App() {
           onClick={() => setChatOpen(true)}
         >
           <HomeIcon name="chat" />
-          <span className="fab-label">ИИ агент</span>
         </button>
 
         <nav className="bottom-nav" aria-label="Основное меню">
