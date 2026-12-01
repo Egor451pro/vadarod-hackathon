@@ -378,3 +378,42 @@ test('forecast respects horizon, currency, receipts and conversational refinemen
   const reply = await provider.respond({ ...ctx, lastResult: { ...lastResult, steps: ['Проверен план'], facts: ['Осталось 700 BYN'] } }, 'почему?');
   assert.deepEqual(reply.blocks, [{ type: 'explain', steps: ['Проверен план'], facts: ['Осталось 700 BYN'], assumptions: [] }]);
 });
+
+test('keeps session memory for short follow-ups after balance', async () => {
+  const payer = {
+    iban: 'BY02BPSB30121962750139330010',
+    clientId: 1,
+    currencyCode: '933',
+    currencyAlpha: 'BYN',
+    balance: '24950.00',
+  };
+  const provider = new DemoAiProvider({
+    ...bank,
+    getAccounts: async () => [payer],
+    getDocuments: async () => [],
+  });
+  const balance = await provider.respond(ctx, 'сколько у меня денег');
+  assert.equal(balance.intent, 'balance');
+
+  const history = [
+    { role: 'user' as const, text: 'сколько у меня денег' },
+    { role: 'assistant' as const, text: balance.text },
+  ];
+  const followup = await provider.respond({ ...ctx, history }, 'а теперь');
+  assert.equal(followup.intent, 'clarify');
+  assert.match(followup.text, /После баланса/u);
+  assert.doesNotMatch(followup.text, /юрисдикц/iu);
+
+  let expensesRead = false;
+  const expenseProvider = new DemoAiProvider({
+    ...bank,
+    getAccounts: async () => [payer],
+    getDocuments: async () => {
+      expensesRead = true;
+      return [];
+    },
+  });
+  const expenses = await expenseProvider.respond({ ...ctx, history }, 'а теперь расходы');
+  assert.equal(expenses.intent, 'expenses');
+  assert.equal(expensesRead, true);
+});

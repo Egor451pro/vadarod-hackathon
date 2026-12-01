@@ -7,7 +7,10 @@ import {
   extractDateRange,
   extractPaymentParams,
   extractPercentAdjustment,
+  isVagueContinuation,
+  lastBankingUserIntent,
   matchesCounterparty,
+  resolveFollowupIntent,
 } from './nlu.js';
 
 test('asks for missing payment fields and preserves spoken negative amounts', () => {
@@ -88,4 +91,20 @@ test('separates spending, hypothetical payments, general questions and instructi
     ['Покажи мои переводы', 'search_ops'],
     ['Повтори последний платёж', 'repeat_payment'],
   ]) assert.equal(detectIntent(query!), intent, query);
+});
+
+test('remembers last banking intent and resolves short follow-ups', () => {
+  const history = [
+    { role: 'user' as const, text: 'сколько у меня денег' },
+    { role: 'assistant' as const, text: 'Остаток 44780 BYN' },
+  ];
+  assert.equal(lastBankingUserIntent(history), 'balance');
+  assert.equal(detectIntent('а теперь'), 'clarify');
+  assert.equal(resolveFollowupIntent('а теперь', history), null);
+  assert.equal(isVagueContinuation('а теперь'), true);
+  assert.equal(detectIntent('а теперь расходы'), 'expenses');
+  assert.equal(resolveFollowupIntent('а теперь расходы', history), null);
+  assert.equal(detectIntent('а календарь'), 'cashflow');
+  assert.equal(isVagueContinuation('Покажи баланс'), false);
+  assert.equal(isVagueContinuation('дальше'), true);
 });

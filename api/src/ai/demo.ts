@@ -4,7 +4,7 @@
  */
 import { AsyncLocalStorage } from 'node:async_hooks';
 import { randomUUID } from 'node:crypto';
-import type { AiContext, AiProvider, AiResponse } from './interface.js';
+import type { AiContext, AiMessage, AiProvider, AiResponse } from './interface.js';
 import { formatByn, type AgentUiBlock } from '@vadarod/shared';
 import { formatMinskDate, formatMinskDateTime, minskIsoDay } from './dates.js';
 import { addDays, calculateRunway, HISTORY_DAYS, runwayOptions } from './runway.js';
@@ -30,7 +30,10 @@ import {
   extractDateRange,
   extractPaymentParams,
   extractPercentAdjustment,
+  isVagueContinuation,
+  lastBankingUserIntent,
   matchesCounterparty,
+  resolveFollowupIntent,
 } from './nlu.js';
 
 export type Intent =
@@ -308,9 +311,16 @@ export class DemoAiProvider implements AiProvider {
 
   async respond(ctx: AiContext, userMessage: string, requestedIntent?: Intent): Promise<AiResponse> {
     const continuation = analyticalFollowup(userMessage, ctx.lastResult);
-    const intent = continuation?.intent ?? requestedIntent ?? detectIntent(userMessage);
     if (continuation) userMessage = continuation.query;
-    if (!continuation && !requestedIntent && intent !== 'runway' && isKnowledgeQuestion(userMessage, ctx.history)) {
+    const intent = continuation?.intent
+      ?? requestedIntent
+      ?? resolveFollowupIntent(userMessage, ctx.history)
+      ?? detectIntent(userMessage);
+    const skipKnowledge = !continuation
+      && intent === 'clarify'
+      && isVagueContinuation(userMessage)
+      && Boolean(lastBankingUserIntent(ctx.history));
+    if (!continuation && !requestedIntent && !skipKnowledge && intent !== 'runway' && isKnowledgeQuestion(userMessage, ctx.history)) {
       return explainFromReferences(getKnowledgeReferences(userMessage, ctx.history));
     }
     const steps: string[] = [];
@@ -365,7 +375,7 @@ export class DemoAiProvider implements AiProvider {
           case 'explain':
             return this.handleExplain(effectiveCtx);
           default:
-            return this.handleClarify(userMessage, steps);
+            return this.handleClarify(userMessage, steps, effectiveCtx.history);
         }
       } catch (err) {
         if (err instanceof BankUpstreamError) {
@@ -1633,10 +1643,24 @@ export class DemoAiProvider implements AiProvider {
     };
   }
 
-  private handleClarify(_userMessage: string, steps: string[]): AiResponse {
-    steps.push('Не удалось определить однозначный запрос — предложено уточнение');
+  private handleClarify(_userMessage: string, steps: string[], history: AiMessage[] = []): AiResponse {
+    const last = lastBankingUserIntent(history);
+    const text = last === 'balance'
+      ? 'После баланса могу разобрать расходы, операции или подготовить повтор платежа. Что сделаем?'
+      : last === 'expenses'
+        ? 'После расходов могу показать операции, баланс или подготовить платёж. Уточните следующий шаг.'
+        : last === 'search_ops'
+          ? 'Могу уточнить поиск, показать баланс или расходы, либо подготовить повтор платежа.'
+          : last === 'forecast' || last === 'runway' || last === 'cashflow'
+            ? 'Продолжим с прогнозом или календарём — либо перейдём к балансу, расходам или платежу. Что нужно?'
+            : last === 'create_payment' || last === 'repeat_payment'
+              ? 'Уточните получателя и сумму или выберите действие ниже — могу также показать баланс и операции.'
+              : 'Уточните запрос. Могу показать баланс, расходы, операции, прогноз или подготовить платёж (укажите получателя и сумму).';
+    steps.push(last
+      ? `Короткое уточнение в контексте последнего запроса (${last})`
+      : 'Не удалось определить однозначный запрос — предложено уточнение');
     return {
-      text: 'Уточните запрос. Могу показать баланс, расходы, операции, прогноз или подготовить платёж (укажите получателя и сумму).',
+      text,
       blocks: [
         {
           type: 'actions',

@@ -2,6 +2,7 @@ import { isRunwayQuestion } from '@vadarod/shared';
 import { minskIsoDay } from './dates.js';
 import type { AiContext } from './interface.js';
 import type { Intent } from './demo.js';
+import type { AiMessage } from './interface.js';
 
 export type DateRange = {
   from?: string;
@@ -122,6 +123,53 @@ export function detectIntent(text: string): Intent {
     return 'search_ops';
   }
   return 'clarify';
+}
+
+const FOLLOWUP_PREFIX = /^(?:а\s+)?(?:теперь|ещё|еще|дальше|потом)(?!\p{L})[,:!?.\s]*/iu;
+
+/** Last clear banking/user intent from session history (skips vague clarify turns). */
+export function lastBankingUserIntent(history: AiMessage[]): Intent | null {
+  for (let i = history.length - 1; i >= 0; i -= 1) {
+    const message = history[i]!;
+    if (message.role !== 'user') continue;
+    const intent = detectIntent(message.text);
+    if (intent !== 'clarify') return intent;
+  }
+  return null;
+}
+
+/**
+ * Resolve short continuations like «а теперь расходы» against detectIntent after
+ * stripping a follow-up prefix. Bare «а теперь» returns null (caller should clarify in context).
+ */
+export function resolveFollowupIntent(text: string, _history: AiMessage[]): Intent | null {
+  const trimmed = text.trim();
+  if (!trimmed || detectIntent(trimmed) !== 'clarify') return null;
+
+  const stripped = trimmed.replace(FOLLOWUP_PREFIX, '').trim();
+  if (stripped) {
+    const again = detectIntent(stripped);
+    if (again !== 'clarify') return again;
+  }
+
+  const afterA = /^а\s+(.+)$/iu.exec(trimmed)?.[1]?.trim();
+  if (afterA) {
+    const again = detectIntent(afterA);
+    if (again !== 'clarify') return again;
+  }
+
+  return null;
+}
+
+/** True for short continuations that need session context, not a fresh LLM topic ask. */
+export function isVagueContinuation(text: string): boolean {
+  const trimmed = text.trim();
+  if (!trimmed || detectIntent(trimmed) !== 'clarify') return false;
+  if (resolveFollowupIntent(trimmed, [])) return false;
+  const withoutPrefix = trimmed.replace(FOLLOWUP_PREFIX, '').trim();
+  if (FOLLOWUP_PREFIX.test(trimmed) && !withoutPrefix) return true;
+  return trimmed.split(/\s+/u).length <= 3
+    && /^(?:а|и|ну|так|ок|хорошо|дальше|ещё|еще|потом|теперь)(?!\p{L})/iu.test(trimmed);
 }
 
 /** Relative amount tweak for repeat payments: +10%, «на 10% больше». */

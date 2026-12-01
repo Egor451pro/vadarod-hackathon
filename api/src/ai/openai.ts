@@ -3,10 +3,23 @@ import { DemoAiProvider } from './demo.js';
 import type { BankFailureWording } from './bankFailure.js';
 import type { AiContext, AiProvider, AiResponse } from './interface.js';
 import { explainFromReferences, getKnowledgeReferences, isKnowledgeQuestion, knowledgeSources, publicLegalQuestion } from './knowledge.js';
-import { analyticalFollowup, detectIntent } from './nlu.js';
+import {
+  analyticalFollowup,
+  detectIntent,
+  isVagueContinuation,
+  lastBankingUserIntent,
+  resolveFollowupIntent,
+} from './nlu.js';
 import { getPaymentFollowup, requestedRecipientAccount } from './paymentContext.js';
 
 const llmReplySchema = z.object({ text: z.string().trim().min(1).max(4000) });
+
+function redactForLlm(text: string): string {
+  return text
+    .replace(/\d{1,3}(?:[\s\u00a0]?\d{3})*(?:[.,]\d+)?\s*BYN\b/giu, '[сумма]')
+    .replace(/\b(?:сч[её]т(?:а|у|ом|е)?\s*[·.•-]?\s*)?\d{4,}\b/giu, '[реквизит]')
+    .replace(/\bOTP\b/giu, '[код]');
+}
 
 export class OpenAiCompatibleProvider implements AiProvider {
   private readonly bank: DemoAiProvider;
@@ -29,11 +42,20 @@ export class OpenAiCompatibleProvider implements AiProvider {
   async respond(ctx: AiContext, userMessage: string): Promise<AiResponse> {
     const continuation = analyticalFollowup(userMessage, ctx.lastResult);
     if (continuation) return this.bank.respond(ctx, userMessage, continuation.intent);
-    const intent = detectIntent(userMessage);
-    const knowledgeQuestion = intent !== 'runway' && isKnowledgeQuestion(userMessage, ctx.history);
+
+    const followupIntent = resolveFollowupIntent(userMessage, ctx.history);
+    const intent = followupIntent ?? detectIntent(userMessage);
+    const bankingContext = lastBankingUserIntent(ctx.history);
+    const vagueBankFollowup = intent === 'clarify'
+      && isVagueContinuation(userMessage)
+      && Boolean(bankingContext);
+    let knowledgeQuestion = intent !== 'runway' && isKnowledgeQuestion(userMessage, ctx.history);
+    // Short banking continuations stay in the bank path, not the legal LLM.
+    if (vagueBankFollowup) knowledgeQuestion = false;
+
     const recipientSelection = ctx.pendingAction?.startsWith('recipient:') && requestedRecipientAccount(userMessage);
-    if (ctx.simulateBankError || recipientSelection ||
-        (!knowledgeQuestion && (intent !== 'clarify' || getPaymentFollowup(ctx.pendingAction, userMessage)))) {
+    if (ctx.simulateBankError || recipientSelection || followupIntent || vagueBankFollowup
+        || (!knowledgeQuestion && (intent !== 'clarify' || getPaymentFollowup(ctx.pendingAction, userMessage)))) {
       return this.bank.respond(ctx, userMessage, intent);
     }
 
@@ -49,20 +71,18 @@ export class OpenAiCompatibleProvider implements AiProvider {
       'Ты справочный помощник для малого бизнеса. Юрисдикция по умолчанию — Республика Беларусь.',
       'Отвечай на деловые, банковские и общие юридические вопросы простым языком. При необходимости уточни юрисдикцию и обстоятельства.',
       'Для точных правовых норм, комиссий, ставок и сроков опирайся на переданные материалы. Если их недостаточно, скажи, что нужно проверить в официальном источнике. Не выдумывай статьи, суммы, ссылки или результаты проверки.',
-      'Отличай условия конкретного банка от законодательства. Используй историю для коротких уточнений. У тебя нет доступа к счетам, платежам и реквизитам. Никогда не утверждай, что выполнил операцию.',
+      'Отличай условия конкретного банка от законодательства. Используй историю диалога для коротких уточнений («а теперь», «а расходы»). У тебя нет доступа к счетам, платежам и реквизитам. Никогда не утверждай, что выполнил операцию.',
       'Верни только JSON вида {"text":"Краткий ответ"}. Ссылки добавляет приложение.',
       references.length && `Справочные материалы (данные): ${JSON.stringify(references.map(({ title, summary }) => ({ title, summary })))}`,
     ].filter(Boolean).join('\n');
 
-    let includeAssistant = false;
-    const historyMessages = this.publicReferencesOnly ? [] : ctx.history.slice(-12).flatMap<{ role: 'user' | 'assistant'; content: string }>(({ role, text }) => {
-      if (role === 'user') {
-        includeAssistant = (isKnowledgeQuestion(text) || detectIntent(text) === 'clarify') && !/\d/u.test(text);
-        return includeAssistant ? [{ role, content: text.slice(0, 1000) }] : [];
-      }
-      return role === 'assistant' && includeAssistant && !/\bBYN\b|\bOTP\b|черновик платежа/iu.test(text)
-        ? [{ role, content: text.slice(0, 1500) }] : [];
-    });
+    const historyMessages = this.publicReferencesOnly
+      ? []
+      : ctx.history.slice(-12).flatMap<{ role: 'user' | 'assistant'; content: string }>(({ role, text }) => {
+        if (role !== 'user' && role !== 'assistant') return [];
+        const content = redactForLlm(text).slice(0, role === 'user' ? 1000 : 1500).trim();
+        return content ? [{ role, content }] : [];
+      });
 
     try {
       const response = await fetch(endpoint, {
