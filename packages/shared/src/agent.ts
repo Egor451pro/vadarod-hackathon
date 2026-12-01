@@ -24,6 +24,7 @@ export const agentUiBlockSchema = z.discriminatedUnion("type", [
   z.object({
     type: z.literal("payment_draft"),
     documentId: z.number().optional(),
+    sourceOperation: z.object({ id: z.number(), date: z.string().optional() }).optional(),
     requisites: z.record(z.string()),
     needsConfirmation: z.boolean(),
   }),

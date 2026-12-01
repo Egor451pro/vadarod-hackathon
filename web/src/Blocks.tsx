@@ -1,5 +1,5 @@
 import { useState } from "react";
-import { formatByn, type AgentUiBlock } from "@vadarod/shared";
+import { documentStatusIds, formatByn, type AgentUiBlock } from "@vadarod/shared";
 
 type Props = {
   blocks: AgentUiBlock[];
@@ -28,11 +28,11 @@ export function Blocks({ blocks, disabled, onConfirm, onCancel, onOtp }: Props) 
               <ul className="chat-operations">
                 {block.items.map((item) => (
                   <li key={item.id}>
-                    <strong>{item.counterparty || `Операция #${item.id}`}</strong>
+                    <strong>{item.counterparty || "Платёж"}</strong>
                     {item.amount && <span className="chat-amount">{formatByn(item.amount)}</span>}
-                    {item.date && <div className="muted">{item.date}</div>}
+                    <div className="muted">Операция №{item.id}{item.date ? ` · ${item.date}` : ""}</div>
                     {item.purpose && <div>{item.purpose}</div>}
-                    {item.source && <small className="muted">Источник — {item.source}</small>}
+                    {item.source && <small className="muted">Источник — {item.source === "bank.mock/documents" ? "Демо-банк" : item.source}</small>}
                   </li>
                 ))}
               </ul>
@@ -43,6 +43,12 @@ export function Blocks({ blocks, disabled, onConfirm, onCancel, onOtp }: Props) 
         return (
           <section className="block" key={key}>
             <h3>Черновик платежа</h3>
+            {block.sourceOperation && (
+              <p className="chat-source">
+                <strong>Исходная операция №{block.sourceOperation.id}</strong>
+                {block.sourceOperation.date && <span>от {block.sourceOperation.date}</span>}
+              </p>
+            )}
             <dl className="chat-requisites">
               {Object.entries(block.requisites).map(([label, value]) => (
                 <div key={label}>
@@ -85,6 +91,7 @@ export function Blocks({ blocks, disabled, onConfirm, onCancel, onOtp }: Props) 
       case "confirm_prompt":
         return onConfirm ? (
           <section className="block" key={key}>
+            <h3>Ожидает подтверждения</h3>
             <p>{block.message}</p>
             <div className="chat-actions">
               <button className="primary" type="button" onClick={onConfirm} disabled={disabled}>Подтвердить платёж</button>
@@ -100,7 +107,11 @@ export function Blocks({ blocks, disabled, onConfirm, onCancel, onOtp }: Props) 
         return (
           <section className="block" key={key}>
             <h3>Почему такой результат</h3>
-            {block.steps.length > 0 && <ol>{block.steps.map((step, i) => <li key={i}>{step}</li>)}</ol>}
+            {block.steps.length > 0 && (
+              <ol className="chat-steps" aria-label="Шаги агента">
+                {block.steps.map((step, i) => <li key={i}>{step}</li>)}
+              </ol>
+            )}
             <ExplanationDetails facts={block.facts} assumptions={block.assumptions} />
           </section>
         );
@@ -117,7 +128,14 @@ export function Blocks({ blocks, disabled, onConfirm, onCancel, onOtp }: Props) 
         return (
           <section className="block" key={key}>
             <h3>Платёж №{block.document.id}</h3>
-            <strong role="status">{block.document.status.name}</strong>
+            <p className="muted">Статус банка</p>
+            <strong
+              className="chat-bank-status"
+              data-executed={block.document.status.id === documentStatusIds.executed}
+              role="status"
+            >
+              {block.document.status.name}
+            </strong>
           </section>
         );
     }
@@ -149,6 +167,7 @@ function OtpBlock({ message, onOtp, disabled, cancel }: {
       event.preventDefault();
       if (valid && !disabled) onOtp(code);
     }}>
+      <h3>Ожидает одноразовый код</h3>
       <label>
         <span>{message}</span>
         <input
