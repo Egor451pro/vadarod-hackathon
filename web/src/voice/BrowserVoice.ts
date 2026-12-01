@@ -1,4 +1,4 @@
-const SILENCE_MS = 1100;
+const SILENCE_MS = 1500;
 const MIN_SPEECH_MS = 350;
 const MAX_LISTEN_MS = 15_000;
 const RMS_THRESHOLD = 0.035;
