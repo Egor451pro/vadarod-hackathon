@@ -1,4 +1,6 @@
 import { z } from 'zod';
+import { asksAboutRisk, rehearsalEdit } from '../modules/agent/cashflow.js';
+import { minskIsoDay } from './dates.js';
 import { DemoAiProvider, type Intent } from './demo.js';
 import type { BankFailureWording } from './bankFailure.js';
 import type { AiContext, AiMessage, AiProvider, AiResponse } from './interface.js';
@@ -86,6 +88,12 @@ export class OpenAiCompatibleProvider implements AiProvider {
   }
 
   async respond(ctx: AiContext, userMessage: string): Promise<AiResponse> {
+    if (!ctx.pendingAction && ctx.lastResult?.riskExplanation && asksAboutRisk(userMessage)) {
+      return this.bank.respond(ctx, userMessage, 'cashflow');
+    }
+    if (!ctx.pendingAction && rehearsalEdit(userMessage, ctx.lastResult?.rehearsal, minskIsoDay(new Date()))) {
+      return this.bank.respond(ctx, userMessage, 'cashflow');
+    }
     const continuation = analyticalFollowup(userMessage, ctx.lastResult);
     if (continuation) return this.bank.respond(ctx, userMessage, continuation.intent);
 

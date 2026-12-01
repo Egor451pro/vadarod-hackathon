@@ -11,7 +11,7 @@ import { addDays, calculateRunway, HISTORY_DAYS, runwayOptions } from './runway.
 import { bankFailureIntroduction, bankFailureStage, type BankFailureWording } from './bankFailure.js';
 import { explainFromReferences, getKnowledgeReferences, isKnowledgeQuestion } from './knowledge.js';
 import { findSelectedAccount, getPaymentFollowup, rememberPaymentDetails, requestedRecipientAccount } from './paymentContext.js';
-import { buildCashflowCalendar, extractRehearsalFromText } from '../modules/agent/cashflow.js';
+import { asksAboutRisk, buildCashflowCalendar, extractRehearsalFromText, rehearsalEdit } from '../modules/agent/cashflow.js';
 import {
   BankUpstreamError,
   createDrizzleBankDataSource,
@@ -310,6 +310,13 @@ export class DemoAiProvider implements AiProvider {
   }
 
   async respond(ctx: AiContext, userMessage: string, requestedIntent?: Intent): Promise<AiResponse> {
+    if (!ctx.pendingAction && ctx.lastResult?.riskExplanation && asksAboutRisk(userMessage)) {
+      const { riskExplanation, rehearsal } = ctx.lastResult;
+      return { text: riskExplanation, rehearsal, riskExplanation, blocks: [], intent: 'cashflow' };
+    }
+    if (!ctx.pendingAction && rehearsalEdit(userMessage, ctx.lastResult?.rehearsal, minskIsoDay(new Date()))) {
+      return this.handleCashflow(ctx, userMessage, []);
+    }
     const continuation = analyticalFollowup(userMessage, ctx.lastResult);
     if (continuation) userMessage = continuation.query;
     const intent = continuation?.intent
@@ -1560,7 +1567,9 @@ export class DemoAiProvider implements AiProvider {
       })),
     ];
 
-    const rehearsal = extractRehearsalFromText(userMessage, today);
+    const rehearsal = rehearsalEdit(userMessage, ctx.lastResult?.rehearsal, today) ?? extractRehearsalFromText(userMessage, today);
+    const recipient = userMessage.match(/(?:заплачу|оплачу|переведу)\s+([А-ЯЁ][а-яё]+)(?=\s)/u);
+    if (rehearsal && recipient) rehearsal.title = recipient[1];
     if (rehearsal && rehearsal.date < today) return { text: 'Укажите сегодняшнюю или будущую дату для расчёта.', blocks: [], intent: 'cashflow' };
     if (!rehearsal && /репетиц|если/iu.test(userMessage)) {
       return { text: 'Какую сумму в BYN проверить на календаре? Например, «а если 500».', blocks: [], intent: 'cashflow' };
@@ -1581,6 +1590,10 @@ export class DemoAiProvider implements AiProvider {
     );
 
     const riskText = calendar.riskDate ? calendar.summary : 'Риск-день не выделен.';
+    const riskDay = calendar.days.find(day => day.date === calendar.riskDate);
+    const movements = riskDay?.events.map(event =>
+      `${event.title}: ${event.type === 'inflow' ? 'плюс' : 'минус'} ${event.amount} BYN`
+    );
 
     return {
       text: rehearsal
@@ -1627,6 +1640,8 @@ export class DemoAiProvider implements AiProvider {
         },
       ]),
       intent: 'cashflow',
+      rehearsal: rehearsal ?? undefined,
+      riskExplanation: riskDay && `${riskDay.date}. В начале дня ${riskDay.opening} BYN. ${movements?.join('. ') || 'Движений по счёту нет'}. Остаток ${riskDay.closing} BYN.`,
       explainSteps: steps,
     };
   }

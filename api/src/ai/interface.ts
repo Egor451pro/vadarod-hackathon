@@ -6,6 +6,8 @@ export interface AiMessage {
 }
 
 export interface AiResponse {
+  riskExplanation?: string;
+  rehearsal?: { amount: number; date: string; title?: string };
   text: string;
   blocks: AgentUiBlock[];
   intent?: string;
@@ -26,7 +28,7 @@ export interface AiContext {
   clientId: number;
   sessionId: string;
   history: AiMessage[];
-  lastResult?: { intent?: string | null; horizonDays?: number; includeInflows?: boolean; steps?: string[]; facts?: string[]; assumptions?: string[] } | null;
+  lastResult?: { riskExplanation?: string; rehearsal?: AiResponse['rehearsal']; intent?: string | null; horizonDays?: number; includeInflows?: boolean; steps?: string[]; facts?: string[]; assumptions?: string[] } | null;
   pendingDocumentId?: number | null;
   pendingAction?: string | null;
   /** One-shot /bank-500 slash command. */

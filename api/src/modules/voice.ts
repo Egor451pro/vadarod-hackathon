@@ -6,6 +6,7 @@ import { requireAuth } from '../auth/jwt.js';
 import { ApiError } from '../errors.js';
 
 import { normalizeVoiceTranscript } from './voiceNormalize.js';
+import { spokenSummary } from './spokenSummary.js';
 
 /** Whisper-style vocabulary bias for banking demo phrases (ru). */
 const STT_PROMPT =
@@ -69,13 +70,13 @@ export async function registerVoiceRoutes(app: FastifyInstance) {
 
   app.post('/tts', { preHandler: requireAuth }, async (request, reply) => {
     const parsed = z.object({
-      text: z.string().trim().min(1).max(500),
+      text: z.string().trim().min(1).max(32000),
       speaker: z.enum(voiceSpeakers).default(defaultVoiceSpeaker),
     }).safeParse(request.body);
     if (!parsed.success) throw new ApiError('BAD_REQUEST', 'Проверьте текст и выбранный голос');
     const upstream = await fetch(voiceUrl('/tts'), {
       method: 'POST', headers: { ...headers(), 'Content-Type': 'application/json' },
-      body: JSON.stringify(parsed.data), signal: AbortSignal.timeout(60000),
+      body: JSON.stringify({ speaker: parsed.data.speaker, text: spokenSummary(parsed.data.text) }), signal: AbortSignal.timeout(60000),
     });
     if (!upstream.ok) throw new ApiError('UPSTREAM_ERROR', 'Не удалось озвучить ответ');
     return reply.type('audio/wav').send(Buffer.from(await upstream.arrayBuffer()));

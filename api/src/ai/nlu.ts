@@ -79,6 +79,7 @@ export function analyticalFollowup(text: string, last: AiContext['lastResult']):
 export function detectIntent(text: string): Intent {
   const t = text.toLowerCase().trim();
 
+  if (/если (?:я )?(?:сегодня )?(?:заплачу|оплачу|переведу)/u.test(t)) return 'cashflow';
   if (isRunwayQuestion(t)) return 'runway';
 
   // Forecast before balance — «Прогноз баланса…» must not become a balance snapshot.

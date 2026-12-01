@@ -329,6 +329,7 @@ export function ChatSheet({ token, loadingProfile = false, initialPrompt, autoSt
   const [voiceSettingsOpen, setVoiceSettingsOpen] = useState(false);
   const voiceSettingsTrigger = useRef<HTMLButtonElement>(null);
   const [speaking, setSpeaking] = useState(false);
+  const conversationTurn = useRef(0);
   const [voiceFlowActive, setVoiceFlowActive] = useState(false);
   const [updatedBlockIds, setUpdatedBlockIds] = useState<Set<string>>(() => new Set());
   const [demoFaults, setDemoFaults] = useState<DemoFaults>({
@@ -562,6 +563,11 @@ export function ChatSheet({ token, loadingProfile = false, initialPrompt, autoSt
         return;
       }
       setLiveTranscript("");
+      if (/^(?:всё[, ]+спасибо|все[, ]+спасибо|заверши разговор)[.!?]*$/iu.test(value)) {
+        conversationTurn.current++;
+        setVoiceFlowActive(false);
+        return;
+      }
       if (!value) {
         setVoiceFlowActive(false);
         return;
@@ -591,11 +597,15 @@ export function ChatSheet({ token, loadingProfile = false, initialPrompt, autoSt
 
       submitTextRef.current(value, { fromVoice: true });
     });
-    const offError = voice.onError(setError);
+    const offError = voice.onError(message => {
+      conversationTurn.current++;
+      setError(message);
+    });
     const offSpeaking = voice.onSpeakingChange(setSpeaking);
     const offListening = voice.onListeningChange(setListening);
     return () => {
       offTranscript();
+      conversationTurn.current++;
       offError();
       offSpeaking();
       offListening();
@@ -639,7 +649,21 @@ export function ChatSheet({ token, loadingProfile = false, initialPrompt, autoSt
   const messageCount = (session?.messages.length ?? 0) + localMessages.length + explanations.length;
 
   function speakReply(text: string | null | undefined, fromVoice: boolean, signal?: AbortSignal) {
-    if (fromVoice && text && !signal?.aborted) void voice.speak(text, speaker);
+    if (!fromVoice || !text || signal?.aborted) return;
+    const turn = ++conversationTurn.current;
+    const playback = voice.speak(text, speaker);
+    // Let the refreshed session render before deciding whether the microphone
+    // can reopen. Payment confirmation and signing require a separate turn.
+    window.setTimeout(async () => {
+      const gate = voiceGateRef.current;
+      if (!(voice instanceof BrowserVoice) || turn !== conversationTurn.current || signal?.aborted || gate.awaitingOtp || gate.canConfirm) return;
+      try {
+        await voice.startListening(true);
+      } catch {
+        setError("Не удалось продолжить разговор. Включите микрофон ещё раз.");
+      }
+    }, 0);
+    void playback;
   }
 
   async function run(label: string, action: (signal: AbortSignal) => Promise<void>) {
@@ -1006,6 +1030,7 @@ export function ChatSheet({ token, loadingProfile = false, initialPrompt, autoSt
   voiceActionsRef.current = { cancelDraft: onCancel, onConfirm };
 
   async function startListening() {
+    conversationTurn.current++;
     if (awaitingOtp && !canCancel) return;
     abortActiveRun();
     // Barge-in: stop TTS immediately, then start a new recording.
@@ -1022,7 +1047,9 @@ export function ChatSheet({ token, loadingProfile = false, initialPrompt, autoSt
   }
 
   function onMicToggle() {
+    conversationTurn.current++;
     if (listening) {
+      voice.interrupt();
       stopListening();
       setVoiceFlowActive(false);
       return;

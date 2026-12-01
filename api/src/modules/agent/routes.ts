@@ -107,6 +107,8 @@ async function storeIdempotentResponse(params: {
 }
 
 function lastExplainFromAi(aiResp: {
+  riskExplanation?: string;
+  rehearsal?: { amount: number; date: string; title?: string };
   text?: string;
   intent?: string;
   explainSteps?: string[];
@@ -117,6 +119,8 @@ function lastExplainFromAi(aiResp: {
   const explanation = aiResp.blocks.find((block) => block.type === 'explain');
   return {
     horizonDays: forecast?.horizonDays,
+    rehearsal: aiResp.rehearsal,
+    riskExplanation: aiResp.riskExplanation,
     includeInflows: aiResp.includeInflows,
     steps: aiResp.explainSteps ?? [],
     intent: aiResp.intent ?? null,

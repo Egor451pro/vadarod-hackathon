@@ -26,4 +26,8 @@ test('voice synthesis accepts a supported speaker and defaults to xenia', async 
   });
   assert.equal(invalid.statusCode, 400);
   assert.deepEqual(sent, [{ text: 'Тест', speaker: 'aidar' }, { text: 'Тест', speaker: 'xenia' }]);
+  await app.inject({ method: 'POST', url: '/tts', headers: { authorization }, payload: {
+    text: 'Ивану Иванову, ООО Астра, УНП 123456789. Остаток: 1200 BYN.',
+  } });
+  assert.deepEqual(sent.at(-1), { speaker: 'xenia', text: 'Остаток по расчёту: 1200 белорусских рублей. Подробности на экране.' });
 });

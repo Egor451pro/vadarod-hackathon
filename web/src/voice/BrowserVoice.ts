@@ -10,7 +10,6 @@ const RECORDER_TIMESLICE_MS = 250;
 const AUDIO_BITS_PER_SECOND = 128_000;
 /** Skip STT for near-empty blobs (noise-only / accidental tap). */
 const MIN_AUDIO_BYTES = 2500;
-const MAX_TTS_CHARS = 500;
 
 const MIC_CONSTRAINTS: MediaStreamConstraints = {
   audio: {
@@ -46,16 +45,6 @@ export function normalizeTranscript(text: string): string {
   return value.replace(/\s+/g, " ").trim();
 }
 
-function* speechChunks(text: string) {
-  let remaining = text.replace(/\s+/g, " ").trim();
-  while (remaining.length > MAX_TTS_CHARS) {
-    const boundary = remaining.lastIndexOf(" ", MAX_TTS_CHARS);
-    const end = boundary > 0 ? boundary : MAX_TTS_CHARS;
-    yield remaining.slice(0, end);
-    remaining = remaining.slice(end).trimStart();
-  }
-  if (remaining) yield remaining;
-}
 
 export class BrowserVoice {
   private recorder: MediaRecorder | null = null;
@@ -121,7 +110,8 @@ export class BrowserVoice {
     analyser.fftSize = 2048;
     source.connect(analyser);
     const data = new Uint8Array(analyser.fftSize);
-    const startedAt = performance.now();
+    let startedAt = performance.now();
+    let interruptionSince = 0;
     let heardSpeech = false;
     let speechStartedAt = 0;
     let silenceStartedAt: number | null = null;
@@ -140,6 +130,16 @@ export class BrowserVoice {
       }
       const rms = Math.sqrt(sum / data.length);
       const now = performance.now();
+      if (this.speaking) {
+        startedAt = now;
+        if (rms < RMS_THRESHOLD * 2) {
+          interruptionSince = 0;
+          return;
+        }
+        if (!interruptionSince) interruptionSince = now;
+        if (now - interruptionSince < MIN_SPEECH_MS) return;
+        this.interrupt();
+      }
       const elapsed = now - startedAt;
 
       if (elapsed >= MAX_LISTEN_MS) {
@@ -164,9 +164,9 @@ export class BrowserVoice {
       if (now - silenceStartedAt >= SILENCE_MS) this.stop();
     }, VAD_INTERVAL_MS);
   }
-  async startListening() {
+  async startListening(duringReply = false) {
     // Barge-in path: interrupt() stops TTS before a new recording starts.
-    this.interrupt();
+    if (!duringReply) this.interrupt();
     // Invalidate any in-flight onstop from a previous recorder before stopping it.
     this.listenGeneration += 1;
     this.transcription?.abort();
@@ -203,7 +203,7 @@ export class BrowserVoice {
       if (!event.data.size || listenGen !== this.listenGeneration) return;
       chunks.push(event.data);
       // Partial STT while recording (one in flight at a time).
-      if (recorder.state === "recording" && !this.transcription && snapshot().size >= MIN_AUDIO_BYTES) {
+      if (!this.speaking && recorder.state === "recording" && !this.transcription && snapshot().size >= MIN_AUDIO_BYTES) {
         void this.transcribe(snapshot(), listenGen, false);
       }
     };
@@ -291,11 +291,10 @@ export class BrowserVoice {
     this.setSpeaking(true);
 
     try {
-      for (const chunk of speechChunks(text)) {
         const response = await fetch("/voice/tts", {
           method: "POST",
           headers: { authorization: `Bearer ${this.token}`, "content-type": "application/json" },
-          body: JSON.stringify({ text: chunk, speaker }),
+          body: JSON.stringify({ text, speaker }),
           signal,
         });
         if (!response.ok) throw new Error();
@@ -303,7 +302,6 @@ export class BrowserVoice {
         if (signal.aborted) return;
         await this.playSpeech(blob, signal);
         if (signal.aborted) return;
-      }
     } catch {
       if (!signal.aborted) this.errorHandlers.forEach((handler) => handler("Не удалось озвучить ответ."));
     } finally {
