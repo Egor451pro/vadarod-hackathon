@@ -26,14 +26,18 @@ function assertOwner(jwtClientId: number, paramId: number): void {
   }
 }
 
+async function withRequestId(request: Parameters<typeof requireRequestId>[0]) {
+  requireRequestId(request);
+}
+
 export async function registerBankRoutes(app: FastifyInstance) {
   const auth = requireAuth;
-  const reqId = requireRequestId;
+  const reqId = withRequestId;
 
   // ── GET /clients/:id ─────────────────────────────────────────────────────
   app.get(
     '/clients/:id',
-    { preHandler: [auth, (r) => reqId(r)] },
+    { preHandler: [auth, reqId] },
     async (request, reply) => {
       const id = Number((request.params as { id: string }).id);
       assertOwner(request.clientId, id);
@@ -72,7 +76,7 @@ export async function registerBankRoutes(app: FastifyInstance) {
   // ── GET /clients/:id/counterparties ──────────────────────────────────────
   app.get(
     '/clients/:id/counterparties',
-    { preHandler: [auth, (r) => reqId(r)] },
+    { preHandler: [auth, reqId] },
     async (request, reply) => {
       const id = Number((request.params as { id: string }).id);
       assertOwner(request.clientId, id);
@@ -120,7 +124,7 @@ export async function registerBankRoutes(app: FastifyInstance) {
   // ── GET /clients/:id/documents ───────────────────────────────────────────
   app.get(
     '/clients/:id/documents',
-    { preHandler: [auth, (r) => reqId(r)] },
+    { preHandler: [auth, reqId] },
     async (request, reply) => {
       const id = Number((request.params as { id: string }).id);
       assertOwner(request.clientId, id);
@@ -175,7 +179,7 @@ export async function registerBankRoutes(app: FastifyInstance) {
   // ── POST /clients/:id/documents ──────────────────────────────────────────
   app.post(
     '/clients/:id/documents',
-    { preHandler: [auth, (r) => reqId(r)] },
+    { preHandler: [auth, reqId] },
     async (request, reply) => {
       const id = Number((request.params as { id: string }).id);
       assertOwner(request.clientId, id);
@@ -257,7 +261,7 @@ export async function registerBankRoutes(app: FastifyInstance) {
   // ── PATCH /clients/:id/documents/:documentId ─────────────────────────────
   app.patch(
     '/clients/:id/documents/:documentId',
-    { preHandler: [auth, (r) => reqId(r)] },
+    { preHandler: [auth, reqId] },
     async (request, reply) => {
       const id = Number((request.params as { id: string; documentId: string }).id);
       const documentId = Number((request.params as { id: string; documentId: string }).documentId);
@@ -311,7 +315,7 @@ export async function registerBankRoutes(app: FastifyInstance) {
   // ── POST /clients/:id/documents/:documentId/sign ─────────────────────────
   app.post(
     '/clients/:id/documents/:documentId/sign',
-    { preHandler: [auth, (r) => reqId(r)] },
+    { preHandler: [auth, reqId] },
     async (request, reply) => {
       const id = Number((request.params as { id: string; documentId: string }).id);
       const documentId = Number(
@@ -425,7 +429,7 @@ export async function registerBankRoutes(app: FastifyInstance) {
   // ── GET /accounts/:accountNumber/balance ─────────────────────────────────
   app.get(
     '/accounts/:accountNumber/balance',
-    { preHandler: [auth, (r) => reqId(r)] },
+    { preHandler: [auth, reqId] },
     async (request, reply) => {
       const { accountNumber } = request.params as { accountNumber: string };
 

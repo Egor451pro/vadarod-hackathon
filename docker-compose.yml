@@ -6,7 +6,7 @@ services:
       POSTGRES_PASSWORD: vadarod
       POSTGRES_DB: vadarod
     ports:
-      - "5433:5432"
+      - "5434:5432"
     volumes:
       - vadarod_pg:/var/lib/postgresql/data
       - ./docker/initdb:/docker-entrypoint-initdb.d:ro
