@@ -1058,6 +1058,31 @@ export function ChatSheet({ token, loadingProfile = false, initialPrompt, autoSt
             </div>
           </div>
           <div className="chat-actions">
+            {demoFaultsEnabled && (
+              <details className="break-me-panel">
+                <summary aria-label="Режим тестирования">
+                  <HomeIcon name="play" />
+                  <span className="break-me-label">Тест</span>
+                  {(demoFaults.api500 || demoFaults.searchEmpty || demoFaults.slow) && (
+                    <span className="break-me-active">Сбой</span>
+                  )}
+                </summary>
+                <fieldset disabled={blocked} className="break-me-options" aria-label="Сценарии сбоев">
+                  <label className="break-me-toggle">
+                    <input type="checkbox" checked={demoFaults.api500} onChange={() => void toggleDemoFault("api500")} />
+                    Ошибка API
+                  </label>
+                  <label className="break-me-toggle">
+                    <input type="checkbox" checked={demoFaults.searchEmpty} onChange={() => void toggleDemoFault("searchEmpty")} />
+                    Пустой поиск
+                  </label>
+                  <label className="break-me-toggle">
+                    <input type="checkbox" checked={demoFaults.slow} onChange={() => void toggleDemoFault("slow")} />
+                    Медленный ответ
+                  </label>
+                </fieldset>
+              </details>
+            )}
             {online && (
               <button
                 ref={voiceSettingsTrigger}
@@ -1187,29 +1212,6 @@ export function ChatSheet({ token, loadingProfile = false, initialPrompt, autoSt
         </div>
 
         <div className="chat-composer-zone">
-          {demoFaultsEnabled && (
-            <details className="break-me-panel">
-              <summary>
-                Режим тестирования
-                {(demoFaults.api500 || demoFaults.searchEmpty || demoFaults.slow) && <span>Сбой включён</span>}
-              </summary>
-              <fieldset disabled={blocked} className="break-me-options" aria-label="Сценарии сбоев">
-                <label className="break-me-toggle">
-                  <input type="checkbox" checked={demoFaults.api500} onChange={() => void toggleDemoFault("api500")} />
-                  Ошибка API
-                </label>
-                <label className="break-me-toggle">
-                  <input type="checkbox" checked={demoFaults.searchEmpty} onChange={() => void toggleDemoFault("searchEmpty")} />
-                  Пустой поиск
-                </label>
-                <label className="break-me-toggle">
-                  <input type="checkbox" checked={demoFaults.slow} onChange={() => void toggleDemoFault("slow")} />
-                  Медленный ответ
-                </label>
-              </fieldset>
-            </details>
-          )}
-
           {lastVoiceRequest && !currentDraft && !recipientSelection && canCompose && !listening && !text && (
             <button type="button" className="retry-transcript" onClick={() => {
               setText(lastVoiceRequest);
