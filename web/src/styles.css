@@ -6,7 +6,8 @@
   --ink: #172a26;
   --muted: #566a63;
   --line: #dce7e1;
-  --fab: #112d26;
+  --nav-bg: #1d2729;
+  --nav-label: #bac8c5;
   font-family: "Segoe UI", system-ui, sans-serif;
   color: var(--ink);
   background: var(--bg);
@@ -148,7 +149,7 @@ select:focus-visible {
 .account-card {
   padding: 16px;
   border-radius: 22px;
-  background: linear-gradient(135deg, #123f34, #076553);
+  background: linear-gradient(140deg, #233e44, #176159);
   color: white;
 }
 
@@ -177,7 +178,7 @@ select:focus-visible {
 }
 
 .account-details {
-  margin: 16px 0;
+  margin: 8px 0 12px;
 }
 
 .iban-row {
@@ -401,9 +402,9 @@ select:focus-visible {
   z-index: 5;
   display: grid;
   grid-template-columns: repeat(5, minmax(0, 1fr));
-  border-top: 1px solid var(--line);
-  padding: 6px 6px calc(7px + env(safe-area-inset-bottom));
-  background: var(--card);
+  border-radius: 16px 16px 0 0;
+  padding: 4px 6px calc(5px + env(safe-area-inset-bottom));
+  background: var(--nav-bg);
 }
 
 .nav-item {
@@ -415,12 +416,12 @@ select:focus-visible {
   padding: 4px 0;
   border: 0;
   background: transparent;
-  color: var(--muted);
+  color: var(--nav-label);
   font-size: 10px;
 }
 
 .nav-item[aria-current="page"] {
-  color: var(--teal-deep);
+  color: #b6f4de;
   font-weight: 700;
 }
 
@@ -433,17 +434,18 @@ select:focus-visible {
 }
 
 .fab {
+  position: relative;
   justify-self: end;
   margin: 4px 16px 10px 0;
   display: grid;
   place-items: center;
   width: 56px;
   height: 56px;
-  border: 0;
-  border-radius: 50%;
-  color: #e8e4f5;
-  background: #2a3038;
-  box-shadow: 0 10px 24px rgba(0, 0, 0, 0.28);
+  border: 1px solid #b6d6cc;
+  border-radius: 18px;
+  color: var(--teal-deep);
+  background: var(--card);
+  box-shadow: 0 4px 12px #163a3020;
   cursor: pointer;
 }
 
@@ -456,14 +458,13 @@ select:focus-visible {
   position: absolute;
   right: 64px;
   white-space: nowrap;
-  background: #2a3038;
-  color: #fff;
+  background: #e0efe8;
+  color: var(--teal-deep);
   font-size: 11px;
   font-weight: 650;
   letter-spacing: 0.01em;
   padding: 6px 10px;
   border-radius: 999px;
-  box-shadow: 0 8px 18px rgba(0, 0, 0, 0.18);
 }
 
 .fab:disabled {
