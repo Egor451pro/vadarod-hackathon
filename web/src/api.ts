@@ -96,8 +96,9 @@ export async function cancelSession(token: string, id: string): Promise<AgentMes
 
 export async function listDocuments(token: string, clientId: number, signal?: AbortSignal) {
   return parse<BankDocument[]>(
-    await fetch(`/api/v1/clients/${clientId}/documents?limit=50`, {
+    await fetch(`/api/v1/clients/${clientId}/documents?limit=12&sort=id_desc`, {
       signal,
+      cache: "no-store",
       headers: {
         authorization: `Bearer ${token}`,
         "x-request-id": crypto.randomUUID(),

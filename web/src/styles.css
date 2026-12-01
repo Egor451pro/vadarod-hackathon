@@ -58,7 +58,7 @@ select:focus-visible {
 .home {
   height: 100%;
   display: grid;
-  grid-template-rows: auto minmax(0, 1fr) auto;
+  grid-template-rows: auto minmax(0, 1fr) auto auto;
 }
 
 .home svg {
@@ -142,7 +142,7 @@ select:focus-visible {
 .scroll {
   overflow: auto;
   overscroll-behavior: contain;
-  padding: 4px 16px 76px;
+  padding: 4px 16px 12px;
 }
 
 .account-card {
@@ -433,10 +433,8 @@ select:focus-visible {
 }
 
 .fab {
-  position: absolute;
-  right: 16px;
-  bottom: calc(78px + env(safe-area-inset-bottom));
-  z-index: 6;
+  justify-self: end;
+  margin: 4px 16px 10px 0;
   display: grid;
   place-items: center;
   width: 52px;

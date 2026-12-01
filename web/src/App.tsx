@@ -71,8 +71,7 @@ export function App() {
 
     void api.listDocuments(token, clientId, signal).then((value) => {
       if (signal.aborted || clientRequest?.signal.aborted) return;
-      const latest = value.sort((first, second) => second.id - first.id).slice(0, 12);
-      setDocuments({ value: latest });
+      setDocuments({ value });
     }, () => {
       if (!signal.aborted && !clientRequest?.signal.aborted) setDocuments({ error: "Не удалось загрузить операции." });
     });
