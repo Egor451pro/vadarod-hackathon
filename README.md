@@ -1,19 +1,40 @@
-# vadarod-hackathon
+<p align="center">
+  <img src="docs/readme-mark.svg" alt="СберБизнес" width="160" />
+</p>
 
-AI-агент для управления бизнес-банком ИП и микробизнеса (хакатон Vadarod).
-Решение встраивается в демо-контур приложения **«Рахунак»** (Сбер, B2B): главная
-страница повторяется как UI-заглушка, а наш продукт открывается отдельной точкой
-входа (FAB чата на главной). Отдельного маркетингового имени у модуля нет —
-он выглядит как часть уже готового продукта.
+<p align="center">
+  <strong>СберБизнес</strong><br/>
+  <em>AI-агент для ИП и микробизнеса</em>
+</p>
 
-Обязательный сценарий MVP: **запрос → multi-step цепочка bank API → результат →
-явное подтверждение при деньгах → объяснение**.
+<p align="center">
+  <b>От запроса в чате — до подтверждённого платежа и прогноза.</b><br/>
+  Демо-контур «Рахунак» + generative UI агент (хакатон Vadarod)
+</p>
 
-Репозиторий — npm-монорепозиторий по архитектуре picPac (Fastify + PostgreSQL + shared):
-общий пакет `@vadarod/shared`, API на Fastify + PostgreSQL, веб-клиент на React.
+<p align="center">
+  <a href="https://sber.jaraslau.dev/"><img src="https://img.shields.io/badge/demo-sber.jaraslau.dev-00E676?labelColor=111111" alt="demo" /></a>
+  <img src="https://img.shields.io/badge/Node.js-20+-339933?logo=nodedotjs&logoColor=white" alt="Node.js 20+" />
+  <img src="https://img.shields.io/badge/TypeScript-5-3178C6?logo=typescript&logoColor=white" alt="TypeScript 5" />
+  <img src="https://img.shields.io/badge/React-19-61DAFB?logo=react&logoColor=black" alt="React 19" />
+  <img src="https://img.shields.io/badge/Fastify-%2B%20PostgreSQL-000000?logo=fastify&logoColor=white" alt="Fastify + PostgreSQL" />
+  <a href="https://github.com/jaraslaukunin-team/vadarod-hackathon/stargazers"><img src="https://img.shields.io/github/stars/jaraslaukunin-team/vadarod-hackathon?style=flat&label=stars&labelColor=111111&color=00E676" alt="stars" /></a>
+</p>
 
-Синтетические материалы хакатона (`Хакатон/`, ТЗ, презентация) хранятся локально
-у команды и в `.gitignore` не публикуются; seed API уже содержит нужные данные.
+**СберБизнес** — AI-агент для управления бизнес-банком ИП и микробизнеса (хакатон Vadarod).
+Решение встраивается в демо-контур приложения **«Рахунак»** (Сбер, B2B): главная страница —
+UI-заглушка, продукт открывается через FAB чата. Обязательный сценарий MVP:
+**запрос → multi-step цепочка bank API → результат → явное подтверждение при деньгах → объяснение**.
+
+Репозиторий — npm-монорепозиторий (Fastify + PostgreSQL + shared): пакет `@vadarod/shared`,
+API на Fastify, веб-клиент на React. Синтетические материалы хакатона (`Хакатон/`) в
+`.gitignore`; seed API уже содержит нужные данные.
+
+**[Открыть демо →](https://sber.jaraslau.dev/)**
+
+> Откройте [sber.jaraslau.dev](https://sber.jaraslau.dev/), нажмите FAB **«ИИ агент»** и пройдите
+> сценарии из раздела [сквозного демо](#сквозной-демо-сценарий-жюри). При `DEMO_MODE` доступна
+> панель Break-me для демонстрации отказоустойчивости.
 
 ## Содержание
 
