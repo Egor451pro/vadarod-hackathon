@@ -30,6 +30,7 @@ export class BrowserVoice {
     for (const handler of this.speakingHandlers) handler(next);
   }
   async startListening() {
+    // Barge-in path: interrupt() stops TTS before a new recording starts.
     this.interrupt();
     const stream = await navigator.mediaDevices.getUserMedia({ audio: true });
     this.stream = stream;

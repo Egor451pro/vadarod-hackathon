@@ -218,8 +218,10 @@ export function ChatSheet({ token, onClose }: Props) {
   const blocked = Boolean(busy || needsRefresh);
   const canCompose = Boolean(session && session.status !== "closed" && !blocked);
   const canSend = canCompose && !awaitingOtp;
-  // Mic stays available on OTP so cancel phrases can still come in via VoicePort.
-  const canListen = canCompose;
+  // Mic stays available on OTP and during TTS so the user can barge in.
+  const canListen = Boolean(
+    session && session.status !== "closed" && !needsRefresh && (canCompose || speaking || listening),
+  );
   const query = text.trim();
   const canCancel = Boolean(currentDraft || recipientSelection);
   const canCancelByText = canCancel && isCancelPhrase(query);
@@ -234,7 +236,7 @@ export function ChatSheet({ token, onClose }: Props) {
   };
 
   function stopListening() {
-    voice.dispose();
+    voice.stop();
     setListening(false);
   }
 
@@ -333,7 +335,9 @@ export function ChatSheet({ token, onClose }: Props) {
       setListening(false);
       return;
     }
+    // Barge-in: stop TTS immediately, then start a new recording.
     voice.interrupt();
+    setSpeaking(false);
     try {
       await voice.startListening();
       voiceEnabled.current = true;
@@ -343,7 +347,7 @@ export function ChatSheet({ token, onClose }: Props) {
     }
   }
 
-  const voiceOrbMode = listening ? "listen" : speaking ? "speak" : busy ? "think" : null;
+  const voiceOrbMode = listening ? "listen" : speaking ? "speak" : busy ? "think" : "idle";
 
   return (
     <div className="sheet" role="dialog" aria-modal="true" aria-label="Чат агента">
@@ -357,21 +361,6 @@ export function ChatSheet({ token, onClose }: Props) {
             <button ref={closeButton} className="secondary" type="button" onClick={onClose} disabled={Boolean(busy)}>Закрыть</button>
           </div>
         </div>
-        {voiceOrbMode && (
-          <div
-            className={`voice-orb voice-orb--${voiceOrbMode}`}
-            aria-hidden="true"
-          >
-            <span className="voice-orb-ring" />
-            <span className="voice-orb-ring" />
-            <span className="voice-orb-core">
-              <span className="voice-orb-bar" />
-              <span className="voice-orb-bar" />
-              <span className="voice-orb-bar" />
-              <span className="voice-orb-bar" />
-            </span>
-          </div>
-        )}
         <div className="chat-log" role="log" aria-label="Сообщения">
           {!session && !error && <div role="status" className="muted">Открываем чат…</div>}
           {session && messages.length === 0 && (
@@ -407,12 +396,24 @@ export function ChatSheet({ token, onClose }: Props) {
           )}
           <div ref={end} />
         </div>
+        <div className="voice-orb-slot" aria-hidden="true">
+          <div className={`voice-orb voice-orb--${voiceOrbMode}${voiceOrbMode !== "idle" ? " is-active" : ""}`}>
+            <span className="voice-orb-ring" />
+            <span className="voice-orb-ring" />
+            <span className="voice-orb-core">
+              <span className="voice-orb-bar" />
+              <span className="voice-orb-bar" />
+              <span className="voice-orb-bar" />
+              <span className="voice-orb-bar" />
+            </span>
+          </div>
+        </div>
         <form className="chat-input" onSubmit={onSend}>
           <button
             className={`mic-btn${listening ? " active" : ""}`}
             type="button"
-            aria-label={listening ? "Остановить микрофон" : "Включить микрофон"}
-            title="Голосовой ввод"
+            aria-label={listening ? "Остановить микрофон" : speaking ? "Перебить ответ и говорить" : "Включить микрофон"}
+            title={speaking ? "Перебить озвучку" : "Голосовой ввод"}
             disabled={!canListen}
             onClick={onMicToggle}
           >

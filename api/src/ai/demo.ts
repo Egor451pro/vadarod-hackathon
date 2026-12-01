@@ -75,31 +75,40 @@ export class DemoAiProvider implements AiProvider {
 
     let severity: 'info' | 'warning' | 'critical' = 'info';
     let title = 'На связи ассистент';
-    let body = 'Могу показать расходы, календарь кэша или подготовить повтор платежа.';
+    let body =
+      'Я уже посмотрел остатки и ближайшие планы по этому клиенту. Могу показать расходы, календарь кэша или подготовить повтор платежа — выберите действие ниже или скажите голосом.';
     const tags: string[] = [];
 
     if (projected < 0 || balance <= 0) {
       severity = 'critical';
       title = 'Риск остатка';
-      body = `Прогноз после плановых платежей: ${projected.toFixed(2)} BYN при текущем балансе ${balance.toFixed(2)} BYN.`;
+      body =
+        `После всех плановых платежей прогнозный остаток ${projected.toFixed(2)} BYN при текущем балансе ${balance.toFixed(2)} BYN. ` +
+        'Есть риск кассового разрыва — откройте календарь кэша или скорректируйте ближайшие списания.';
       tags.push('кассовый риск');
       steps.push('Детект: низкий/отрицательный прогнозный остаток');
     } else if (largeUpcoming) {
       severity = 'warning';
       title = 'Крупный ближайший платёж';
-      body = `${largeUpcoming.date}: ${largeUpcoming.amount} BYN → ${largeUpcoming.counterpartyName}.`;
+      body =
+        `На ${largeUpcoming.date} запланирован платёж ${largeUpcoming.amount} BYN контрагенту «${largeUpcoming.counterpartyName}». ` +
+        'Проверьте, хватит ли остатка, или откройте календарь кэша для репетиции.';
       tags.push('scheduled');
       steps.push('Детект: крупный scheduled payment');
     } else if (dupName) {
       severity = 'warning';
       title = 'Дубли контрагента в справочнике';
-      body = `«${dupName}» встречается несколько раз — при повторе платежа уточним счёт.`;
+      body =
+        `В справочнике «${dupName}» встречается несколько раз с разными реквизитами. ` +
+        'При повторе платежа я попрошу выбрать точный счёт получателя, чтобы не отправить деньги не туда.';
       tags.push('справочник');
       steps.push('Детект: дубли CP');
     } else if (upcoming) {
       severity = 'info';
       title = 'Ближайший плановый платёж';
-      body = `${upcoming.date}: ${upcoming.amount} BYN → ${upcoming.counterpartyName}.`;
+      body =
+        `Ближайший план: ${upcoming.date}, ${upcoming.amount} BYN → «${upcoming.counterpartyName}». ` +
+        'Могу показать календарь кэша или подготовить повтор похожего платежа.';
       tags.push('план');
       steps.push('Детект: ближайший scheduled payment');
     } else {
@@ -185,7 +194,7 @@ export class DemoAiProvider implements AiProvider {
     } catch {
       steps.push('Не удалось получить данные для ответа');
       return {
-        text: 'Произошла ошибка при обработке запроса. Уточните запрос или попробуйте позже.',
+        text: 'Не удалось обработать запрос из‑за ошибки на стороне сервиса. Уточните формулировку или выберите действие ниже — баланс и список операций обычно помогают продолжить.',
         blocks: [
           {
             type: 'actions',
@@ -220,8 +229,8 @@ export class DemoAiProvider implements AiProvider {
 
     if (!accs.length) {
       return {
-        text: 'У вас нет счетов.',
-        blocks: [{ type: 'text', text: 'Счета не найдены.' }],
+        text: 'По этому клиенту счета в демо-банке не найдены. Проверьте активную организацию в переключателе или запросите операции позже.',
+        blocks: [{ type: 'text', text: 'Счета не найдены в mock API.' }],
         explainSteps: steps,
       };
     }
@@ -259,7 +268,9 @@ export class DemoAiProvider implements AiProvider {
     };
 
     return {
-      text: `Текущий баланс: ${total.toFixed(2)} BYN по ${unique.length} счёт(ам).`,
+      text:
+        `Сейчас суммарный остаток ${total.toFixed(2)} BYN по ${unique.length} счёт(ам). ` +
+        'Ниже карточки счетов и мини-диаграмма структуры остатков. Могу дальше разобрать расходы или подготовить повтор платежа.',
       blocks: [block, chart],
       intent: 'balance',
       explainSteps: steps,
@@ -339,7 +350,9 @@ export class DemoAiProvider implements AiProvider {
       if (!result.length) {
         steps.push(`По контрагенту «${hint}» операций нет`);
         return {
-          text: `По контрагенту «${hint}» исполненных операций не найдено.`,
+          text:
+            `По контрагенту «${hint}» исполненных операций не нашлось. ` +
+            'Можно расширить поиск без фильтра или проверить баланс — иногда платежи ещё в статусе черновика.',
           blocks: [
             { type: 'text', text: 'Пустой результат. Выберите следующий шаг.' },
             {
@@ -368,9 +381,11 @@ export class DemoAiProvider implements AiProvider {
 
     if (!result.length) {
       return {
-        text: 'Исполненные операции не найдены.',
+        text:
+          'Исполненных операций по выбранным фильтрам пока нет. ' +
+          'Можно снять фильтр и показать все платежи или сразу проверить баланс.',
         blocks: [
-          { type: 'text', text: 'Нет исполненных платежей.' },
+          { type: 'text', text: 'Пустая выборка исполненных платежей.' },
           {
             type: 'actions',
             buttons: [
@@ -445,7 +460,10 @@ export class DemoAiProvider implements AiProvider {
     });
 
     return {
-      text: `Нашёл ${items.length} операций.`,
+      text:
+        `Нашёл ${items.length} исполненных операций` +
+        (hint ? ` по фильтру «${hint}»` : '') +
+        '. Ниже список и при необходимости мини-график сумм — можно сразу повторить последний платёж или открыть разрез расходов.',
       blocks,
       intent: 'search_ops',
       explainSteps: steps,
@@ -463,7 +481,9 @@ export class DemoAiProvider implements AiProvider {
 
     if (!rows.length) {
       return {
-        text: 'Нет исполненных платежей для анализа расходов.',
+        text:
+          'Для анализа расходов пока нет исполненных платежей. ' +
+          'Сначала проверьте баланс или дождитесь появления операций в демо-истории.',
         blocks: [
           {
             type: 'actions',
@@ -515,7 +535,9 @@ export class DemoAiProvider implements AiProvider {
     steps.push(`Контрагентов: ${byCp.size}, дней в выборке: ${byDay.size}`);
 
     return {
-      text: `Расходы по ${items.length} операциям: топ контрагентов и динамика по дням.`,
+      text:
+        `Разобрал расходы по ${items.length} операциям: сверху — топ контрагентов и динамика по дням, ниже — сами платежи. ` +
+        'Отсюда удобно повторить последний платёж или перейти к прогнозу остатка.',
       blocks: [
         {
           type: 'chart',
@@ -588,7 +610,9 @@ export class DemoAiProvider implements AiProvider {
 
     if (!source) {
       return {
-        text: hint ? `Не нашёл платежей контрагенту «${hint}» для повтора.` : 'Не нашёл предыдущих платежей для повтора.',
+        text: hint
+          ? `Не нашёл платежей контрагенту «${hint}» для повтора. Уточните имя или сначала попросите список операций — оттуда можно повторить конкретный платёж.`
+          : 'Не нашёл предыдущих исполненных платежей для повтора. Попросите список операций или расходы, затем выберите платёж для повтора.',
         blocks: [{ type: 'text', text: 'Проверьте название контрагента или запросите список операций.' }],
         explainSteps: steps,
       };
@@ -610,7 +634,9 @@ export class DemoAiProvider implements AiProvider {
         const recipient = matches.find((item) => item.account === selection.account);
         if (!recipient) {
           return {
-            text: 'Этот счёт не входит в список получателя. Выберите один из предложенных счетов.',
+            text:
+              'Этот счёт не входит в список получателя из справочника. ' +
+              'Выберите один из предложенных счетов ниже — так мы не отправим платёж на чужие реквизиты.',
             blocks: [],
             explainSteps: steps,
           };
@@ -627,7 +653,9 @@ export class DemoAiProvider implements AiProvider {
         steps.push(`Неоднозначный контрагент «${cpName}»: ${matches.length} записей в справочнике`);
         const selectionId = `recipient:${source.id}:${randomUUID()}`;
         return {
-          text: `Контрагент «${cpName}» неоднозначен (${matches.length} реквизита в справочнике). Уточните счёт получателя.`,
+          text:
+            `Контрагент «${cpName}» неоднозначен: в справочнике ${matches.length} набора реквизитов. ` +
+            'Выберите точный счёт получателя — после этого подготовлю черновик платежа для подтверждения.',
           blocks: [
             {
               type: 'counterparties',
@@ -708,7 +736,10 @@ export class DemoAiProvider implements AiProvider {
     };
 
     return {
-      text: 'Подготовил повторный платёж. Подтвердите кнопкой или напишите «Да»/«Нет» — без confirm+OTP деньги не уйдут.',
+      text:
+        'Подготовил черновик повторного платежа по найденной операции. ' +
+        'Проверьте сумму и реквизиты на карточке, затем подтвердите кнопкой или скажите «Да» / «Нет». ' +
+        'Без явного confirm и OTP деньги не уйдут.',
       blocks: [
         block,
         { type: 'confirm_prompt', message: 'Отправить этот платёж?', pendingAction: `repeat:${source.id}` },
@@ -797,8 +828,8 @@ export class DemoAiProvider implements AiProvider {
 
     const rationale =
       projected >= 0
-        ? `Прогноз положительный: после всех запланированных платежей останется ${projected.toFixed(2)} BYN.`
-        : `⚠️ Возможен кассовый разрыв: не хватает ${Math.abs(projected).toFixed(2)} BYN для покрытия плановых платежей.`;
+        ? `Прогноз на 30 дней положительный: после всех запланированных платежей останется около ${projected.toFixed(2)} BYN.`
+        : `Возможен кассовый разрыв: не хватает примерно ${Math.abs(projected).toFixed(2)} BYN для покрытия плановых платежей.`;
 
     const block: AgentUiBlock = {
       type: 'forecast',
@@ -810,7 +841,9 @@ export class DemoAiProvider implements AiProvider {
     };
 
     return {
-      text: rationale,
+      text:
+        `${rationale} Учёл текущий баланс, историю исполненных платежей и scheduled payments; поступления в горизонте не закладывал. ` +
+        'Ниже факты и допущения — при необходимости откройте календарь кэша для репетиции.',
       blocks: [block],
       explainSteps: steps,
     };
@@ -880,8 +913,8 @@ export class DemoAiProvider implements AiProvider {
 
     return {
       text: rehearsal
-        ? `Репетиция: ${riskText}`
-        : `Календарь кэша на ${month}. ${riskText} Сдвиньте сумму/дату, чтобы проверить гипотетический платёж.`,
+        ? `Сделал репетицию платежа на календаре ${month}. ${riskText} Можно сдвинуть сумму или дату контролами ниже и сразу увидеть новый риск-день.`
+        : `Собрал календарь кэша на ${month}. ${riskText} Сдвиньте сумму и дату в репетиции, чтобы проверить гипотетический платёж до реальной отправки.`,
       blocks: [
         {
           type: 'calendar_cashflow',
@@ -958,7 +991,9 @@ export class DemoAiProvider implements AiProvider {
     };
 
     return {
-      text: 'Вот объяснение последнего результата:',
+      text:
+        'Собрал объяснение последнего результата: шаги цепочки, факты из bank mock и явные допущения демо-режима. ' +
+        'Если нужно уточнение — спросите про конкретный платёж, баланс или прогноз.',
       blocks: [block],
       explainSteps: steps,
     };
@@ -967,7 +1002,8 @@ export class DemoAiProvider implements AiProvider {
   private handleClarify(_userMessage: string, steps: string[]): AiResponse {
     steps.push('Не удалось определить интент');
     return {
-      text: 'Уточните запрос. Могу показать баланс, расходы, операции, прогноз или подготовить повтор платежа.',
+      text:
+        'Не совсем понял запрос. Могу показать баланс, расходы, список операций, прогноз остатка, календарь кэша или подготовить повтор платежа — выберите действие или переформулируйте.',
       blocks: [
         {
           type: 'actions',
