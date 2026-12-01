@@ -242,13 +242,15 @@ export function App() {
         <button
           className="fab"
           type="button"
-          aria-label="Открыть чат с ассистентом"
+          aria-label="ИИ агент"
+          title="ИИ агент"
           aria-haspopup="dialog"
           ref={chatButton}
           disabled={!token}
           onClick={() => setChatOpen(true)}
         >
           <HomeIcon name="chat" />
+          <span className="fab-label">ИИ агент</span>
         </button>
 
         <nav className="bottom-nav" aria-label="Основное меню">
