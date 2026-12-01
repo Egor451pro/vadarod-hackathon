@@ -16,3 +16,9 @@ packages/shared/dist/
 ~$ *
 .vscode/
 .idea/
+
+# Local hackathon materials (keep on disk, do not publish)
+Хакатон/
+ТЗ на Хакатон_v2.docx
+Татьяна Ставпец.pdf
+READMEпримердругогопроекта.md
