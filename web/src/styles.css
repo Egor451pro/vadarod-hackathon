@@ -594,6 +594,41 @@ select:focus-visible {
   font-weight: 700;
 }
 
+.chat-source {
+  display: grid;
+  gap: 2px;
+  padding-inline-start: 8px;
+  border-inline-start: 2px solid var(--teal);
+}
+
+.chat-source span {
+  color: var(--muted);
+}
+
+.chat-steps {
+  display: grid;
+  gap: 6px;
+  padding-inline-start: 22px;
+}
+
+.chat-steps li::marker {
+  color: var(--teal-deep);
+  font-weight: 700;
+}
+
+.chat-bank-status {
+  display: inline-block;
+  padding: 4px 8px;
+  border-radius: 8px;
+  background: #e4edf5;
+  color: #284660;
+}
+
+.chat-bank-status[data-executed="true"] {
+  background: #dbf2ed;
+  color: #175c50;
+}
+
 .chat-requisites {
   display: grid;
   gap: 8px;

@@ -38,7 +38,7 @@ function extractCounterpartyHint(text: string): string | undefined {
 export class DemoAiProvider implements AiProvider {
   async respond(ctx: AiContext, userMessage: string): Promise<AiResponse> {
     const intent = detectIntent(userMessage);
-    const steps: string[] = [`Определён интент: ${intent}`];
+    const steps: string[] = [];
 
     try {
       switch (intent) {
@@ -315,14 +315,14 @@ export class DemoAiProvider implements AiProvider {
     const block: AgentUiBlock = {
       type: 'payment_draft',
       documentId: draftId,
+      sourceOperation: { id: source.id, date: get('COMMON_COLUMNS_DOC_DATE') || undefined },
       requisites,
       needsConfirmation: true,
     };
 
     return {
-      text: `Подготовил повтор платежа на основе №${source.id}. Черновик #${draftId}. Для отправки нажмите «Подтвердить», затем введите OTP.`,
+      text: 'Подготовил повторный платёж.',
       blocks: [
-        { type: 'text', text: `На основе платежа #${source.id} от ${get('COMMON_COLUMNS_DOC_DATE')}` },
         block,
         { type: 'confirm_prompt', message: 'Отправить этот платёж?', pendingAction: `repeat:${source.id}` },
       ],
