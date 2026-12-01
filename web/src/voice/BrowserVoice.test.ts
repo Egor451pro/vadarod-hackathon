@@ -9,6 +9,11 @@ test('previews cumulative audio and only finalizes the completed recording', asy
     t.after(() => previous ? Object.defineProperty(globalThis, name, previous) : Reflect.deleteProperty(globalThis, name));
   }
   let recorder: Recorder;
+  let level = 128;
+  let tick = () => {};
+  let now = 100;
+  mockGlobal('performance', { now: () => now });
+  mockGlobal('setInterval', (callback: () => void) => { tick = callback; return 1; });
   class Recorder {
     state = 'inactive';
     mimeType = 'audio/webm';
@@ -27,7 +32,7 @@ test('previews cumulative audio and only finalizes the completed recording', asy
   mockGlobal('navigator', { mediaDevices: { getUserMedia: async () => ({ getTracks: () => [{ stop() {} }] }) } });
   mockGlobal('AudioContext', class {
     createMediaStreamSource() { return { connect() {} }; }
-    createAnalyser() { return { fftSize: 0, getByteTimeDomainData() {} }; }
+    createAnalyser() { return { fftSize: 0, getByteTimeDomainData(data: Uint8Array) { data.fill(level); } }; }
     async close() {}
   });
 
@@ -64,4 +69,22 @@ test('previews cumulative audio and only finalizes the completed recording', asy
   responses[1]!(Response.json({ text: 'stale' }));
   await flush();
   assert.deepEqual(transcripts, [['preview', false], ['final', true]]);
+
+  await voice.startListening(true);
+  now += 20_000;
+  tick();
+  assert.equal(voice.microphoneStream !== null, true);
+  assert.equal(recorder!.state, 'inactive', 'silence after the reply is not recorded');
+  level = 160;
+  tick();
+  assert.equal(recorder!.state, 'recording', 'next utterance starts without a click');
+  recorder!.chunk(audio);
+  now += 500;
+  level = 128;
+  tick();
+  now += 1000;
+  tick();
+  responses.at(-1)!(Response.json({ text: 'second turn' }));
+  await flush();
+  assert.deepEqual(transcripts.at(-1), ['second turn', true]);
 });

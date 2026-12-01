@@ -424,7 +424,6 @@ export function ChatSheet({ token, loadingProfile = false, initialPrompt, autoSt
     let rafId = 0;
     let audioCtx: AudioContext | null = null;
     let analyser: AnalyserNode | null = null;
-    let stream: MediaStream | null = null;
     let timeData: Uint8Array<ArrayBuffer> | null = null;
     let freqData: Uint8Array<ArrayBuffer> | null = null;
     let smoothedLevel = 0.28;
@@ -434,12 +433,8 @@ export function ChatSheet({ token, loadingProfile = false, initialPrompt, autoSt
     const setupMic = async () => {
       if (typeof navigator === "undefined" || !navigator.mediaDevices?.getUserMedia) return;
       try {
-        const micStream = await navigator.mediaDevices.getUserMedia({ audio: true });
-        if (cancelled) {
-          micStream.getTracks().forEach((track) => track.stop());
-          return;
-        }
-        stream = micStream;
+        const micStream = voice instanceof BrowserVoice && voice.microphoneStream;
+        if (!micStream || cancelled) return;
         const AudioCtx = window.AudioContext || (window as unknown as { webkitAudioContext?: typeof AudioContext }).webkitAudioContext;
         if (!AudioCtx) return;
         audioCtx = new AudioCtx();
@@ -513,10 +508,9 @@ export function ChatSheet({ token, loadingProfile = false, initialPrompt, autoSt
     return () => {
       cancelled = true;
       if (rafId) window.cancelAnimationFrame(rafId);
-      if (stream) stream.getTracks().forEach((track) => track.stop());
       if (audioCtx && audioCtx.state !== "closed") void audioCtx.close();
     };
-  }, [listening]);
+  }, [listening, voice]);
 
   useEffect(() => {
     if (initialPrompt) setText(initialPrompt);
@@ -654,16 +648,19 @@ export function ChatSheet({ token, loadingProfile = false, initialPrompt, autoSt
     const playback = voice.speak(text, speaker);
     // Let the refreshed session render before deciding whether the microphone
     // can reopen. Payment confirmation and signing require a separate turn.
-    window.setTimeout(async () => {
+    const resume = async () => {
       const gate = voiceGateRef.current;
-      if (!(voice instanceof BrowserVoice) || turn !== conversationTurn.current || signal?.aborted || gate.awaitingOtp || gate.canConfirm) return;
+      if (!(voice instanceof BrowserVoice) || turn !== conversationTurn.current || signal?.aborted || gate.awaitingOtp) return;
       try {
         await voice.startListening(true);
       } catch {
         setError("Не удалось продолжить разговор. Включите микрофон ещё раз.");
       }
+    };
+    window.setTimeout(() => {
+      if (voiceGateRef.current.canConfirm) void playback.then(resume);
+      else void resume();
     }, 0);
-    void playback;
   }
 
   async function run(label: string, action: (signal: AbortSignal) => Promise<void>) {

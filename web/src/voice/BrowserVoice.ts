@@ -101,7 +101,9 @@ export class BrowserVoice {
       this.audioContext = null;
     }
   }
-  private startVad(stream: MediaStream, listenGen: number) {
+  get microphoneStream() { return this.stream; }
+
+  private startVad(stream: MediaStream, listenGen: number, onSpeech: () => void, waitingForReply: boolean) {
     this.clearVad();
     const context = new AudioContext();
     this.audioContext = context;
@@ -118,7 +120,7 @@ export class BrowserVoice {
     let peakRms = RMS_THRESHOLD;
 
     this.vadTimer = setInterval(() => {
-      if (listenGen !== this.listenGeneration || this.recorder?.state !== "recording") {
+      if (listenGen !== this.listenGeneration || !this.recorder) {
         this.clearVad();
         return;
       }
@@ -142,7 +144,7 @@ export class BrowserVoice {
       }
       const elapsed = now - startedAt;
 
-      if (elapsed >= MAX_LISTEN_MS) {
+      if (elapsed >= MAX_LISTEN_MS && (heardSpeech || !waitingForReply)) {
         this.stop();
         return;
       }
@@ -152,6 +154,8 @@ export class BrowserVoice {
         if (!heardSpeech) {
           heardSpeech = true;
           speechStartedAt = now;
+          if (waitingForReply) startedAt = now;
+          onSpeech();
         }
         peakRms = Math.max(peakRms, rms);
         silenceStartedAt = null;
@@ -197,13 +201,14 @@ export class BrowserVoice {
       ? new MediaRecorder(stream, { mimeType, audioBitsPerSecond: AUDIO_BITS_PER_SECOND })
       : new MediaRecorder(stream, { audioBitsPerSecond: AUDIO_BITS_PER_SECOND });
     this.recorder = recorder;
+    let heardReply = !duringReply;
     const chunks: Blob[] = [];
     const snapshot = () => new Blob(chunks, { type: recorder.mimeType || mimeType || "audio/webm" });
     recorder.ondataavailable = (event) => {
       if (!event.data.size || listenGen !== this.listenGeneration) return;
       chunks.push(event.data);
       // Partial STT while recording (one in flight at a time).
-      if (!this.speaking && recorder.state === "recording" && !this.transcription && snapshot().size >= MIN_AUDIO_BYTES) {
+      if (heardReply && !this.speaking && recorder.state === "recording" && !this.transcription && snapshot().size >= MIN_AUDIO_BYTES) {
         void this.transcribe(snapshot(), listenGen, false);
       }
     };
@@ -227,12 +232,19 @@ export class BrowserVoice {
       }
       void this.transcribe(blob, listenGen, true);
     };
-    recorder.start(RECORDER_TIMESLICE_MS);
+    if (!duringReply) recorder.start(RECORDER_TIMESLICE_MS);
     this.setListening(true);
-    this.startVad(stream, listenGen);
+    this.startVad(stream, listenGen, () => {
+      heardReply = true;
+      if (recorder.state === "inactive") recorder.start(RECORDER_TIMESLICE_MS);
+    }, duringReply);
   }
   stop() {
     this.clearVad();
+    if (this.recorder?.state === "inactive") {
+      this.stream?.getTracks().forEach(track => track.stop());
+      this.stream = null;
+    }
     if (this.recorder?.state === "recording") this.recorder.stop();
     this.recorder = null;
     if (this.listening) this.setListening(false);
