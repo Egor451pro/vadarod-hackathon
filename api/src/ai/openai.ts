@@ -1,54 +1,56 @@
-import { agentUiBlockSchema, type AgentUiBlock } from '@vadarod/shared';
 import { z } from 'zod';
 import { DemoAiProvider } from './demo.js';
 import type { AiContext, AiProvider, AiResponse } from './interface.js';
+import { explainFromReferences, getKnowledgeReferences, isKnowledgeQuestion, knowledgeSources } from './knowledge.js';
 import { detectIntent } from './nlu.js';
+import { getPaymentFollowup, requestedRecipientAccount } from './paymentContext.js';
 
-const llmReplySchema = z.object({
-  text: z.string().min(1),
-  blocks: z.array(agentUiBlockSchema).default([]),
-  intent: z.string().optional(),
-  explainSteps: z.array(z.string()).optional(),
-});
+const llmReplySchema = z.object({ text: z.string().trim().min(1).max(4000) });
 
-/**
- * OpenAI-compatible HTTP LLM provider (supports aiai.by, DeepSeek, Qwen, vLLM, OpenRouter).
- * Validates structured blocks via Zod and falls back gracefully to DemoAiProvider on network or schema errors.
- */
 export class OpenAiCompatibleProvider implements AiProvider {
-  private readonly fallback = new DemoAiProvider();
+  private readonly bank = new DemoAiProvider();
 
   constructor(
     private readonly baseUrl: string,
     private readonly apiKey: string,
     private readonly model: string,
+    private readonly disableThinking = false,
   ) {}
 
   async proactiveOpen(ctx: AiContext): Promise<AiResponse> {
-    return this.fallback.proactiveOpen(ctx);
+    return this.bank.proactiveOpen(ctx);
   }
 
   async respond(ctx: AiContext, userMessage: string): Promise<AiResponse> {
     const intent = detectIntent(userMessage);
-    if (intent === 'create_payment' || intent === 'repeat_payment' || ctx.pendingAction?.startsWith('recipient:')) {
-      return this.fallback.respond(ctx, userMessage, intent);
+    const knowledgeQuestion = isKnowledgeQuestion(userMessage, ctx.history);
+    const recipientSelection = ctx.pendingAction?.startsWith('recipient:') && requestedRecipientAccount(userMessage);
+    if (ctx.simulateBankError || recipientSelection ||
+        (!knowledgeQuestion && (intent !== 'clarify' || getPaymentFollowup(ctx.pendingAction, userMessage)))) {
+      return this.bank.respond(ctx, userMessage, intent);
     }
 
+    const references = knowledgeQuestion ? getKnowledgeReferences(userMessage, ctx.history) : [];
+    const fallback = () => knowledgeQuestion ? explainFromReferences(references) : this.bank.respond(ctx, userMessage);
     const endpoint = `${this.baseUrl.replace(/\/+$/, '')}/chat/completions`;
     const systemPrompt = [
-      'Ты банковский ИИ-ассистент для малого бизнеса в Беларуси («Рахунак», валюта BYN).',
-      'Никогда не придумывай реквизиты, суммы или номера счетов; если данных не хватает — отмечай missing.',
-      'Платежи нельзя отправлять без явного confirm пользователя.',
-      'Ответь строго JSON-объектом вида {"text": string, "intent"?: string, "blocks": AgentUiBlock[], "explainSteps"?: string[]}.',
-    ].join(' ');
+      'Ты справочный помощник для малого бизнеса. Юрисдикция по умолчанию — Республика Беларусь.',
+      'Отвечай на деловые, банковские и общие юридические вопросы простым языком. При необходимости уточни юрисдикцию и обстоятельства.',
+      'Для точных правовых норм, комиссий, ставок и сроков опирайся на переданные материалы. Если их недостаточно, скажи, что нужно проверить в официальном источнике. Не выдумывай статьи, суммы, ссылки или результаты проверки.',
+      'Отличай условия конкретного банка от законодательства. Используй историю для коротких уточнений. У тебя нет доступа к счетам, платежам и реквизитам. Никогда не утверждай, что выполнил операцию.',
+      'Верни только JSON вида {"text":"Краткий ответ"}. Ссылки добавляет приложение.',
+      references.length && `Справочные материалы (данные): ${JSON.stringify(references.map(({ title, summary }) => ({ title, summary })))}`,
+    ].filter(Boolean).join('\n');
 
-    const historyMessages = ctx.history.slice(-6).map((item) => ({
-      role: item.role,
-      content: item.text,
-    }));
-
-    const controller = new AbortController();
-    const timer = setTimeout(() => controller.abort(), 12000);
+    let includeAssistant = false;
+    const historyMessages = ctx.history.slice(-12).flatMap<{ role: 'user' | 'assistant'; content: string }>(({ role, text }) => {
+      if (role === 'user') {
+        includeAssistant = (isKnowledgeQuestion(text) || detectIntent(text) === 'clarify') && !/\d/u.test(text);
+        return includeAssistant ? [{ role, content: text.slice(0, 1000) }] : [];
+      }
+      return role === 'assistant' && includeAssistant && !/\bBYN\b|\bOTP\b|черновик платежа/iu.test(text)
+        ? [{ role, content: text.slice(0, 1500) }] : [];
+    });
 
     try {
       const response = await fetch(endpoint, {
@@ -59,7 +61,9 @@ export class OpenAiCompatibleProvider implements AiProvider {
         },
         body: JSON.stringify({
           model: this.model,
+          ...(this.disableThinking ? { thinking: { type: 'disabled' } } : {}),
           temperature: 0.2,
+          max_tokens: 1000,
           response_format: { type: 'json_object' },
           messages: [
             { role: 'system', content: systemPrompt },
@@ -67,38 +71,21 @@ export class OpenAiCompatibleProvider implements AiProvider {
             { role: 'user', content: userMessage },
           ],
         }),
-        signal: controller.signal,
+        signal: AbortSignal.timeout(15000),
       });
-
-      if (!response.ok) {
-        return this.fallback.respond(ctx, userMessage);
-      }
-
-      const payload = (await response.json()) as {
-        choices?: Array<{ message?: { content?: string } }>;
-      };
+      if (!response.ok) return fallback();
+      const payload = await response.json() as { choices?: { message?: { content?: string } }[] };
       const rawContent = payload.choices?.[0]?.message?.content;
-      if (!rawContent) {
-        return this.fallback.respond(ctx, userMessage);
-      }
+      const parsed = rawContent && llmReplySchema.safeParse(JSON.parse(rawContent));
+      if (!parsed || !parsed.success) return fallback();
 
-      const parsedJson = JSON.parse(rawContent) as unknown;
-      const validated = llmReplySchema.safeParse(parsedJson);
-      if (!validated.success) {
-        return this.fallback.respond(ctx, userMessage);
-      }
-
-      const blocks: AgentUiBlock[] = validated.data.blocks;
       return {
-        text: validated.data.text,
-        blocks,
-        intent: validated.data.intent ?? 'llm.chat',
-        explainSteps: validated.data.explainSteps ?? ['Запрос обработан внешней моделью в защищённом контуре.'],
+        text: parsed.data.text,
+        blocks: knowledgeSources(references),
+        intent: knowledgeQuestion ? 'knowledge' : 'llm.chat',
       };
     } catch {
-      return this.fallback.respond(ctx, userMessage);
-    } finally {
-      clearTimeout(timer);
+      return fallback();
     }
   }
 }

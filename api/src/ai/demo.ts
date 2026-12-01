@@ -2,9 +2,13 @@
  * Demo AI provider — fully rule-based, no external API calls.
  * Implements all intents, validation, and error/ambiguity handling for the hackathon MVP.
  */
+import { AsyncLocalStorage } from 'node:async_hooks';
 import { randomUUID } from 'node:crypto';
 import type { AiContext, AiProvider, AiResponse } from './interface.js';
-import type { AgentUiBlock } from '@vadarod/shared';
+import { formatByn, type AgentUiBlock } from '@vadarod/shared';
+import { formatMinskDateTime } from './dates.js';
+import { explainFromReferences, getKnowledgeReferences, isKnowledgeQuestion } from './knowledge.js';
+import { findSelectedAccount, getPaymentFollowup, rememberPaymentDetails, requestedRecipientAccount } from './paymentContext.js';
 import { buildCashflowCalendar, extractRehearsalFromText } from '../modules/agent/cashflow.js';
 import {
   BankUpstreamError,
@@ -38,7 +42,7 @@ export type Intent =
 
 type CounterpartySelection =
   | { kind: 'repeat'; sourceId: number; account?: string }
-  | { kind: 'new'; amount: number; purpose?: string; account: string };
+  | { kind: 'new'; amount: number; purpose?: string; account: string; recipientHint?: string };
 
 function getAttr(attrs: BankDocumentAttr[], key: string): string {
   return attrs.find((a) => a.enumName === key)?.value ?? '';
@@ -62,12 +66,13 @@ function parsePendingRecipientSelection(
   if (repeat) {
     return { kind: 'repeat', sourceId: Number(repeat[1]), account };
   }
-  const create = /^recipient:new:([^:]+):([^:]*):/.exec(pendingAction);
+  const create = /^recipient:new:([^:]+):([^:]*):[^:]+(?::([^:]+))?$/.exec(pendingAction);
   if (create && account) {
     const amount = Number(create[1]);
     const purpose = create[2] ? Buffer.from(create[2], 'base64url').toString('utf8') : undefined;
     if (Number.isFinite(amount) && amount > 0) {
-      return { kind: 'new', amount, purpose, account };
+      const recipientHint = create[3] ? Buffer.from(create[3], 'base64url').toString('utf8') : undefined;
+      return { kind: 'new', amount, purpose, account, recipientHint };
     }
   }
   return null;
@@ -121,23 +126,23 @@ function recoveryActions(userMessage: string): AgentUiBlock {
 
 export class DemoAiProvider implements AiProvider {
   private readonly bank: BankDataSource;
-  private requestBank: BankDataSource | null = null;
+  private readonly requestBank = new AsyncLocalStorage<BankDataSource>();
 
   constructor(bank?: BankDataSource) {
     this.bank = bank ?? createDrizzleBankDataSource();
   }
 
   private source(): BankDataSource {
-    return this.requestBank ?? this.bank;
+    return this.requestBank.getStore() ?? this.bank;
   }
 
-  private bindBank(ctx: AiContext, intent?: Intent) {
+  private scopedBank(ctx: AiContext, intent: Intent) {
     const faults = {
       api500: Boolean(ctx.demoFaults?.api500) || (ctx.simulateBankError ?? 0) >= 500,
       searchEmpty: Boolean(ctx.demoFaults?.searchEmpty),
       slow: Boolean(ctx.demoFaults?.slow),
     };
-    this.requestBank = wrapBankDataSource(this.bank, faults, {
+    return wrapBankDataSource(this.bank, faults, {
       allowDocumentReads: intent === 'repeat_payment' || intent === 'create_payment',
     });
   }
@@ -162,7 +167,9 @@ export class DemoAiProvider implements AiProvider {
     const text = onCreate
       ? `Остановка посреди цепочки: сервер банка ответил ошибкой на шаге создания документа (${err.operation}). ` +
         `Уже выполненные шаги сохранены в объяснении. Деньги не отправлялись, черновик не создан.`
-      : 'Не получил историю платежей: сервер банка ответил ошибкой. Деньги не отправлялись, черновик не создан.';
+      : err.operation.includes('/balance')
+        ? 'Не удалось получить остаток: банковский сервис ответил ошибкой. Повторите запрос.'
+        : 'Не получил историю платежей: сервер банка ответил ошибкой. Деньги не отправлялись, черновик не создан.';
     return {
       text,
       blocks: [
@@ -186,7 +193,6 @@ export class DemoAiProvider implements AiProvider {
 
   async proactiveOpen(ctx: AiContext): Promise<AiResponse> {
     // Proactive opener ignores jury faults so session create always works.
-    this.bindBank({ ...ctx, demoFaults: null, simulateBankError: undefined });
     const steps: string[] = ['Проактивный осмотр сессии'];
 
     const accs = await this.callBank(ctx, 'GET /api/v1/clients/{id}', () =>
@@ -301,92 +307,95 @@ export class DemoAiProvider implements AiProvider {
   }
 
   async respond(ctx: AiContext, userMessage: string, requestedIntent?: Intent): Promise<AiResponse> {
+    if (!requestedIntent && isKnowledgeQuestion(userMessage, ctx.history)) {
+      return explainFromReferences(getKnowledgeReferences(userMessage, ctx.history));
+    }
     const steps: string[] = [];
     const effectiveCtx = ctx;
     const intent = requestedIntent ?? detectIntent(userMessage);
-    const account = /^(?:выбираю сч[её]т\s+)?([a-z]{2}(?:\s*[a-z0-9]){26})[.!]?$/iu
-      .exec(userMessage.trim())?.[1]
-      ?.replace(/\s/g, '')
-      .toUpperCase();
+    const account = requestedRecipientAccount(userMessage);
+    const followup = getPaymentFollowup(ctx.pendingAction, userMessage);
     const selection = parsePendingRecipientSelection(effectiveCtx.pendingAction, account);
     const bankIntent: Intent | undefined =
       selection?.kind === 'repeat'
         ? 'repeat_payment'
-        : selection?.kind === 'new'
+        : selection?.kind === 'new' || followup
           ? 'create_payment'
           : intent;
-    this.bindBank(ctx, bankIntent);
-
-    try {
-      if (selection?.kind === 'repeat' && account) {
-        return await this.handleRepeatPayment(effectiveCtx, userMessage, steps, {
-          sourceId: selection.sourceId,
-          account,
-        });
-      }
-      if (selection?.kind === 'new') {
-        return await this.handleCreatePayment(effectiveCtx, userMessage, steps, selection);
-      }
-
-      switch (intent) {
-        case 'balance':
-          return await this.handleBalance(effectiveCtx, steps);
-        case 'search_ops':
-          return await this.handleSearchOps(effectiveCtx, userMessage, steps);
-        case 'expenses':
-          return await this.handleExpenses(effectiveCtx, steps);
-        case 'repeat_payment': {
-          const operation = /^повтори плат[её]ж по операции №(\d+)$/iu.exec(userMessage.trim());
-          return await this.handleRepeatPayment(
-            effectiveCtx,
-            userMessage,
-            steps,
-            operation ? { sourceId: Number(operation[1]) } : undefined,
-          );
+    return this.requestBank.run(this.scopedBank(ctx, bankIntent), async () => {
+      try {
+        if (selection?.kind === 'repeat' && account) {
+          return await this.handleRepeatPayment(effectiveCtx, userMessage, steps, {
+            sourceId: selection.sourceId,
+            account,
+          });
         }
-        case 'create_payment':
-          return await this.handleCreatePayment(effectiveCtx, userMessage, steps);
-        case 'forecast':
-          return await this.handleForecast(effectiveCtx, steps);
-        case 'cashflow':
-          return await this.handleCashflow(effectiveCtx, userMessage, steps);
-        case 'explain':
-          return await this.handleExplain(effectiveCtx, steps);
-        default:
-          return this.handleClarify(userMessage, steps);
-      }
-    } catch (err) {
-      if (err instanceof BankUpstreamError) {
-        return this.bankErrorResponse(err, steps, userMessage);
-      }
+        if (selection?.kind === 'new') {
+          return await this.handleCreatePayment(effectiveCtx, userMessage, steps, selection);
+        }
 
-      steps.push('Не удалось получить данные для ответа');
-      return {
-        text: 'Не удалось обработать запрос из‑за ошибки на стороне сервиса. Уточните формулировку или выберите действие ниже — баланс и список операций обычно помогают продолжить.',
-        blocks: [
-          {
-            type: 'actions',
-            title: 'Что дальше?',
-            buttons: [
-              {
-                id: 'message:Покажи все операции',
-                label: 'Показать все операции',
-                style: 'primary',
-                action: { type: 'message', text: 'Покажи все операции' },
-              },
-              {
-                id: 'message:Покажи баланс',
-                label: 'Баланс',
-                style: 'secondary',
-                action: { type: 'message', text: 'Покажи баланс' },
-              },
-            ],
-          },
-        ],
-        intent: 'error',
-        explainSteps: steps,
-      };
-    }
+        if (followup) return await this.handleCreatePayment(effectiveCtx, userMessage, steps, undefined, followup);
+
+        switch (intent) {
+          case 'balance':
+            return await this.handleBalance(effectiveCtx, steps);
+          case 'search_ops':
+            return await this.handleSearchOps(effectiveCtx, userMessage, steps);
+          case 'expenses':
+            return await this.handleExpenses(effectiveCtx, steps);
+          case 'repeat_payment': {
+            const operation = /^повтори плат[её]ж по операции №(\d+)$/iu.exec(userMessage.trim());
+            return await this.handleRepeatPayment(
+              effectiveCtx,
+              userMessage,
+              steps,
+              operation ? { sourceId: Number(operation[1]) } : undefined,
+            );
+          }
+          case 'create_payment':
+            return await this.handleCreatePayment(effectiveCtx, userMessage, steps);
+          case 'forecast':
+            return await this.handleForecast(effectiveCtx, steps);
+          case 'cashflow':
+            return await this.handleCashflow(effectiveCtx, userMessage, steps);
+          case 'explain':
+            return await this.handleExplain(effectiveCtx, steps);
+          default:
+            return this.handleClarify(userMessage, steps);
+        }
+      } catch (err) {
+        if (err instanceof BankUpstreamError) {
+          return this.bankErrorResponse(err, steps, userMessage);
+        }
+
+        steps.push('Не удалось получить данные для ответа');
+        return {
+          text: 'Не удалось обработать запрос из‑за ошибки на стороне сервиса. Уточните формулировку или выберите действие ниже — баланс и список операций обычно помогают продолжить.',
+          blocks: [
+            {
+              type: 'actions',
+              title: 'Что дальше?',
+              buttons: [
+                {
+                  id: 'message:Покажи все операции',
+                  label: 'Показать все операции',
+                  style: 'primary',
+                  action: { type: 'message', text: 'Покажи все операции' },
+                },
+                {
+                  id: 'message:Покажи баланс',
+                  label: 'Баланс',
+                  style: 'secondary',
+                  action: { type: 'message', text: 'Покажи баланс' },
+                },
+              ],
+            },
+          ],
+          intent: 'error',
+          explainSteps: steps,
+        };
+      }
+    });
   }
 
   private async handleBalance(ctx: AiContext, steps: string[]): Promise<AiResponse> {
@@ -406,7 +415,7 @@ export class DemoAiProvider implements AiProvider {
     const unique = deduplicateAccounts(accs);
     steps.push(`Найдено счетов: ${unique.length}`);
     const total = unique.reduce((s, a) => s + parseFloat(a.balance), 0);
-    const asOf = new Date().toISOString();
+    const asOf = formatMinskDateTime(new Date());
     steps.push(`Снимок остатков на ${asOf}`);
 
     const block: AgentUiBlock = {
@@ -432,7 +441,7 @@ export class DemoAiProvider implements AiProvider {
 
     return {
       text:
-        `Последний известный остаток на ${asOf}: ${total.toFixed(2)} BYN по ${unique.length} счёт(ам). ` +
+        `Последний известный остаток по счетам — ${formatByn(total)}. Данные на ${asOf}. ` +
         'Ниже карточки счетов и мини-диаграмма структуры остатков. Могу дальше разобрать расходы или подготовить повтор платежа.',
       blocks: [block, chart],
       intent: 'balance',
@@ -754,7 +763,8 @@ export class DemoAiProvider implements AiProvider {
     ctx: AiContext,
     userMessage: string,
     steps: string[],
-    selection?: { amount: number; purpose?: string; account: string },
+    selection?: { amount: number; purpose?: string; account: string; recipientHint?: string },
+    parsed = extractPaymentParams(userMessage),
   ): Promise<AiResponse> {
     steps.push('Разбор параметров нового платежа');
 
@@ -762,7 +772,9 @@ export class DemoAiProvider implements AiProvider {
       const cps = await this.callBank(ctx, 'GET /api/v1/clients/{id}/counterparties', () =>
         this.source().getCounterparties(ctx.clientId),
       );
-      const recipient = cps.find((c) => c.account === selection.account);
+      const { recipientHint } = selection;
+      const candidates = recipientHint ? cps.filter((c) => matchesCounterparty(c.name, recipientHint)) : cps;
+      const recipient = findSelectedAccount(candidates, selection.account);
       if (!recipient) {
         return {
           text: 'Этот счёт не входит в список получателя. Выберите один из предложенных счетов.',
@@ -778,8 +790,6 @@ export class DemoAiProvider implements AiProvider {
         purpose: selection.purpose,
       });
     }
-
-    const parsed = extractPaymentParams(userMessage);
 
     if (parsed.amount !== null && (!Number.isFinite(parsed.amount) || parsed.amount <= 0)) {
       steps.push(`Ошибка валидации: некорректная сумма ${parsed.amountRaw ?? parsed.amount} (требуется > 0)`);
@@ -845,6 +855,8 @@ export class DemoAiProvider implements AiProvider {
             ],
           },
         ],
+        pendingAction: rememberPaymentDetails(parsed),
+        pendingDocumentId: null,
         intent: 'create_payment',
         explainSteps: steps,
       };
@@ -853,7 +865,7 @@ export class DemoAiProvider implements AiProvider {
     if (parsed.recipientHint && parsed.amount === null) {
       steps.push(`Получатель указан («${parsed.recipientHint}»), сумма отсутствует — запрошено уточнение`);
       return {
-        text: `Не удалось определить сумму платежа для «${parsed.recipientHint}». Повторите команду целиком, например: «Переведи 1000 BYN получателю ${parsed.recipientHint}».`,
+        text: `Не удалось определить сумму платежа для «${parsed.recipientHint}». Ответьте только суммой, например «1000 BYN».`,
         blocks: [
           {
             type: 'actions',
@@ -867,6 +879,8 @@ export class DemoAiProvider implements AiProvider {
             ],
           },
         ],
+        pendingAction: rememberPaymentDetails(parsed),
+        pendingDocumentId: null,
         intent: 'create_payment',
         explainSteps: steps,
       };
@@ -896,6 +910,8 @@ export class DemoAiProvider implements AiProvider {
       return {
         text: `Укажите получателя для платежа на ${amount.toFixed(2)} BYN (например: «Переведи ООО Альфа ${amount.toFixed(2)} BYN»).`,
         blocks,
+        pendingAction: rememberPaymentDetails(parsed),
+        pendingDocumentId: null,
         intent: 'create_payment',
         explainSteps: steps,
       };
@@ -928,6 +944,8 @@ export class DemoAiProvider implements AiProvider {
       return {
         text: `Получатель «${hint}» не найден в справочнике контрагентов. Уточните название или выберите контрагента из списка.`,
         blocks,
+        pendingAction: rememberPaymentDetails({ ...parsed, recipientHint: undefined }),
+        pendingDocumentId: null,
         intent: 'create_payment',
         explainSteps: steps,
       };
@@ -938,7 +956,8 @@ export class DemoAiProvider implements AiProvider {
       const encodedPurpose = parsed.purpose
         ? Buffer.from(parsed.purpose, 'utf8').toString('base64url')
         : '';
-      const selectionId = `recipient:new:${amount.toFixed(2)}:${encodedPurpose}:${randomUUID()}`;
+      const encodedHint = Buffer.from(hint, 'utf8').toString('base64url');
+      const selectionId = `recipient:new:${amount.toFixed(2)}:${encodedPurpose}:${randomUUID()}:${encodedHint}`;
       return {
         text: `Контрагент «${matches[0]!.name}» неоднозначен (${matches.length} счёта в справочнике). Уточните счёт получателя.`,
         blocks: [
@@ -1149,7 +1168,7 @@ export class DemoAiProvider implements AiProvider {
       );
       const matches = cps.filter((c) => matchesCounterparty(c.name, cpName));
       if (selection?.account) {
-        const recipient = matches.find((item) => item.account === selection.account);
+        const recipient = findSelectedAccount(matches, selection.account);
         if (!recipient) {
           return {
             text:
@@ -1457,7 +1476,7 @@ export class DemoAiProvider implements AiProvider {
       ? [
           `Последний документ: #${lastDoc.id}`,
           `Статус: ${lastDoc.statusName}`,
-          `Дата принятия: ${lastDoc.acceptedAt?.toISOString() ?? 'нет'}`,
+          `Дата принятия: ${lastDoc.acceptedAt ? formatMinskDateTime(lastDoc.acceptedAt) : 'нет'}`,
         ]
       : ['История операций пуста'];
 

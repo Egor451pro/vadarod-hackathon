@@ -339,10 +339,10 @@ export function ChatSheet({ token, initialPrompt, autoStartVoice = false, demoFa
     slow: false,
   });
   const [demoFaultsEnabled, setDemoFaultsEnabled] = useState(false);
+  const [savingDemoFaults, setSavingDemoFaults] = useState(false);
   const busyRef = useRef(false);
   const runAbortRef = useRef<AbortController | null>(null);
   const autoVoiceStartedRef = useRef(false);
-  const voiceEnabled = useRef(false);
   const voiceGateRef = useRef<VoiceGate>({
     canCompose: false,
     awaitingOtp: false,
@@ -351,8 +351,8 @@ export function ChatSheet({ token, initialPrompt, autoStartVoice = false, demoFa
     online: false,
   });
   const voiceActionsRef = useRef<{
-    cancelDraft: (refusal?: string) => void;
-    onConfirm: () => void;
+    cancelDraft: (refusal?: string, fromVoice?: boolean) => void;
+    onConfirm: (fromVoice?: boolean) => void;
   }>({
     cancelDraft: () => undefined,
     onConfirm: () => undefined,
@@ -362,7 +362,6 @@ export function ChatSheet({ token, initialPrompt, autoStartVoice = false, demoFa
   const sessionSeededRef = useRef(false);
   const panelRef = useRef<HTMLDivElement>(null);
   const end = useRef<HTMLDivElement>(null);
-  const spokenIds = useRef(new Set<string>());
   const voice = useMemo<VoiceEngine>(() => (token ? new BrowserVoice(token) : new DemoVoice()), [token]);
 
   function abortActiveRun() {
@@ -565,7 +564,7 @@ export function ChatSheet({ token, initialPrompt, autoStartVoice = false, demoFa
 
       // Cancel phrases go through the same path as the button.
       if (gate.canCancel && isCancelPhrase(value)) {
-        voiceActionsRef.current.cancelDraft(value);
+        voiceActionsRef.current.cancelDraft(value, true);
         return;
       }
 
@@ -574,7 +573,7 @@ export function ChatSheet({ token, initialPrompt, autoStartVoice = false, demoFa
 
       // Pending draft: confirm phrases use the same confirm path as the button.
       if (gate.canConfirm && isConfirmPhrase(value)) {
-        voiceActionsRef.current.onConfirm();
+        voiceActionsRef.current.onConfirm(true);
         return;
       }
 
@@ -630,15 +629,9 @@ export function ChatSheet({ token, initialPrompt, autoStartVoice = false, demoFa
     end.current?.scrollIntoView({ behavior: "smooth", block: "end" });
   }, [messageCount, busy]);
 
-  useEffect(() => {
-    if (!session) return;
-    for (const message of session.messages) {
-      if (message.role !== "assistant" || spokenIds.current.has(message.id)) continue;
-      spokenIds.current.add(message.id);
-      // Do not start TTS while the mic is open (avoids listen+speak overlap).
-      if (message.text && voiceEnabled.current && !listening) void voice.speak(message.text, speaker);
-    }
-  }, [session, speaker, voice, listening]);
+  function speakReply(text: string | null | undefined, fromVoice: boolean, signal?: AbortSignal) {
+    if (fromVoice && text && !signal?.aborted) void voice.speak(text, speaker);
+  }
 
   async function run(label: string, action: (signal: AbortSignal) => Promise<void>) {
     if (busyRef.current) return;
@@ -652,10 +645,12 @@ export function ChatSheet({ token, initialPrompt, autoStartVoice = false, demoFa
     } catch (err) {
       if (!controller.signal.aborted) setError(errorMessage(err));
     } finally {
-      if (runAbortRef.current === controller) runAbortRef.current = null;
-      busyRef.current = false;
-      setBusy(null);
-      setVoiceFlowActive(false);
+      if (runAbortRef.current === controller) {
+        runAbortRef.current = null;
+        busyRef.current = false;
+        setBusy(null);
+        setVoiceFlowActive(false);
+      }
     }
   }
 
@@ -678,8 +673,10 @@ export function ChatSheet({ token, initialPrompt, autoStartVoice = false, demoFa
   }
 
   async function toggleDemoFault(key: keyof DemoFaults) {
-    if (!token || !sessionId || !demoFaultsEnabled) return;
+    if (!token || !sessionId || !demoFaultsEnabled || savingDemoFaults || busyRef.current) return;
     const next = { ...demoFaults, [key]: !demoFaults[key] };
+    setSavingDemoFaults(true);
+    setError(null);
     setDemoFaults(next);
     try {
       const saved = await api.putDemoFaults(token, sessionId, next);
@@ -687,6 +684,8 @@ export function ChatSheet({ token, initialPrompt, autoStartVoice = false, demoFa
     } catch (err) {
       setDemoFaults(demoFaults);
       setError(errorMessage(err));
+    } finally {
+      setSavingDemoFaults(false);
     }
   }
 
@@ -704,7 +703,7 @@ export function ChatSheet({ token, initialPrompt, autoStartVoice = false, demoFa
   const otpMessage = awaitingOtp && currentDraft
     ? [...messages].reverse().find((message) => message.blocks.some((block) => block.type === "otp_prompt"))
     : undefined;
-  const blocked = Boolean(busy || needsRefresh);
+  const blocked = Boolean(busy || needsRefresh || savingDemoFaults);
   const canSend = Boolean(token && session && session.status !== "closed" && !blocked && !awaitingOtp);
   const recipientSelection = session?.pendingRecipientSelection;
   const canCancel = Boolean(currentDraft || recipientSelection);
@@ -735,10 +734,12 @@ export function ChatSheet({ token, initialPrompt, autoStartVoice = false, demoFa
       setText("");
       return;
     }
-    setLastVoiceRequest(options?.fromVoice && online ? trimmed : "");
-    setVoiceFlowActive(Boolean(options?.fromVoice));
+    if (blocked || awaitingOtp) return;
+    const fromVoice = options?.fromVoice === true;
+    voice.interrupt();
+    setLastVoiceRequest(fromVoice && online ? trimmed : "");
+    setVoiceFlowActive(fromVoice);
     if (!token || !sessionId || !canSend || demoFault !== "none") {
-      if (blocked || awaitingOtp) return;
       const now = new Date().toISOString();
       const userMsg: AgentMessage = {
         id: crypto.randomUUID(),
@@ -765,6 +766,7 @@ export function ChatSheet({ token, initialPrompt, autoStartVoice = false, demoFa
               createdAt: new Date().toISOString(),
             },
           ]);
+          speakReply(faultReply.text, fromVoice, signal);
           return;
         }
 
@@ -783,13 +785,16 @@ export function ChatSheet({ token, initialPrompt, autoStartVoice = false, demoFa
           createdAt: new Date().toISOString(),
         };
         setLocalMessages((current) => [...current, assistantMsg]);
+        speakReply(assistantMsg.text, fromVoice, signal);
       });
       return;
     }
-    void run("Анализирую запрос…", async () => {
-      await api.sendMessage(token, sessionId, trimmed);
+    void run("Анализирую запрос…", async (signal) => {
+      const result = await api.sendMessage(token, sessionId, trimmed);
+      if (signal.aborted) return;
       setText("");
       await refresh(sessionId);
+      speakReply(result.text, fromVoice, signal);
     });
   }
 
@@ -805,7 +810,7 @@ export function ChatSheet({ token, initialPrompt, autoStartVoice = false, demoFa
     submitText(text, { fromVoice: false });
   }
 
-  function onConfirm() {
+  function onConfirm(fromVoice = false) {
     if (!confirmMessage || blocked) return;
     setVoiceFlowActive(false);
     stopListening();
@@ -831,9 +836,11 @@ export function ChatSheet({ token, initialPrompt, autoStartVoice = false, demoFa
       });
       return;
     }
-    void run("Подтверждаем платёж…", async () => {
+    void run("Подтверждаем платёж…", async (signal) => {
       await api.confirmSession(token, sessionId);
+      if (signal.aborted) return;
       await refresh(sessionId);
+      speakReply("Проверьте карточку платежа и введите код подписи.", fromVoice === true, signal);
     });
   }
 
@@ -880,7 +887,7 @@ export function ChatSheet({ token, initialPrompt, autoStartVoice = false, demoFa
     });
   }
 
-  function onCancel(refusal?: string) {
+  function onCancel(refusal?: string, fromVoice = false) {
     if (!canCancel || blocked) return;
     setVoiceFlowActive(false);
     stopListening();
@@ -907,8 +914,9 @@ export function ChatSheet({ token, initialPrompt, autoStartVoice = false, demoFa
       ]);
       return;
     }
-    void run("Отменяем платёж…", async () => {
+    void run("Отменяем платёж…", async (signal) => {
       const result = await api.cancelSession(token, sessionId);
+      if (signal.aborted) return;
       if (refusal) {
         setLocalMessages((current) => [...current, {
           id: crypto.randomUUID(),
@@ -920,6 +928,7 @@ export function ChatSheet({ token, initialPrompt, autoStartVoice = false, demoFa
         setText("");
       }
       await refresh(sessionId);
+      speakReply(result.text, fromVoice, signal);
     });
   }
 
@@ -991,7 +1000,6 @@ export function ChatSheet({ token, initialPrompt, autoStartVoice = false, demoFa
     setVoiceFlowActive(true);
     try {
       await voice.startListening();
-      voiceEnabled.current = true;
     } catch {
       setVoiceFlowActive(false);
       setError("Не удалось включить микрофон. Проверьте разрешение в браузере.");
@@ -1144,7 +1152,7 @@ export function ChatSheet({ token, initialPrompt, autoStartVoice = false, demoFa
                 onProgress={() => end.current?.scrollIntoView({ behavior: "auto", block: "end" })}
                 disabled={blocked}
                 updatedBlockIds={updatedBlockIds}
-                onConfirm={message.id === confirmMessage?.id ? onConfirm : undefined}
+                onConfirm={message.id === confirmMessage?.id ? () => onConfirm() : undefined}
                 onCancel={message.id === confirmMessage?.id || message.id === otpMessage?.id ? () => onCancel() : undefined}
                 activeRecipientSelection={recipientSelection}
                 onCancelRecipientSelection={() => onCancel()}
@@ -1181,36 +1189,26 @@ export function ChatSheet({ token, initialPrompt, autoStartVoice = false, demoFa
 
         <div className="chat-composer-zone">
           {demoFaultsEnabled && (
-            <div className="break-me-panel" role="group" aria-label="Сломай меня">
-              <span className="break-me-title">Сломай меня</span>
-              <label className="break-me-toggle">
-                <input
-                  type="checkbox"
-                  checked={demoFaults.api500}
-                  disabled={Boolean(busy)}
-                  onChange={() => void toggleDemoFault("api500")}
-                />
-                API → 500
-              </label>
-              <label className="break-me-toggle">
-                <input
-                  type="checkbox"
-                  checked={demoFaults.searchEmpty}
-                  disabled={Boolean(busy)}
-                  onChange={() => void toggleDemoFault("searchEmpty")}
-                />
-                Поиск → пусто
-              </label>
-              <label className="break-me-toggle">
-                <input
-                  type="checkbox"
-                  checked={demoFaults.slow}
-                  disabled={Boolean(busy)}
-                  onChange={() => void toggleDemoFault("slow")}
-                />
-                Медленный ответ
-              </label>
-            </div>
+            <details className="break-me-panel">
+              <summary>
+                Режим тестирования
+                {(demoFaults.api500 || demoFaults.searchEmpty || demoFaults.slow) && <span>Сбой включён</span>}
+              </summary>
+              <fieldset disabled={blocked} className="break-me-options" aria-label="Сценарии сбоев">
+                <label className="break-me-toggle">
+                  <input type="checkbox" checked={demoFaults.api500} onChange={() => void toggleDemoFault("api500")} />
+                  Ошибка API
+                </label>
+                <label className="break-me-toggle">
+                  <input type="checkbox" checked={demoFaults.searchEmpty} onChange={() => void toggleDemoFault("searchEmpty")} />
+                  Пустой поиск
+                </label>
+                <label className="break-me-toggle">
+                  <input type="checkbox" checked={demoFaults.slow} onChange={() => void toggleDemoFault("slow")} />
+                  Медленный ответ
+                </label>
+              </fieldset>
+            </details>
           )}
 
           {lastVoiceRequest && !currentDraft && !recipientSelection && canCompose && !listening && !text && (

@@ -1,6 +1,6 @@
-import type { AiContext, AiMessage, AiProvider, AiResponse } from './interface.js';
-import { DemoAiProvider, type Intent } from './demo.js';
-import { detectIntent } from './nlu.js';
+import type { AiMessage } from './interface.js';
+import type { Intent } from './demo.js';
+import { OpenAiCompatibleProvider } from './openai.js';
 
 const intents: Intent[] = ['balance', 'search_ops', 'expenses', 'repeat_payment', 'create_payment', 'forecast', 'cashflow', 'explain', 'clarify'];
 
@@ -43,27 +43,8 @@ export async function classifyIntent(
   throw new Error('Invalid DeepSeek intent');
 }
 
-export class DeepSeekAiProvider implements AiProvider {
-  private readonly demo = new DemoAiProvider();
-
-  constructor(private readonly apiKey: string) {}
-
-  proactiveOpen(ctx: AiContext): Promise<AiResponse> {
-    return this.demo.proactiveOpen(ctx);
-  }
-
-  async respond(ctx: AiContext, text: string): Promise<AiResponse> {
-    const localIntent = detectIntent(text);
-    if (ctx.simulateBankError === 500 || localIntent === 'create_payment') {
-      return this.demo.respond(ctx, text, localIntent);
-    }
-    try {
-      const history = ctx.history.slice(0, -1);
-      const intent = await classifyIntent(this.apiKey, text, history);
-      return this.demo.respond(ctx, text, intent);
-    } catch (error) {
-      console.error('[ai] DeepSeek request failed:', error instanceof Error ? error.name : 'unknown error');
-      return { text: 'Не удалось связаться с AI-сервисом. Попробуйте повторить запрос.', blocks: [], intent: 'error' };
-    }
+export class DeepSeekAiProvider extends OpenAiCompatibleProvider {
+  constructor(apiKey: string) {
+    super('https://api.deepseek.com', apiKey, 'deepseek-flash', true);
   }
 }

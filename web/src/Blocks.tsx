@@ -57,6 +57,17 @@ export function Blocks({
     switch (block.type) {
       case "text":
         return <div className="block" key={key}>{block.text}</div>;
+      case "sources":
+        return (
+          <section className="block block-card source-links" key={key} aria-label="Официальные источники">
+            <h3>Официальные источники</h3>
+            <ul>
+              {block.items.filter(({ url }) => url.startsWith("https://")).map(({ title, url }) => (
+                <li key={url}><a href={url} target="_blank" rel="noopener noreferrer">{title}</a></li>
+              ))}
+            </ul>
+          </section>
+        );
       case "operations":
         return (
           <section className="block block-card" key={key}>

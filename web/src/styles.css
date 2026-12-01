@@ -203,14 +203,16 @@ select:focus-visible {
   padding: 4px 8px;
   border: 0;
   border-radius: 10px;
-  background: #273836ad;
+  background: transparent;
+  color: #172725;
   text-align: left;
   cursor: pointer;
 }
 
 .client-picker:hover,
 .account-picker:hover {
-  background: #233632;
+  text-decoration: underline;
+  text-underline-offset: 3px;
 }
 
 .client-picker:focus-visible,
@@ -221,7 +223,7 @@ select:focus-visible {
 
 .client-picker-label {
   pointer-events: none;
-  color: rgba(255, 255, 255, 0.78);
+  color: inherit;
   font-size: 10px;
   font-weight: 500;
   line-height: 1.1;
@@ -233,7 +235,7 @@ select:focus-visible {
   gap: 4px;
   min-width: 0;
   pointer-events: none;
-  color: #ffffff;
+  color: inherit;
   font-size: 14px;
   font-weight: 600;
   line-height: 1.25;
@@ -248,7 +250,7 @@ select:focus-visible {
 .client-picker-value svg {
   width: 14px;
   height: 14px;
-  color: #ffffff;
+  color: inherit;
   flex: 0 0 auto;
 }
 
@@ -376,10 +378,10 @@ select:focus-visible {
   gap: 4px;
   min-height: 40px;
   padding: 0 10px;
-  border: 1px solid #ffffff50;
+  border: 0;
   border-radius: 10px;
-  background: #273836ad;
-  color: #fff;
+  background: transparent;
+  color: #172725;
   font-size: 12px;
   font-weight: 650;
   font-variant-numeric: tabular-nums;
@@ -388,6 +390,11 @@ select:focus-visible {
 
 .account-picker:focus-visible {
   outline-color: #e1f4ec;
+}
+
+[data-theme="dark"] .client-picker,
+[data-theme="dark"] .account-picker {
+  color: #f0f7f5;
 }
 
 .account-details {
@@ -1637,36 +1644,69 @@ select:focus-visible {
 }
 
 .break-me-panel {
-  display: flex;
-  flex-wrap: wrap;
-  align-items: center;
-  gap: 8px 12px;
-  margin: 0 0 8px;
-  padding: 8px 10px;
-  border: 1px solid rgba(26, 43, 51, 0.08);
+  margin-bottom: 6px;
+  padding: 2px 10px;
+  border: 1px solid var(--border-subtle);
   border-radius: 12px;
-  background: rgba(247, 250, 251, 0.92);
+  background: var(--card);
+  color: var(--ink);
   font-size: 12px;
-  color: #3a4a52;
 }
 
-.break-me-title {
-  font-weight: 700;
-  letter-spacing: 0.02em;
-  text-transform: uppercase;
-  color: #1a2b33;
+.break-me-panel summary {
+  padding: 9px 0;
+  font-weight: 650;
+  cursor: pointer;
+}
+
+.break-me-panel summary span {
+  margin-left: 8px;
+  color: var(--teal-deep);
+  font-size: 11px;
+  font-weight: 500;
+}
+
+.break-me-options {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 2px 12px;
+  min-width: 0;
+  margin: 0;
+  padding: 2px 0 6px;
+  border: 0;
 }
 
 .break-me-toggle {
   display: inline-flex;
+  min-height: 36px;
   align-items: center;
   gap: 6px;
   cursor: pointer;
-  user-select: none;
 }
 
 .break-me-toggle input {
-  accent-color: var(--teal, #16a69a);
+  accent-color: var(--teal-deep);
+}
+
+.source-links h3 {
+  margin: 0 0 6px;
+  font-size: 13px;
+}
+
+.source-links ul {
+  margin: 0;
+  padding-left: 18px;
+}
+
+.source-links li + li {
+  margin-top: 6px;
+}
+
+.source-links a {
+  color: var(--teal-deep);
+  line-height: 1.45;
+  text-underline-offset: 3px;
+  overflow-wrap: anywhere;
 }
 
 .voice-ai-pill {

@@ -9,6 +9,7 @@ const RECORDER_TIMESLICE_MS = 250;
 const AUDIO_BITS_PER_SECOND = 128_000;
 /** Skip STT for near-empty blobs (noise-only / accidental tap). */
 const MIN_AUDIO_BYTES = 2500;
+const MAX_TTS_CHARS = 500;
 
 const MIC_CONSTRAINTS: MediaStreamConstraints = {
   audio: {
@@ -35,12 +36,21 @@ function normalizeTranscript(text: string): string {
   return text.replace(/\s+/g, " ").trim();
 }
 
+function* speechChunks(text: string) {
+  let remaining = text.replace(/\s+/g, " ").trim();
+  while (remaining.length > MAX_TTS_CHARS) {
+    const boundary = remaining.lastIndexOf(" ", MAX_TTS_CHARS);
+    const end = boundary > 0 ? boundary : MAX_TTS_CHARS;
+    yield remaining.slice(0, end);
+    remaining = remaining.slice(end).trimStart();
+  }
+  if (remaining) yield remaining;
+}
+
 export class BrowserVoice {
   private recorder: MediaRecorder | null = null;
   private stream: MediaStream | null = null;
-  private playback: HTMLAudioElement | null = null;
-  private audioUrl: string | null = null;
-  private generation = 0;
+  private speech: AbortController | null = null;
   private listenGeneration = 0;
   private transcription: AbortController | null = null;
   private speaking = false;
@@ -260,44 +270,66 @@ export class BrowserVoice {
     }
   }
   async speak(text: string, speaker: VoiceSpeaker) {
-    if (!text.trim()) return;
-    // Never overlap TTS with an open microphone.
-    if (this.listening) return;
-    const generation = ++this.generation;
+    if (!text.trim() || this.listening) return;
+    this.interrupt();
+    const controller = new AbortController();
+    const { signal } = controller;
+    this.speech = controller;
+    this.setSpeaking(true);
+
     try {
-      const response = await fetch("/voice/tts", {
-        method: "POST", headers: { authorization: `Bearer ${this.token}`, "content-type": "application/json" },
-        body: JSON.stringify({ text: text.slice(0, 500), speaker }),
-      });
-      if (!response.ok) throw new Error();
-      const blob = await response.blob();
-      if (generation !== this.generation || this.listening) return;
-      this.playback?.pause();
-      if (this.audioUrl) URL.revokeObjectURL(this.audioUrl);
-      this.audioUrl = URL.createObjectURL(blob);
-      const audio = new Audio(this.audioUrl);
-      this.playback = audio;
-      const clear = () => {
-        if (generation !== this.generation) return;
-        this.setSpeaking(false);
-      };
-      audio.onended = clear;
-      audio.onerror = clear;
-      this.setSpeaking(true);
-      await audio.play();
+      for (const chunk of speechChunks(text)) {
+        const response = await fetch("/voice/tts", {
+          method: "POST",
+          headers: { authorization: `Bearer ${this.token}`, "content-type": "application/json" },
+          body: JSON.stringify({ text: chunk, speaker }),
+          signal,
+        });
+        if (!response.ok) throw new Error();
+        const blob = await response.blob();
+        if (signal.aborted) return;
+        await this.playSpeech(blob, signal);
+        if (signal.aborted) return;
+      }
     } catch {
-      if (generation === this.generation) {
+      if (!signal.aborted) this.errorHandlers.forEach((handler) => handler("Не удалось озвучить ответ."));
+    } finally {
+      if (this.speech === controller) {
+        this.speech = null;
         this.setSpeaking(false);
-        this.errorHandlers.forEach((handler) => handler("Не удалось озвучить ответ."));
       }
     }
   }
+
+  private async playSpeech(blob: Blob, signal: AbortSignal) {
+    const url = URL.createObjectURL(blob);
+    const audio = new Audio(url);
+    try {
+      await new Promise<void>((resolve, reject) => {
+        const finish = (error?: unknown) => {
+          signal.removeEventListener("abort", stop);
+          audio.onended = null;
+          audio.onerror = null;
+          if (error) reject(error);
+          else resolve();
+        };
+        const stop = () => {
+          audio.pause();
+          finish();
+        };
+        signal.addEventListener("abort", stop, { once: true });
+        audio.onended = () => finish();
+        audio.onerror = () => finish(new Error("Audio playback failed"));
+        void audio.play().catch(finish);
+      });
+    } finally {
+      URL.revokeObjectURL(url);
+    }
+  }
+
   interrupt() {
-    this.generation++;
-    this.playback?.pause();
-    this.playback = null;
-    if (this.audioUrl) URL.revokeObjectURL(this.audioUrl);
-    this.audioUrl = null;
+    this.speech?.abort();
+    this.speech = null;
     this.setSpeaking(false);
   }
 }

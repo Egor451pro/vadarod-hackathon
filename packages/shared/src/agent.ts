@@ -47,6 +47,13 @@ export const agentUiBlockSchema = z.discriminatedUnion("type", [
     text: z.string(),
   }),
   z.object({
+    type: z.literal("sources"),
+    items: z.array(z.object({
+      title: z.string().min(1),
+      url: z.string().url().startsWith("https://"),
+    })),
+  }),
+  z.object({
     type: z.literal("operations"),
     title: z.string().optional(),
     items: z.array(

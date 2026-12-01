@@ -141,9 +141,18 @@ test('repeat mid-chain api500 finds source then fails on draft create', async ()
       { enumName: 'COMMON_COLUMNS_DOC_DATE', value: '12.11.2026' },
     ],
   } as BankDocumentRecord;
+  let releaseRead!: () => void;
+  let enteredRead!: () => void;
+  const readStarted = new Promise<void>((resolve) => { enteredRead = resolve; });
+  const readBlocked = new Promise<void>((resolve) => { releaseRead = resolve; });
   const provider = new DemoAiProvider({
     ...bank,
-    getDocuments: async () => [doc],
+    getAccounts: async () => [],
+    getDocuments: async () => {
+      enteredRead();
+      await readBlocked;
+      return [doc];
+    },
     getDocumentById: async () => doc,
     getCounterparties: async () => [{
       rowId: 1, id: 'CP-1', clientId: 1, name: 'ООО АСТРА', unp: '200000101',
@@ -154,14 +163,53 @@ test('repeat mid-chain api500 finds source then fails on draft create', async ()
       return { id: 99 };
     },
   });
-  const result = await provider.respond(
+  const faultRun = provider.respond(
     { ...ctx, demoFaults: { api500: true, searchEmpty: false, slow: false } },
     'Повтори последний платёж',
   );
+  await readStarted;
+  await provider.respond({ ...ctx, clientId: 2, sessionId: 'other' }, 'Покажи баланс');
+  releaseRead();
+  const result = await faultRun;
   assert.equal(created, false);
   assert.match(result.text, /черновик не создан/i);
   assert.ok(result.explainSteps?.some((step) => /Остановлено на:.*POST/u.test(step)));
   assert.ok(result.blocks.some((block) =>
     block.type === 'actions' && block.buttons.some((button) => button.label === 'Повторить'),
   ));
+});
+
+test('keeps the payment details through short answers and disambiguates by account suffix', async () => {
+  const payer = { iban: 'BY02BPSB30121962750139330010', clientId: 1, currencyCode: '933', currencyAlpha: 'BYN', balance: '5000' };
+  const recipient = {
+    rowId: 1, id: 'romashka', clientId: 1, name: 'ООО Ромашка', unp: '191234567',
+    account: 'BY18BPSB30124455667788990011', bank: 'Банк', bic: 'BPSBBY2X',
+  };
+  const alternative = { ...recipient, rowId: 2, account: 'BY18BPSB30124455667788990012' };
+  const anotherCompany = { ...recipient, rowId: 3, name: 'ООО Вектор', account: 'BY18BPSB30124455667788990014' };
+  const provider = new DemoAiProvider({
+    ...bank,
+    getClient: async () => ({ id: 1, name: 'Плательщик', unp: '191234568' }),
+    getAccounts: async () => [payer],
+    getCounterparties: async () => [recipient, alternative, anotherCompany],
+    createPaymentDraft: async ({ attributes }) => {
+      assert.equal(attributes.find(({ enumName }) => enumName === 'COMMON_COLUMNS_AMOUNT')?.value, '1200.00');
+      assert.equal(attributes.find(({ enumName }) => enumName === 'COMMON_COLUMNS_CONTRAGENT_ACCOUNT')?.value, alternative.account);
+      assert.equal(attributes.find(({ enumName }) => enumName === 'PAYMENT_PURPOSE')?.value, 'аренду');
+      return { id: 21 };
+    },
+  });
+  const first = await provider.respond(ctx, 'Переведи 1200 BYN за аренду');
+  assert.match(first.text, /укажите получателя/i);
+  const second = await provider.respond({ ...ctx, pendingAction: first.pendingAction }, 'Ромашке.');
+  assert.match(second.text, /уточните счёт/i);
+  const selectedContext = { ...ctx, pendingAction: second.pendingAction };
+  assert.equal((await provider.respond(selectedContext, '0014')).pendingDocumentId, undefined);
+  const result = await provider.respond(selectedContext, 'счёт 0012');
+  assert.equal(result.pendingDocumentId, 21);
+  assert.ok(result.blocks.some((block) => block.type === 'payment_draft' && block.needsConfirmation));
+
+  const missingAmount = await provider.respond(ctx, 'Переведи ООО Ромашка за аренду');
+  const amountReply = await provider.respond({ ...ctx, pendingAction: missingAmount.pendingAction }, 'тысячу двести');
+  assert.match(amountReply.text, /уточните счёт/i);
 });

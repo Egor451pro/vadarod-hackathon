@@ -1,12 +1,13 @@
 import type { FastifyInstance } from 'fastify';
 import { z } from 'zod';
-import { and, eq, asc, inArray } from 'drizzle-orm';
+import { and, eq, ne, asc, desc, inArray } from 'drizzle-orm';
 import { db } from '../../db/client.js';
 import { agentSessions, agentMessages, documents, idempotencyKeys } from '../../db/schema.js';
 import { ApiError } from '../../errors.js';
 import { requireAuth } from '../../auth/jwt.js';
 import { writeAudit } from '../../audit.js';
 import { createAiProvider } from '../../ai/createProvider.js';
+import type { AiMessage } from '../../ai/interface.js';
 import { demoFaultsSchema, documentStatusIds, type AgentUiBlock, type DemoFaults } from '@vadarod/shared';
 import { config } from '../../config.js';
 import { extractDemoBankFault } from '../../ai/nlu.js';
@@ -16,6 +17,15 @@ import { assertDemoOtp, rejectSignableDocument, signDocumentToAccepted } from '.
 const aiProvider = createAiProvider(config);
 
 const emptyDemoFaults: DemoFaults = { api500: false, searchEmpty: false, slow: false };
+
+async function recentHistory(sessionId: string, currentMessageId: string): Promise<AiMessage[]> {
+  const rows = await db.select({ role: agentMessages.role, text: agentMessages.text })
+    .from(agentMessages)
+    .where(and(eq(agentMessages.sessionId, sessionId), ne(agentMessages.id, currentMessageId)))
+    .orderBy(desc(agentMessages.createdAt), desc(agentMessages.id))
+    .limit(24);
+  return rows.reverse().map(({ role, text }) => ({ role: role as AiMessage['role'], text: text ?? '' }));
+}
 
 function parseDemoFaults(raw: unknown): DemoFaults {
   const parsed = demoFaultsSchema.safeParse(raw ?? {});
@@ -257,12 +267,12 @@ export async function registerAgentRoutes(app: FastifyInstance) {
       const faultQuery = config.DEMO_MODE ? extractDemoBankFault(text) : undefined;
 
       // Save user message
-      await db.insert(agentMessages).values({
+      const [currentMessage] = await db.insert(agentMessages).values({
         sessionId: id,
         role: 'user',
         text,
         blocks: [],
-      });
+      }).returning({ id: agentMessages.id });
 
       await writeAudit({
         clientId: request.clientId,
@@ -328,22 +338,14 @@ export async function registerAgentRoutes(app: FastifyInstance) {
       }
 
       // Build history for context
-      const history = await db
-        .select()
-        .from(agentMessages)
-        .where(eq(agentMessages.sessionId, id))
-        .orderBy(asc(agentMessages.createdAt))
-        .limit(20);
+      const history = await recentHistory(id, currentMessage!.id);
 
       const aiCtx = {
         simulateBankError: faultQuery === undefined ? undefined : 500,
         demoFaults: config.DEMO_MODE ? parseDemoFaults(session.demoFaults) : null,
         clientId: request.clientId,
         sessionId: id,
-        history: history.map((m) => ({
-          role: m.role as 'user' | 'assistant' | 'system',
-          text: m.text ?? '',
-        })),
+        history,
         pendingDocumentId: session.pendingDocumentId,
         pendingAction: session.pendingAction,
       };
@@ -605,12 +607,12 @@ export async function registerAgentRoutes(app: FastifyInstance) {
 
       const echoText = uiActionEcho(actionId, payload);
 
-      await db.insert(agentMessages).values({
+      const [currentMessage] = await db.insert(agentMessages).values({
         sessionId: id,
         role: 'user',
         text: echoText,
         blocks: [],
-      });
+      }).returning({ id: agentMessages.id });
 
       await writeAudit({
         clientId: request.clientId,
@@ -666,21 +668,13 @@ export async function registerAgentRoutes(app: FastifyInstance) {
         return reply.send(msgToDto(assistantMsg!));
       }
 
-      const history = await db
-        .select()
-        .from(agentMessages)
-        .where(eq(agentMessages.sessionId, id))
-        .orderBy(asc(agentMessages.createdAt))
-        .limit(20);
+      const history = await recentHistory(id, currentMessage!.id);
 
       const aiCtx = {
         demoFaults: config.DEMO_MODE ? parseDemoFaults(session.demoFaults) : null,
         clientId: request.clientId,
         sessionId: id,
-        history: history.map((m) => ({
-          role: m.role as 'user' | 'assistant' | 'system',
-          text: m.text ?? '',
-        })),
+        history,
         pendingDocumentId: session.pendingDocumentId,
         pendingAction: session.pendingAction,
       };
