@@ -327,6 +327,7 @@ npm run dev -w web
 сценария агента: без них соответствующая часть не стартует.
 
 Проверка API: `curl http://localhost:3000/health` → `{"status":"ok"}`.
+Локальный smoke: `npm run smoke:local`.
 Web: phone-shell главной «Рахунак» + FAB чата.
 
 В `DEMO_MODE=true` OTP всегда `000000`, SMS не отправляются.

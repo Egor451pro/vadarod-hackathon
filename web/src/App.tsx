@@ -15,6 +15,9 @@ export function App() {
   const [chatOpen, setChatOpen] = useState(false);
   const [tab, setTab] = useState<"all" | "in" | "out">("all");
   const [error, setError] = useState<string | null>(null);
+  const [ops, setOps] = useState<
+    Array<{ id: number; date: string; amount: string; counterparty: string; status: string }>
+  >([]);
 
   const load = useCallback(async (id: number) => {
     setError(null);
@@ -30,10 +33,26 @@ export function App() {
       } else {
         setBalance(null);
       }
+      const docs = await api.listDocuments(t, id);
+      const mapped = docs
+        .map((d) => {
+          const get = (k: string) => d.attributes.find((a) => a.enumName === k)?.value ?? "—";
+          return {
+            id: d.id,
+            date: get("COMMON_COLUMNS_DOC_DATE"),
+            amount: get("COMMON_COLUMNS_AMOUNT"),
+            counterparty: get("COMMON_COLUMNS_CONTRAGENT"),
+            status: d.status.name,
+          };
+        })
+        .sort((a, b) => b.id - a.id)
+        .slice(0, 12);
+      setOps(mapped);
     } catch (e) {
       setError(e instanceof Error ? e.message : "Не удалось загрузить клиента");
       setToken(null);
       setClient(null);
+      setOps([]);
     }
   }, []);
 
@@ -45,6 +64,13 @@ export function App() {
     () => shortName(client?.name ?? DEMO_CLIENTS.find((c) => c.id === clientId)?.name ?? "DEMO"),
     [client, clientId],
   );
+
+  const visibleOps = useMemo(() => {
+    if (tab === "all") return ops;
+    // Demo corpus is mostly outflows (PAYDOCBY). Keep tabs usable.
+    if (tab === "out") return ops;
+    return [];
+  }, [ops, tab]);
 
   return (
     <div className="phone">
@@ -144,11 +170,35 @@ export function App() {
             Списания
           </button>
         </div>
-        <div className="empty">
-          <div style={{ fontSize: 42, marginBottom: 8 }}>🗂️</div>
-          Операции на главной — заглушка.
-          <div className="muted">Откройте чат (FAB), чтобы найти платежи через агента.</div>
-        </div>
+        {visibleOps.length === 0 ? (
+          <div className="empty">
+            <div style={{ fontSize: 42, marginBottom: 8 }}>🗂️</div>
+            Операции не найдены
+            <div className="muted">Откройте чат (FAB), чтобы искать платежи через агента.</div>
+          </div>
+        ) : (
+          <div className="card" style={{ marginTop: 4 }}>
+            {visibleOps.map((op) => (
+              <div
+                key={op.id}
+                style={{
+                  display: "grid",
+                  gap: 2,
+                  padding: "10px 0",
+                  borderBottom: "1px solid var(--line)",
+                }}
+              >
+                <div style={{ display: "flex", justifyContent: "space-between", gap: 8 }}>
+                  <strong style={{ fontSize: 13 }}>{op.counterparty}</strong>
+                  <span style={{ fontWeight: 700 }}>-{formatByn(op.amount)}</span>
+                </div>
+                <div className="muted">
+                  {op.date} · {op.status} · #{op.id}
+                </div>
+              </div>
+            ))}
+          </div>
+        )}
       </div>
 
       <button className="fab" type="button" aria-label="Чат" onClick={() => setChatOpen(true)}>

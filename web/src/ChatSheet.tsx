@@ -53,6 +53,7 @@ export function ChatSheet({ token, onClose }: Props) {
   async function onConfirm() {
     if (!session) return;
     setBusy(true);
+    setError(null);
     try {
       await api.confirmSession(token, session.id);
       await refresh(session.id);
@@ -63,9 +64,24 @@ export function ChatSheet({ token, onClose }: Props) {
     }
   }
 
+  async function onCancel() {
+    if (!session) return;
+    setBusy(true);
+    setError(null);
+    try {
+      await api.cancelSession(token, session.id);
+      await refresh(session.id);
+    } catch (err) {
+      setError(err instanceof Error ? err.message : "Ошибка отмены");
+    } finally {
+      setBusy(false);
+    }
+  }
+
   async function onOtp(code: string) {
     if (!session) return;
     setBusy(true);
+    setError(null);
     try {
       await api.sendOtp(token, session.id, code);
       await refresh(session.id);
@@ -79,6 +95,7 @@ export function ChatSheet({ token, onClose }: Props) {
   async function onExplain() {
     if (!session) return;
     setBusy(true);
+    setError(null);
     try {
       const ex = await api.explainSession(token, session.id);
       setSession((prev) => {
@@ -119,7 +136,12 @@ export function ChatSheet({ token, onClose }: Props) {
           {session?.messages.map((m) => (
             <div key={m.id} className={`bubble ${m.role === "user" ? "user" : ""}`}>
               {m.text}
-              <Blocks blocks={m.blocks ?? []} onConfirm={onConfirm} onOtp={onOtp} />
+              <Blocks
+                blocks={m.blocks ?? []}
+                onConfirm={onConfirm}
+                onCancel={onCancel}
+                onOtp={onOtp}
+              />
             </div>
           ))}
         </div>

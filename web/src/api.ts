@@ -78,6 +78,34 @@ export async function confirmSession(token: string, id: string) {
   );
 }
 
+export async function cancelSession(token: string, id: string) {
+  return parse(
+    await fetch(`/agent/sessions/${id}/cancel`, {
+      method: "POST",
+      headers: { authorization: `Bearer ${token}`, ...jsonHeaders },
+      body: "{}",
+    }),
+  );
+}
+
+export async function listDocuments(token: string, clientId: number) {
+  return parse<
+    Array<{
+      id: number;
+      attributes: Array<{ enumName: string; value: string }>;
+      status: { id: number; name: string };
+      isFavorite?: boolean;
+    }>
+  >(
+    await fetch(`/api/v1/clients/${clientId}/documents?limit=50`, {
+      headers: {
+        authorization: `Bearer ${token}`,
+        "x-request-id": crypto.randomUUID(),
+      },
+    }),
+  );
+}
+
 export async function sendOtp(token: string, id: string, code: string) {
   return parse(
     await fetch(`/agent/sessions/${id}/otp`, {

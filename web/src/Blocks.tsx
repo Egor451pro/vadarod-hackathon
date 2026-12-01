@@ -4,10 +4,11 @@ import { formatByn } from "@vadarod/shared";
 type Props = {
   blocks: AgentUiBlock[];
   onConfirm?: () => void;
+  onCancel?: () => void;
   onOtp?: (code: string) => void;
 };
 
-export function Blocks({ blocks, onConfirm, onOtp }: Props) {
+export function Blocks({ blocks, onConfirm, onCancel, onOtp }: Props) {
   return (
     <>
       {blocks.map((b, i) => (
@@ -42,10 +43,19 @@ export function Blocks({ blocks, onConfirm, onOtp }: Props) {
                   </li>
                 ))}
               </ul>
-              {b.needsConfirmation && onConfirm && (
-                <button className="primary" type="button" onClick={onConfirm}>
-                  Подтвердить
-                </button>
+              {b.needsConfirmation && (
+                <div style={{ display: "flex", gap: 8, marginTop: 8, flexWrap: "wrap" }}>
+                  {onConfirm && (
+                    <button className="primary" type="button" onClick={onConfirm}>
+                      Подтвердить
+                    </button>
+                  )}
+                  {onCancel && (
+                    <button className="secondary" type="button" onClick={onCancel}>
+                      Отменить
+                    </button>
+                  )}
+                </div>
               )}
             </>
           )}
@@ -73,11 +83,18 @@ export function Blocks({ blocks, onConfirm, onOtp }: Props) {
           {b.type === "confirm_prompt" && (
             <>
               <div>{b.message}</div>
-              {onConfirm && (
-                <button className="primary" type="button" onClick={onConfirm}>
-                  Да, подтверждаю
-                </button>
-              )}
+              <div style={{ display: "flex", gap: 8, marginTop: 8, flexWrap: "wrap" }}>
+                {onConfirm && (
+                  <button className="primary" type="button" onClick={onConfirm}>
+                    Да, подтверждаю
+                  </button>
+                )}
+                {onCancel && (
+                  <button className="secondary" type="button" onClick={onCancel}>
+                    Отменить
+                  </button>
+                )}
+              </div>
             </>
           )}
 

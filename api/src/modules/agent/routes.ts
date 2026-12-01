@@ -130,14 +130,15 @@ export async function registerAgentRoutes(app: FastifyInstance) {
         })
         .returning();
 
-      // Update session if AI sets pending action
-      if (aiResp.pendingAction || aiResp.pendingDocumentId) {
-        await db.update(agentSessions).set({
-          pendingAction: aiResp.pendingAction ?? session.pendingAction,
-          pendingDocumentId: aiResp.pendingDocumentId ?? session.pendingDocumentId,
-          lastExplain: { steps: aiResp.explainSteps ?? [] } as unknown,
-        }).where(eq(agentSessions.id, id));
-      }
+      await db.update(agentSessions).set({
+        pendingAction: aiResp.pendingAction ?? session.pendingAction,
+        pendingDocumentId: aiResp.pendingDocumentId ?? session.pendingDocumentId,
+        lastExplain: {
+          steps: aiResp.explainSteps ?? [],
+          intent: aiResp.intent ?? null,
+          text: aiResp.text,
+        } as unknown,
+      }).where(eq(agentSessions.id, id));
 
       await writeAudit({
         clientId: request.clientId,
@@ -190,6 +191,66 @@ export async function registerAgentRoutes(app: FastifyInstance) {
       });
 
       return reply.send(msgToDto(confirmMsg!));
+    },
+  );
+
+  // ── POST /agent/sessions/:id/cancel ─────────────────────────────────────
+  app.post(
+    '/sessions/:id/cancel',
+    { preHandler: auth },
+    async (request, reply) => {
+      const { id } = request.params as { id: string };
+      const session = await getSession(id, request.clientId);
+
+      if (!session.pendingDocumentId && session.status === 'active' && !session.pendingAction) {
+        throw new ApiError('BAD_REQUEST', 'Нет ожидающего платежа для отмены');
+      }
+
+      const pendingId = session.pendingDocumentId;
+      if (pendingId) {
+        const rows = await db
+          .select()
+          .from(documents)
+          .where(and(eq(documents.id, pendingId), eq(documents.clientId, request.clientId)));
+        if (rows[0] && (rows[0].statusId === 17010 || rows[0].statusId === 0)) {
+          await db.update(documents).set({
+            statusId: 17050,
+            statusName: 'Отклонён',
+            statusColor: '#E53935',
+            statusIcon: 'Reject',
+          }).where(eq(documents.id, pendingId));
+        }
+      }
+
+      await db.update(agentSessions).set({
+        status: 'active',
+        pendingDocumentId: null,
+        pendingAction: null,
+        lastExplain: {
+          steps: ['Пользователь отменил подготовку платежа', pendingId ? `Черновик #${pendingId} отклонён` : 'Черновика не было'],
+        } as unknown,
+      }).where(eq(agentSessions.id, id));
+
+      const [cancelMsg] = await db.insert(agentMessages).values({
+        sessionId: id,
+        role: 'assistant',
+        text: pendingId
+          ? `Платёж отменён. Черновик #${pendingId} отклонён, деньги не отправлялись.`
+          : 'Действие отменено.',
+        blocks: [{ type: 'text', text: 'Можете сформулировать новый запрос.' }] as AgentUiBlock[],
+      }).returning();
+
+      await writeAudit({
+        clientId: request.clientId,
+        action: 'agent.cancel',
+        objectType: 'session',
+        objectId: id,
+        result: 'ok',
+        requestId: request.id,
+        meta: { pendingDocumentId: pendingId },
+      });
+
+      return reply.send(msgToDto(cancelMsg!));
     },
   );
 
@@ -278,6 +339,16 @@ export async function registerAgentRoutes(app: FastifyInstance) {
         status: 'active',
         pendingDocumentId: null,
         pendingAction: null,
+        lastExplain: {
+          steps: [
+            'Пользователь подтвердил платёж',
+            'Введён корректный OTP',
+            `Документ #${session.pendingDocumentId} переведён в «Принят банком»`,
+            'Оператор переведёт в «Исполнен» через ~5 секунд',
+          ],
+          facts: [`documentId=${session.pendingDocumentId}`, 'signType=OTP_SMS'],
+          assumptions: ['DEMO_MODE: OTP фиксированный 000000'],
+        } as unknown,
       }).where(eq(agentSessions.id, id));
 
       const [otpMsg] = await db.insert(agentMessages).values({
@@ -325,13 +396,24 @@ export async function registerAgentRoutes(app: FastifyInstance) {
       const { id } = request.params as { id: string };
       const session = await getSession(id, request.clientId);
 
-      const explain = session.lastExplain as { steps?: string[] } | null;
+      const explain = session.lastExplain as {
+        steps?: string[];
+        facts?: string[];
+        assumptions?: string[];
+        text?: string;
+      } | null;
 
       const block: AgentUiBlock = {
         type: 'explain',
-        steps: explain?.steps ?? ['Нет данных об объяснении для этой сессии'],
-        facts: ['Данные получены из bank mock DB'],
-        assumptions: ['DEMO_MODE активен — реальных транзакций нет'],
+        steps: explain?.steps?.length
+          ? explain.steps
+          : ['Нет данных об объяснении для этой сессии'],
+        facts: explain?.facts?.length
+          ? explain.facts
+          : ['Данные получены из bank mock DB'],
+        assumptions: explain?.assumptions?.length
+          ? explain.assumptions
+          : ['DEMO_MODE активен — реальных транзакций нет'],
       };
 
       return reply.send({

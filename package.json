@@ -12,7 +12,8 @@
     "db:migrate": "npm run db:migrate -w api",
     "db:seed": "npm run db:seed -w api",
     "build": "npm run build -w @vadarod/shared && npm run build -w api && npm run build -w web",
-    "smoke": "node scripts/smoke.mjs"
+    "smoke": "node scripts/smoke.mjs",
+    "smoke:local": "node scripts/smoke-local.mjs"
   },
   "engines": {
     "node": ">=20"

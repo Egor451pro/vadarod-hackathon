@@ -125,7 +125,34 @@ export class DemoAiProvider implements AiProvider {
       .orderBy(desc(documents.id))
       .limit(10);
 
-    // Filter by counterparty hint if provided
+    if (hint) {
+      const cps = await db
+        .select()
+        .from(counterparties)
+        .where(eq(counterparties.clientId, ctx.clientId));
+      const cpMatches = cps.filter((c) => c.name.toLowerCase().includes(hint.toLowerCase()));
+      if (cpMatches.length > 1) {
+        steps.push(`Неоднозначный контрагент «${hint}»: ${cpMatches.length} записей`);
+        return {
+          text: `Контрагент «${hint}» неоднозначен. Уточните название или счёт.`,
+          blocks: [
+            {
+              type: 'counterparties',
+              items: cpMatches.map((c) => ({
+                counterparty_id: c.id,
+                name: c.name,
+                unp: c.unp,
+                account: c.account,
+                bank: c.bank,
+                bic: c.bic,
+              })),
+            },
+          ],
+          explainSteps: steps,
+        };
+      }
+    }
+
     let result = rows;
     if (hint) {
       result = rows.filter((d) => {
@@ -134,8 +161,12 @@ export class DemoAiProvider implements AiProvider {
         return cntr.toLowerCase().includes(hint.toLowerCase());
       });
       if (!result.length) {
-        steps.push('Контрагент не найден точно, показываем последние операции');
-        result = rows;
+        steps.push(`По контрагенту «${hint}» операций нет`);
+        return {
+          text: `По контрагенту «${hint}» исполненных операций не найдено. Уточните имя или период, либо попросите показать все платежи.`,
+          blocks: [{ type: 'text', text: 'Пустой результат. Следующий шаг: уточните запрос.' }],
+          explainSteps: steps,
+        };
       }
     }
 
