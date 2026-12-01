@@ -69,6 +69,16 @@ export const scheduledPayments = pgTable('scheduled_payments', {
   purpose: text('purpose').notNull(),
 });
 
+export const scheduledInflows = pgTable('scheduled_inflows', {
+  id: uuid('id').primaryKey().defaultRandom(),
+  clientId: integer('client_id').notNull(),
+  date: text('date').notNull(),
+  amount: text('amount').notNull(),
+  counterpartyName: text('counterparty_name').notNull(),
+  account: text('account').notNull(),
+  purpose: text('purpose').notNull(),
+});
+
 export const idempotencyKeys = pgTable('idempotency_keys', {
   key: text('key').primaryKey(),
   clientId: integer('client_id').notNull(),

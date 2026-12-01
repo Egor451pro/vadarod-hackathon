@@ -4,9 +4,10 @@
  */
 import { and, desc, eq } from 'drizzle-orm';
 import { db } from '../db/client.js';
-import { accounts, counterparties, documents, scheduledPayments } from '../db/schema.js';
+import { accounts, counterparties, documents, scheduledInflows, scheduledPayments } from '../db/schema.js';
 import type { AiContext, AiProvider, AiResponse } from './interface.js';
 import type { AgentUiBlock } from '@vadarod/shared';
+import { buildCashflowCalendar, extractRehearsalFromText } from '../modules/agent/cashflow.js';
 
 type Intent =
   | 'balance'
@@ -14,6 +15,7 @@ type Intent =
   | 'expenses'
   | 'repeat_payment'
   | 'forecast'
+  | 'cashflow'
   | 'explain'
   | 'clarify';
 
@@ -21,6 +23,7 @@ function detectIntent(text: string): Intent {
   const t = text.toLowerCase();
   if (/баланс|остаток|сколько.*(на счет|на счёт|денег|средств)/.test(t)) return 'balance';
   if (/повтор|оплати как|снова|повторить|ещё раз|еще раз/.test(t)) return 'repeat_payment';
+  if (/календар|репетиц|что будет если|если заплачу|cashflow|кэш|кеш/.test(t)) return 'cashflow';
   if (/прогноз|план.*платеж|предстоит|кассов|разрыв/.test(t)) return 'forecast';
   if (/почему|объясни|как так|откуда|источник/.test(t)) return 'explain';
   if (/расход|трат|по контрагент|диаграмм|статистик/.test(t)) return 'expenses';
@@ -54,6 +57,8 @@ export class DemoAiProvider implements AiProvider {
           return await this.handleRepeatPayment(ctx, userMessage, steps);
         case 'forecast':
           return await this.handleForecast(ctx, steps);
+        case 'cashflow':
+          return await this.handleCashflow(ctx, userMessage, steps);
         case 'explain':
           return await this.handleExplain(ctx, steps);
         default:
@@ -659,6 +664,114 @@ export class DemoAiProvider implements AiProvider {
     };
   }
 
+  private async handleCashflow(
+    ctx: AiContext,
+    userMessage: string,
+    steps: string[],
+  ): Promise<AiResponse> {
+    steps.push('Построение календаря кэша с репетицией');
+
+    const accs = await db.select().from(accounts).where(eq(accounts.clientId, ctx.clientId));
+    const seen = new Set<string>();
+    const unique = accs.filter((a) => {
+      if (seen.has(a.iban)) return false;
+      seen.add(a.iban);
+      return true;
+    });
+    const openingBalance = unique.reduce((s, a) => s + parseFloat(a.balance), 0);
+    steps.push(`Стартовый баланс: ${openingBalance.toFixed(2)} BYN`);
+
+    const [outflows, inflows] = await Promise.all([
+      db.select().from(scheduledPayments).where(eq(scheduledPayments.clientId, ctx.clientId)),
+      db.select().from(scheduledInflows).where(eq(scheduledInflows.clientId, ctx.clientId)),
+    ]);
+
+    const events = [
+      ...inflows.map((row) => ({
+        date: row.date,
+        amount: parseFloat(row.amount) || 0,
+        title: `${row.counterpartyName}: ${row.purpose}`,
+        type: 'inflow' as const,
+      })),
+      ...outflows.map((row) => ({
+        date: row.date,
+        amount: parseFloat(row.amount) || 0,
+        title: `${row.counterpartyName}: ${row.purpose}`,
+        type: 'outflow' as const,
+      })),
+    ];
+
+    const month =
+      outflows[0]?.date.slice(0, 7) ||
+      inflows[0]?.date.slice(0, 7) ||
+      '2026-12';
+
+    let rehearsal = extractRehearsalFromText(userMessage);
+    if (!rehearsal && /репетиц|если заплачу|что будет если/.test(userMessage.toLowerCase())) {
+      rehearsal = { amount: 3000, date: `${month}-24`, title: 'Гипотетический платёж' };
+    }
+
+    const calendar = buildCashflowCalendar({
+      openingBalance,
+      month,
+      events,
+      rehearsal,
+    });
+    steps.push(
+      `Событий: ${events.length}` +
+        (rehearsal ? `; репетиция ${rehearsal.amount} BYN на ${rehearsal.date}` : ''),
+    );
+
+    const riskText = calendar.riskDate
+      ? `${calendar.summary}`
+      : 'Риск-день не выделен.';
+
+    return {
+      text: rehearsal
+        ? `Репетиция: ${riskText}`
+        : `Календарь кэша на ${month}. ${riskText} Сдвиньте сумму/дату, чтобы проверить гипотетический платёж.`,
+      blocks: [
+        {
+          type: 'calendar_cashflow',
+          title: `Календарь кэша · ${month}`,
+          month,
+          summary: calendar.summary,
+          days: calendar.days.filter((day) => day.events.length > 0 || day.risk).length > 0
+            ? calendar.days.filter((day) => day.events.length > 0 || day.risk || Number(day.date.slice(-2)) % 5 === 1)
+            : calendar.days,
+        },
+        {
+          type: 'rehearsal_controls',
+          title: 'Репетиция платежа',
+          amount: String(rehearsal?.amount ?? 3000),
+          date: rehearsal?.date ?? `${month}-24`,
+          hint: 'Измените сумму и дату — пересчитаем риск-день',
+          minAmount: '100',
+          maxAmount: '50000',
+        },
+        {
+          type: 'actions',
+          buttons: [
+            {
+              id: 'message:Покажи расходы',
+              label: 'Расходы',
+              style: 'secondary',
+              action: { type: 'message', text: 'Покажи расходы' },
+            },
+            {
+              id: 'message:Сделай прогноз',
+              label: 'Прогноз',
+              style: 'secondary',
+              action: { type: 'message', text: 'Сделай прогноз' },
+            },
+          ],
+        },
+      ],
+      intent: 'cashflow',
+      explainSteps: steps,
+    };
+  }
+
   private async handleExplain(ctx: AiContext, steps: string[]): Promise<AiResponse> {
     steps.push('Объяснение последнего результата');
     // For demo, explain last operation for client
@@ -731,6 +844,12 @@ export class DemoAiProvider implements AiProvider {
               label: 'Прогноз',
               style: 'secondary',
               action: { type: 'message', text: 'Сделай прогноз' },
+            },
+            {
+              id: 'message:Покажи календарь кэша',
+              label: 'Календарь кэша',
+              style: 'primary',
+              action: { type: 'message', text: 'Покажи календарь кэша' },
             },
           ],
         },
