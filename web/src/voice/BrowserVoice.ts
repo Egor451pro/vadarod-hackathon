@@ -1,3 +1,5 @@
+import type { VoiceSpeaker } from '@vadarod/shared';
+
 const SILENCE_MS = 1500;
 const MIN_SPEECH_MS = 350;
 const MAX_LISTEN_MS = 15_000;
@@ -169,7 +171,7 @@ export class BrowserVoice {
       this.errorHandlers.forEach((handler) => handler("Не удалось распознать запись. Попробуйте ещё раз."));
     }
   }
-  async speak(text: string) {
+  async speak(text: string, speaker: VoiceSpeaker) {
     if (!text.trim()) return;
     // Never overlap TTS with an open microphone.
     if (this.listening) return;
@@ -177,7 +179,7 @@ export class BrowserVoice {
     try {
       const response = await fetch("/voice/tts", {
         method: "POST", headers: { authorization: `Bearer ${this.token}`, "content-type": "application/json" },
-        body: JSON.stringify({ text: text.slice(0, 500) }),
+        body: JSON.stringify({ text: text.slice(0, 500), speaker }),
       });
       if (!response.ok) throw new Error();
       const blob = await response.blob();

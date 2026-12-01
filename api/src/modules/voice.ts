@@ -1,5 +1,6 @@
 import type { FastifyInstance } from 'fastify';
 import { z } from 'zod';
+import { defaultVoiceSpeaker, voiceSpeakers } from '@vadarod/shared';
 import { config } from '../config.js';
 import { requireAuth } from '../auth/jwt.js';
 import { ApiError } from '../errors.js';
@@ -26,8 +27,11 @@ export async function registerVoiceRoutes(app: FastifyInstance) {
   });
 
   app.post('/tts', { preHandler: requireAuth }, async (request, reply) => {
-    const parsed = z.object({ text: z.string().trim().min(1).max(500) }).safeParse(request.body);
-    if (!parsed.success) throw new ApiError('BAD_REQUEST', 'Передайте текст для озвучки');
+    const parsed = z.object({
+      text: z.string().trim().min(1).max(500),
+      speaker: z.enum(voiceSpeakers).default(defaultVoiceSpeaker),
+    }).safeParse(request.body);
+    if (!parsed.success) throw new ApiError('BAD_REQUEST', 'Проверьте текст и выбранный голос');
     const upstream = await fetch(voiceUrl('/tts'), {
       method: 'POST', headers: { ...headers(), 'Content-Type': 'application/json' },
       body: JSON.stringify(parsed.data), signal: AbortSignal.timeout(60000),

@@ -955,6 +955,25 @@ select:focus-visible {
   flex-wrap: wrap;
 }
 
+.voice-settings {
+  padding: 8px 16px;
+  background: #fff;
+  border-bottom: 1px solid var(--line);
+}
+
+.voice-settings summary {
+  cursor: pointer;
+  font-size: 13px;
+}
+
+.voice-settings-controls {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 8px;
+  padding-top: 8px;
+}
+
 .chat-log {
   flex: 1;
   min-height: 0;

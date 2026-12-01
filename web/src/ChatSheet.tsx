@@ -1,5 +1,5 @@
 import { useEffect, useMemo, useRef, useState } from "react";
-import { documentStatusIds, type AgentMessage, type AgentSession } from "@vadarod/shared";
+import { defaultVoiceSpeaker, documentStatusIds, isVoiceSpeaker, voiceSpeakers, type AgentMessage, type AgentSession, type VoiceSpeaker } from "@vadarod/shared";
 import * as api from "./api";
 import { HomeIcon } from "./HomeIcon";
 import { Blocks, type UiActionEvent } from "./Blocks";
@@ -9,6 +9,25 @@ type Props = {
   token: string;
   onClose: () => void;
 };
+
+const voicePreference = "assistant-voice";
+const voiceLabels: Record<VoiceSpeaker, string> = {
+  xenia: "Ксения",
+  aidar: "Айдар",
+  baya: "Бая",
+  kseniya: "Ксения (другой тембр)",
+  eugene: "Евгений",
+};
+
+function readVoicePreference(): VoiceSpeaker {
+  try {
+    const saved = localStorage.getItem(voicePreference);
+    if (isVoiceSpeaker(saved)) return saved;
+  } catch {
+    // Voice selection still works when browser storage is unavailable.
+  }
+  return defaultVoiceSpeaker;
+}
 
 function errorMessage(error: unknown) {
   if (error instanceof TypeError) return "Нет связи с сервисом. Проверьте подключение и попробуйте ещё раз.";
@@ -49,6 +68,7 @@ export function ChatSheet({ token, onClose }: Props) {
   const [needsRefresh, setNeedsRefresh] = useState(false);
   const [sessionAttempt, setSessionAttempt] = useState(0);
   const [listening, setListening] = useState(false);
+  const [speaker, setSpeaker] = useState(readVoicePreference);
   const [speaking, setSpeaking] = useState(false);
   const busyRef = useRef(false);
   const voiceGateRef = useRef<VoiceGate>({
@@ -180,9 +200,9 @@ export function ChatSheet({ token, onClose }: Props) {
       if (message.role !== "assistant" || spokenIds.current.has(message.id)) continue;
       spokenIds.current.add(message.id);
       // Do not start TTS while the mic is open (avoids listen+speak overlap).
-      if (message.text && voiceEnabled.current && !listening) void voice.speak(message.text);
+      if (message.text && voiceEnabled.current && !listening) void voice.speak(message.text, speaker);
     }
-  }, [session, voice, listening]);
+  }, [session, speaker, voice, listening]);
 
   async function run(label: string, action: () => Promise<void>) {
     if (busyRef.current) return;
@@ -364,6 +384,15 @@ export function ChatSheet({ token, onClose }: Props) {
 
   const voiceOrbMode = listening ? "listen" : speaking ? "speak" : busy ? "think" : "idle";
 
+  function chooseVoice(value: string) {
+    if (!isVoiceSpeaker(value)) return;
+    voice.interrupt();
+    setSpeaker(value);
+    try { localStorage.setItem(voicePreference, value); } catch {
+      // Keep the choice in memory if the browser blocks storage.
+    }
+  }
+
   return (
     <div className="sheet" role="dialog" aria-modal="true" aria-label="Чат агента">
       <div className="sheet-panel">
@@ -373,6 +402,18 @@ export function ChatSheet({ token, onClose }: Props) {
             <button ref={closeButton} className="secondary" type="button" onClick={onClose} disabled={Boolean(busy)}>Закрыть</button>
           </div>
         </div>
+        <details className="voice-settings">
+          <summary>Голос · {voiceLabels[speaker]}</summary>
+          <div className="voice-settings-controls">
+            <select aria-label="Голос ассистента" value={speaker} onChange={(event) => chooseVoice(event.target.value)}>
+              {voiceSpeakers.map((value) => <option key={value} value={value}>{voiceLabels[value]}</option>)}
+            </select>
+            <button type="button" className="secondary" disabled={listening} onClick={() => {
+              setError(null);
+              void voice.speak("Здравствуйте! Чем могу помочь?", speaker);
+            }}>Прослушать</button>
+          </div>
+        </details>
         <div className="chat-log" role="log" aria-label="Сообщения">
           {!session && !error && <div role="status" className="muted">Открываем чат…</div>}
           {session && messages.length === 0 && (
