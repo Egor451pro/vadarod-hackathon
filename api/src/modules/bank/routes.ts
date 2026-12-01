@@ -350,10 +350,28 @@ export async function registerBankRoutes(app: FastifyInstance) {
         signType: z.string().default('OTP_SMS'),
         otp: z.string().optional(),
         signature: z.string().optional(),
+        /** Explicit user confirmation required (agent or UI must set true). */
+        confirmed: z.boolean().optional(),
       });
       const parsed = bodySchema.safeParse(request.body);
       if (!parsed.success) throw new ApiError('BAD_REQUEST', 'Некорректные поля sign');
       const body = parsed.data;
+
+      if (body.confirmed !== true) {
+        await writeAudit({
+          clientId: id,
+          action: 'bank.documents.sign',
+          objectType: 'document',
+          objectId: String(documentId),
+          result: 'blocked',
+          requestId: request.id,
+          meta: { reason: 'confirmation_required' },
+        });
+        throw new ApiError(
+          'CONFIRMATION_REQUIRED',
+          'Подписание без явного подтверждения запрещено. Передайте confirmed: true после согласия пользователя.',
+        );
+      }
 
       // DEMO_MODE: accept "000000" otp or any value that looks like base64
       if (config.DEMO_MODE) {

@@ -161,8 +161,11 @@ export async function registerAgentRoutes(app: FastifyInstance) {
       const { id } = request.params as { id: string };
       const session = await getSession(id, request.clientId);
 
-      if (!session.pendingAction && !session.pendingDocumentId) {
-        throw new ApiError('BAD_REQUEST', 'Нет ожидающего действия для подтверждения');
+      if (!session.pendingDocumentId) {
+        throw new ApiError(
+          'BAD_REQUEST',
+          'Нет черновика платежа для подтверждения. Сначала попросите агента подготовить платёж.',
+        );
       }
 
       await db.update(agentSessions)
@@ -226,45 +229,51 @@ export async function registerAgentRoutes(app: FastifyInstance) {
         }
       }
 
-      // If there's a pending document, sign it
-      let signResult: string | null = null;
-      if (session.pendingDocumentId) {
-        const docRows = await db
-          .select()
-          .from(documents)
-          .where(
-            and(
-              eq(documents.id, session.pendingDocumentId),
-              eq(documents.clientId, request.clientId),
-            ),
-          );
-
-        if (docRows[0]) {
-          const doc = docRows[0];
-          if (doc.statusId === 17010 || doc.statusId === 0) {
-            const now = new Date();
-            const attrs = (doc.attributes as Array<{ enumName: string; value: string }>) ?? [];
-            const updatedAttrs = attrs.filter((a) => a.enumName !== 'COMMON_COLUMNS_DATE_RECEIVED');
-            updatedAttrs.push({
-              enumName: 'COMMON_COLUMNS_DATE_RECEIVED',
-              value: now.toLocaleString('ru-BY'),
-            });
-
-            await db.update(documents).set({
-              statusId: 17020,
-              statusName: 'Принят банком',
-              statusColor: '#2196F3',
-              statusIcon: 'Received',
-              attributes: updatedAttrs,
-              acceptedAt: now,
-            }).where(eq(documents.id, session.pendingDocumentId));
-
-            signResult = `Документ #${session.pendingDocumentId} принят банком.`;
-          }
-        }
+      if (!session.pendingDocumentId) {
+        throw new ApiError(
+          'BAD_REQUEST',
+          'Нет черновика платежа для подписания. Сначала подготовьте платёж в чате.',
+        );
       }
 
-      // Reset session
+      const docRows = await db
+        .select()
+        .from(documents)
+        .where(
+          and(
+            eq(documents.id, session.pendingDocumentId),
+            eq(documents.clientId, request.clientId),
+          ),
+        );
+
+      if (!docRows[0]) {
+        throw new ApiError('NOT_FOUND', 'Черновик платежа не найден');
+      }
+
+      const doc = docRows[0];
+      if (!(doc.statusId === 17010 || doc.statusId === 0)) {
+        throw new ApiError('DOCUMENT_WRONG_STATUS', `Документ в статусе «${doc.statusName}», подписание невозможно`);
+      }
+
+      const now = new Date();
+      const attrs = (doc.attributes as Array<{ enumName: string; value: string }>) ?? [];
+      const updatedAttrs = attrs.filter((a) => a.enumName !== 'COMMON_COLUMNS_DATE_RECEIVED');
+      updatedAttrs.push({
+        enumName: 'COMMON_COLUMNS_DATE_RECEIVED',
+        value: now.toLocaleString('ru-BY'),
+      });
+
+      await db.update(documents).set({
+        statusId: 17020,
+        statusName: 'Принят банком',
+        statusColor: '#2196F3',
+        statusIcon: 'Received',
+        attributes: updatedAttrs,
+        acceptedAt: now,
+      }).where(eq(documents.id, session.pendingDocumentId));
+
+      const signResult = `Документ #${session.pendingDocumentId} принят банком. Статус «Исполнен» появится через несколько секунд.`;
+
       await db.update(agentSessions).set({
         status: 'active',
         pendingDocumentId: null,
@@ -274,9 +283,23 @@ export async function registerAgentRoutes(app: FastifyInstance) {
       const [otpMsg] = await db.insert(agentMessages).values({
         sessionId: id,
         role: 'assistant',
-        text: signResult ?? 'OTP принят. Платёж отправлен.',
+        text: signResult,
         blocks: [
-          { type: 'text', text: signResult ?? 'Платёж успешно отправлен.' },
+          { type: 'text', text: signResult },
+          {
+            type: 'document',
+            document: {
+              id: doc.id,
+              docType: 'PAYDOCBY',
+              attributes: updatedAttrs,
+              status: {
+                id: 17020,
+                name: 'Принят банком',
+                statusColor: '#2196F3',
+                iconName: 'Received',
+              },
+            },
+          },
         ] as AgentUiBlock[],
       }).returning();
 

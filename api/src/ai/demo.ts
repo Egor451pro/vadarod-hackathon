@@ -4,7 +4,7 @@
  */
 import { and, desc, eq } from 'drizzle-orm';
 import { db } from '../db/client.js';
-import { accounts, clients, counterparties, documents, scheduledPayments } from '../db/schema.js';
+import { accounts, counterparties, documents, scheduledPayments } from '../db/schema.js';
 import type { AiContext, AiProvider, AiResponse } from './interface.js';
 import type { AgentUiBlock } from '@vadarod/shared';
 
@@ -210,7 +210,68 @@ export class DemoAiProvider implements AiProvider {
     const attrs = source.attributes as Array<{ enumName: string; value: string }>;
     const get = (k: string) => attrs.find((a) => a.enumName === k)?.value ?? '';
 
+    // Ambiguous counterparty directory check (e.g. duplicated CP-007)
+    const cpName = get('COMMON_COLUMNS_CONTRAGENT');
+    if (cpName) {
+      const cps = await db
+        .select()
+        .from(counterparties)
+        .where(and(eq(counterparties.clientId, ctx.clientId)));
+      const matches = cps.filter((c) => c.name.toLowerCase().includes(cpName.toLowerCase()));
+      if (matches.length > 1) {
+        steps.push(`Неоднозначный контрагент «${cpName}»: ${matches.length} записей в справочнике`);
+        return {
+          text: `Контрагент «${cpName}» неоднозначен (${matches.length} реквизита в справочнике). Уточните счёт получателя.`,
+          blocks: [
+            {
+              type: 'counterparties',
+              items: matches.map((c) => ({
+                counterparty_id: c.id,
+                name: c.name,
+                unp: c.unp,
+                account: c.account,
+                bank: c.bank,
+                bic: c.bic,
+              })),
+            },
+          ],
+          explainSteps: steps,
+        };
+      }
+    }
+
+    // Create real draft document ready for confirm → OTP → sign
+    const maxIdRows = await db.select({ id: documents.id }).from(documents).orderBy(desc(documents.id)).limit(1);
+    const draftId = (maxIdRows[0]?.id ?? 30000000) + 1;
+    const today = new Date().toLocaleDateString('ru-BY');
+    const draftAttrs = attrs.map((a) => {
+      if (a.enumName === 'COMMON_COLUMNS_DOC_DATE') return { ...a, value: today };
+      if (a.enumName === 'COMMON_COLUMNS_DOC_NUMBER') return { ...a, value: `R${draftId}` };
+      if (a.enumName === 'COMMON_COLUMNS_DOC_REFERENCE') return { ...a, value: `DRAFT-${draftId}` };
+      if (a.enumName === 'COMMON_COLUMNS_DATE_RECEIVED' || a.enumName === 'COMMON_COLUMNS_DATE_EXECUTION') {
+        return null;
+      }
+      return a;
+    }).filter((a): a is { enumName: string; value: string } => a !== null);
+
+    await db.insert(documents).values({
+      id: draftId,
+      clientId: ctx.clientId,
+      docType: 'PAYDOCBY',
+      statusId: 17010,
+      statusName: 'Готов к подписанию',
+      statusColor: '#F5A623',
+      statusIcon: 'Pending',
+      attributes: draftAttrs,
+      isFavorite: false,
+      serviceType: 'MOBILE_CLIENT',
+      customerCreatorId: 30700047,
+      postClientCreatorId: ctx.clientId,
+    });
+    steps.push(`Создан черновик документа #${draftId} (статус 17010)`);
+
     const requisites: Record<string, string> = {
+      'Документ': String(draftId),
       'Плательщик': `Клиент ${ctx.clientId}`,
       'Счёт плательщика': get('COMMON_COLUMNS_CUSTOMER_ACCOUNT'),
       'Получатель': get('COMMON_COLUMNS_CONTRAGENT'),
@@ -225,18 +286,20 @@ export class DemoAiProvider implements AiProvider {
 
     const block: AgentUiBlock = {
       type: 'payment_draft',
+      documentId: draftId,
       requisites,
       needsConfirmation: true,
     };
 
     return {
-      text: `Нашёл похожий платёж (№${source.id}). Реквизиты отображены ниже. Для отправки нажмите «Подтвердить».`,
+      text: `Подготовил повтор платежа на основе №${source.id}. Черновик #${draftId}. Для отправки нажмите «Подтвердить», затем введите OTP.`,
       blocks: [
         { type: 'text', text: `На основе платежа #${source.id} от ${get('COMMON_COLUMNS_DOC_DATE')}` },
         block,
         { type: 'confirm_prompt', message: 'Отправить этот платёж?', pendingAction: `repeat:${source.id}` },
       ],
       pendingAction: `repeat:${source.id}`,
+      pendingDocumentId: draftId,
       explainSteps: steps,
     };
   }
@@ -259,6 +322,22 @@ export class DemoAiProvider implements AiProvider {
     const currentBalance = unique.reduce((s, a) => s + parseFloat(a.balance), 0);
     steps.push(`Текущий баланс: ${currentBalance.toFixed(2)} BYN`);
 
+    const history = await db
+      .select()
+      .from(documents)
+      .where(and(eq(documents.clientId, ctx.clientId), eq(documents.statusId, 17041)))
+      .orderBy(desc(documents.id))
+      .limit(30);
+
+    let historyOutflow = 0;
+    for (const d of history) {
+      const attrs = d.attributes as Array<{ enumName: string; value: string }>;
+      const amount = attrs.find((a) => a.enumName === 'COMMON_COLUMNS_AMOUNT')?.value ?? '0';
+      historyOutflow += parseFloat(amount) || 0;
+    }
+    const avgMonthly = history.length ? historyOutflow / Math.max(1, Math.ceil(history.length / 6)) : 0;
+    steps.push(`История: ${history.length} платежей, оценка среднего оттока ~${avgMonthly.toFixed(2)} BYN`);
+
     const scheduled = await db
       .select()
       .from(scheduledPayments)
@@ -270,13 +349,16 @@ export class DemoAiProvider implements AiProvider {
 
     const facts = [
       `Текущий баланс: ${currentBalance.toFixed(2)} BYN`,
+      `Исполненных платежей в истории: ${history.length}`,
+      `Сумма по истории (выборка): ${historyOutflow.toFixed(2)} BYN`,
       `Запланировано платежей: ${scheduled.length} шт.`,
-      `Суммарно к оплате: ${totalPlanned.toFixed(2)} BYN`,
+      `Суммарно к оплате по плану: ${totalPlanned.toFixed(2)} BYN`,
     ];
 
     const assumptions = [
       'Поступлений в прогнозном периоде не учтено',
       'Курсы валют не изменяются',
+      `Средний отток по истории — оценочный показатель (${avgMonthly.toFixed(2)} BYN)`,
     ];
 
     const rationale =
