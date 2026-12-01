@@ -3,12 +3,15 @@ import type { AccountBalance, AgentMessage, AgentSession, BankDocument, Client }
 const jsonHeaders = { "content-type": "application/json" };
 
 async function parse<T>(res: Response): Promise<T> {
-  const body = await res.json().catch(() => ({}));
+  const body = await res.json().catch(() => null);
   if (!res.ok) {
     const msg = res.status >= 500
       ? "Сервис временно недоступен. Попробуйте ещё раз."
       : body?.error?.message ?? "Не удалось выполнить запрос.";
     throw new Error(msg);
+  }
+  if (body === null || typeof body !== "object") {
+    throw new Error("Сервис вернул неожиданный ответ. Попробуйте ещё раз.");
   }
   return body as T;
 }

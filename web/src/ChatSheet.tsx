@@ -14,9 +14,13 @@ function errorMessage(error: unknown) {
   return error instanceof Error ? error.message : "Не удалось выполнить запрос. Попробуйте ещё раз.";
 }
 
+function isPaymentRefusal(text: string) {
+  return /^(?:нет|отмена|отмени(?:те)? (?:этот )?плат[её]ж|не отправляй(?:те)?(?: (?:этот )?плат[её]ж)?)[.!?…]*$/iu.test(text);
+}
+
 export function ChatSheet({ token, onClose }: Props) {
   const [session, setSession] = useState<AgentSession | null>(null);
-  const [explanations, setExplanations] = useState<AgentMessage[]>([]);
+  const [localMessages, setLocalMessages] = useState<AgentMessage[]>([]);
   const [text, setText] = useState("");
   const [busy, setBusy] = useState<string | null>(null);
   const [error, setError] = useState<string | null>(null);
@@ -24,9 +28,23 @@ export function ChatSheet({ token, onClose }: Props) {
   const [sessionAttempt, setSessionAttempt] = useState(0);
   const [listening, setListening] = useState(false);
   const busyRef = useRef(false);
+  const closeButton = useRef<HTMLButtonElement>(null);
+  const stubTranscriptTimer = useRef<number | undefined>(undefined);
   const end = useRef<HTMLDivElement>(null);
   const spokenIds = useRef(new Set<string>());
   const voice = getVoicePort();
+
+  useEffect(() => {
+    closeButton.current?.focus();
+  }, []);
+
+  useEffect(() => {
+    function closeOnEscape(event: KeyboardEvent) {
+      if (event.key === "Escape" && !event.defaultPrevented && !busyRef.current) onClose();
+    }
+    document.addEventListener("keydown", closeOnEscape);
+    return () => document.removeEventListener("keydown", closeOnEscape);
+  }, [onClose]);
 
   useEffect(() => {
     const controller = new AbortController();
@@ -43,12 +61,9 @@ export function ChatSheet({ token, onClose }: Props) {
       if (!value) return;
       setText(value);
     });
-    const offInterrupt = voice.onInterrupt(() => {
-      // Barge-in: speak queue already cleared inside VoicePort.interrupt().
-    });
     return () => {
       offTranscript();
-      offInterrupt();
+      window.clearTimeout(stubTranscriptTimer.current);
       voice.stop();
       voice.interrupt();
     };
@@ -86,7 +101,7 @@ export function ChatSheet({ token, onClose }: Props) {
     };
   }, [sessionId, awaitingStatus, busy, needsRefresh, token]);
 
-  const messageCount = (session?.messages.length ?? 0) + explanations.length;
+  const messageCount = (session?.messages.length ?? 0) + localMessages.length;
   useEffect(() => {
     end.current?.scrollIntoView({ block: "end" });
   }, [messageCount, busy]);
@@ -121,7 +136,7 @@ export function ChatSheet({ token, onClose }: Props) {
     setNeedsRefresh(false);
   }
 
-  const messages = [...(session?.messages ?? []), ...explanations]
+  const messages = [...localMessages, ...(session?.messages ?? [])]
     .sort((a, b) => a.createdAt.localeCompare(b.createdAt));
   const awaitingOtp = session?.status === "awaiting_otp";
   const currentDraft = session?.pendingDocumentId;
@@ -134,12 +149,20 @@ export function ChatSheet({ token, onClose }: Props) {
     ? [...messages].reverse().find((message) => message.blocks.some((block) => block.type === "otp_prompt"))
     : undefined;
   const blocked = Boolean(busy || needsRefresh);
-  const canSend = Boolean(session && session.status !== "closed" && !blocked && !awaitingOtp);
+  const canCompose = Boolean(session && session.status !== "closed" && !blocked);
+  const canSend = canCompose && !awaitingOtp;
+  const query = text.trim();
+  const canCancelByText = Boolean(currentDraft && isPaymentRefusal(query));
+  const canSubmit = canCompose && Boolean(query) && (!awaitingOtp || canCancelByText);
 
   function onSend(event: React.FormEvent) {
     event.preventDefault();
-    const query = text.trim();
-    if (!sessionId || !canSend || !query) return;
+    if (!sessionId || !canSubmit) return;
+    if (canCancelByText) {
+      cancelDraft(query);
+      return;
+    }
+    stopListening();
     void run("Ищем ответ…", async () => {
       await api.sendMessage(token, sessionId, query);
       setText("");
@@ -149,6 +172,7 @@ export function ChatSheet({ token, onClose }: Props) {
 
   function onConfirm() {
     if (!sessionId || !confirmMessage || blocked) return;
+    stopListening();
     void run("Подтверждаем платёж…", async () => {
       await api.confirmSession(token, sessionId);
       await refresh(sessionId);
@@ -163,10 +187,21 @@ export function ChatSheet({ token, onClose }: Props) {
     });
   }
 
-  function onCancel() {
-    if (!sessionId || !currentDraft || blocked) return;
+  function cancelDraft(refusal?: string) {
+    if (!sessionId || !currentDraft || !canCompose) return;
+    stopListening();
     void run("Отменяем платёж…", async () => {
-      await api.cancelSession(token, sessionId);
+      const result = await api.cancelSession(token, sessionId);
+      if (refusal) {
+        setLocalMessages((current) => [...current, {
+          id: crypto.randomUUID(),
+          role: "user",
+          text: refusal,
+          blocks: [],
+          createdAt: result.createdAt ?? new Date().toISOString(),
+        }]);
+        setText("");
+      }
       await refresh(sessionId);
     });
   }
@@ -181,13 +216,14 @@ export function ChatSheet({ token, onClose }: Props) {
         blocks: [explain],
         createdAt: new Date().toISOString(),
       };
-      setExplanations((current) => [...current, message]);
+      setLocalMessages((current) => [...current, message]);
     });
   }
 
   function onUiAction(event: UiActionEvent) {
-    if (!sessionId || blocked) return;
+    if (!sessionId || !canSend) return;
     if (event.action.type === "confirm" || event.action.type === "cancel") return;
+    stopListening();
     const payload = event.action.type === "message"
       ? { ...(event.payload ?? {}), text: event.action.text }
       : event.action.type === "ui"
@@ -199,10 +235,15 @@ export function ChatSheet({ token, onClose }: Props) {
     });
   }
 
+  function stopListening() {
+    window.clearTimeout(stubTranscriptTimer.current);
+    voice.stop();
+    setListening(false);
+  }
+
   function onMicToggle() {
     if (listening) {
-      voice.stop();
-      setListening(false);
+      stopListening();
       return;
     }
     voice.interrupt();
@@ -211,10 +252,9 @@ export function ChatSheet({ token, onClose }: Props) {
     // Stub echo: teammate replaces StubVoicePort with real STT.
     const stub = voice as StubVoicePort;
     if (typeof stub.pushTranscript === "function") {
-      window.setTimeout(() => {
+      stubTranscriptTimer.current = window.setTimeout(() => {
         stub.pushTranscript("Покажи календарь кэша");
-        voice.stop();
-        setListening(false);
+        stopListening();
       }, 400);
     }
   }
@@ -228,7 +268,7 @@ export function ChatSheet({ token, onClose }: Props) {
             <button className="secondary" type="button" onClick={onExplain} disabled={blocked || !sessionId}>
               Почему?
             </button>
-            <button className="secondary" type="button" onClick={onClose} disabled={Boolean(busy)}>Закрыть</button>
+            <button ref={closeButton} className="secondary" type="button" onClick={onClose} disabled={Boolean(busy)}>Закрыть</button>
           </div>
         </div>
         <div className="chat-log" role="log" aria-label="Сообщения">
@@ -243,9 +283,9 @@ export function ChatSheet({ token, onClose }: Props) {
                 blocks={message.blocks}
                 disabled={blocked}
                 onConfirm={message.id === confirmMessage?.id ? onConfirm : undefined}
-                onCancel={message.id === confirmMessage?.id || message.id === otpMessage?.id ? onCancel : undefined}
+                onCancel={message.id === confirmMessage?.id || message.id === otpMessage?.id ? () => cancelDraft() : undefined}
                 onOtp={message.id === otpMessage?.id ? onOtp : undefined}
-                onUiAction={onUiAction}
+                onUiAction={canSend ? onUiAction : undefined}
               />
             </div>
           ))}
@@ -279,10 +319,10 @@ export function ChatSheet({ token, onClose }: Props) {
             aria-label="Сообщение для ассистента"
             value={text}
             onChange={(event) => setText(event.target.value)}
-            placeholder={awaitingOtp ? "Введите код в карточке платежа" : "Напишите сообщение"}
-            disabled={!canSend}
+            placeholder={awaitingOtp ? "Код — в карточке. Для отмены напишите «Нет»" : "Напишите сообщение"}
+            disabled={!canCompose}
           />
-          <button type="submit" disabled={!canSend || !text.trim()}>Отправить</button>
+          <button type="submit" disabled={!canSubmit}>Отправить</button>
         </form>
       </div>
     </div>

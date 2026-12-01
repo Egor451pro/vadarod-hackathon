@@ -24,6 +24,7 @@ type Props = {
 };
 
 export function Blocks({ blocks, disabled, onConfirm, onCancel, onOtp, onUiAction }: Props) {
+  const calendar = blocks.find((block) => block.type === "calendar_cashflow");
   const hasConfirmPrompt = blocks.some((block) => block.type === "confirm_prompt");
   const hasActionsConfirm = blocks.some(
     (block) => block.type === "actions" && block.buttons.some((button) => button.action.type === "confirm"),
@@ -185,7 +186,7 @@ export function Blocks({ blocks, disabled, onConfirm, onCancel, onOtp, onUiActio
                   key={button.id}
                   type="button"
                   className={buttonStyleClass(button.style)}
-                  disabled={disabled}
+                  disabled={disabled || (button.action.type !== "confirm" && button.action.type !== "cancel" && !onUiAction)}
                   onClick={() => fireButton(button)}
                 >
                   {button.label}
@@ -214,10 +215,11 @@ export function Blocks({ blocks, disabled, onConfirm, onCancel, onOtp, onUiActio
             title={block.title}
             amount={block.amount}
             date={block.date}
+            month={calendar?.month ?? block.date.slice(0, 7)}
             hint={block.hint}
             minAmount={block.minAmount}
             maxAmount={block.maxAmount}
-            disabled={disabled}
+            disabled={disabled || !onUiAction}
             onApply={(payload) => onUiAction?.({
               actionId: "rehearsal.apply",
               action: { type: "ui", name: "rehearsal", payload },
@@ -410,6 +412,7 @@ function RehearsalControls({
   title,
   amount,
   date,
+  month,
   hint,
   minAmount,
   maxAmount,
@@ -419,6 +422,7 @@ function RehearsalControls({
   title?: string;
   amount: string;
   date: string;
+  month: string;
   hint?: string;
   minAmount?: string;
   maxAmount?: string;
@@ -429,6 +433,12 @@ function RehearsalControls({
   const [when, setWhen] = useState(date);
   const min = Number(minAmount ?? "100");
   const max = Number(maxAmount ?? "50000");
+  const numericAmount = Number(value);
+  const validAmount = value !== "" && Number.isFinite(numericAmount) && numericAmount >= min && numericAmount <= max;
+  const [year, monthNumber] = month.split("-").map(Number);
+  const firstDay = `${month}-01`;
+  const lastDay = `${month}-${new Date(Date.UTC(year, monthNumber, 0)).getUTCDate()}`;
+  const validDate = /^\d{4}-\d{2}-\d{2}$/.test(when) && when >= firstDay && when <= lastDay;
 
   return (
     <section className="block rehearsal-block">
@@ -440,12 +450,14 @@ function RehearsalControls({
           type="number"
           min={min}
           max={max}
-          step="100"
+          step="any"
           value={value}
+          aria-invalid={value !== "" && !validAmount}
           disabled={disabled}
           onChange={(event) => setValue(event.target.value)}
         />
       </label>
+      {value !== "" && !validAmount && <p className="muted">Укажите сумму от {min} до {max} BYN.</p>}
       <label className="rehearsal-field">
         <span>Сумма (слайдер)</span>
         <input
@@ -462,17 +474,21 @@ function RehearsalControls({
         <span>Дата</span>
         <input
           type="date"
+          min={firstDay}
+          max={lastDay}
           value={when}
+          aria-invalid={when !== "" && !validDate}
           disabled={disabled}
           onChange={(event) => setWhen(event.target.value)}
         />
       </label>
+      {when !== "" && !validDate && <p className="muted">Выберите дату в месяце открытого календаря.</p>}
       <div className="chat-actions">
         <button
           className="primary"
           type="button"
-          disabled={disabled || !value || !when}
-          onClick={() => onApply({ amount: value, date: when })}
+          disabled={disabled || !validAmount || !validDate}
+          onClick={() => onApply({ amount: numericAmount, date: when })}
         >
           Пересчитать
         </button>
