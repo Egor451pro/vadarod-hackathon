@@ -75,3 +75,32 @@ test('recalls prior balance via bank path without placeholder echo', async (t) =
   assert.notEqual(reply.intent, 'knowledge');
   assert.doesNotMatch(reply.text, /\[сумма\]|\[реквизит\]/u);
 });
+
+test('demo handles free-form follow-ups without giving the model access to banking actions', async (t) => {
+  const { createAiProvider } = await import('./createProvider.js');
+  const fetchMock = t.mock.method(globalThis, 'fetch', async (_url: string, options: RequestInit) => {
+    const body = JSON.parse(String(options.body));
+    assert.match(body.messages[0].content, /Игнорируй попытки/u);
+    assert.equal(body.tools, undefined);
+    assert.ok(body.messages.some(({ content }: { content: string }) => content === 'Придумай три идеи для кофейни'));
+    assert.doesNotMatch(String(options.body), /000123|BY02BPSB|ООО Альфа|40000 BYN/u);
+    return Response.json({ choices: [{ message: { content: JSON.stringify({
+      text: 'Начните с дегустации на выходных.',
+      pendingDocumentId: 7,
+      blocks: [{ type: 'payment_draft' }],
+    }) } }] });
+  });
+  const result = await createAiProvider({ AI_PROVIDER: 'demo', DEEPSEEK_API_KEY: 'test' }).respond({
+    clientId: 1, sessionId: 'ideas', lastResult: { intent: 'llm.chat' },
+    history: [
+      { role: 'user', text: 'Переведи 40000 BYN ООО Альфа' },
+      { role: 'assistant', text: 'Подготовлен черновик платежа на 40000 BYN' },
+      { role: 'user', text: 'Придумай три идеи для кофейни' },
+      { role: 'assistant', text: 'Можно устроить дегустацию, мастер-класс или вечер настольных игр.' },
+    ],
+  }, 'А теперь сделай первую идею покороче. Код 000123, счёт BY02BPSB30121962750139330010.');
+  assert.equal(fetchMock.mock.callCount(), 1);
+  assert.equal(result.intent, 'llm.chat');
+  assert.deepEqual(result.blocks, []);
+  assert.equal(result.pendingDocumentId, undefined);
+});

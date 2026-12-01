@@ -1,4 +1,4 @@
-import type { FastifyInstance } from 'fastify';
+import type { FastifyInstance, FastifyRequest } from 'fastify';
 import { z } from 'zod';
 import { and, eq, ne, asc, desc, inArray } from 'drizzle-orm';
 import { db } from '../../db/client.js';
@@ -108,55 +108,52 @@ export async function registerAgentRoutes(app: FastifyInstance) {
 
   // ── POST /agent/sessions ─────────────────────────────────────────────────
   app.post('/sessions', { preHandler: auth }, async (request, reply) => {
-    const rows = await db
-      .insert(agentSessions)
-      .values({ clientId: request.clientId })
-      .returning();
+    const clientId = request.clientId;
+    const loginId = z.string().uuid().safeParse(request.loginId);
+    const id = loginId.success ? loginId.data : undefined;
+    const { session, messages, proactive } = await db.transaction(async (tx) => {
+      const [created] = await tx.insert(agentSessions).values({ id, clientId })
+        .onConflictDoNothing({ target: agentSessions.id }).returning();
+      if (!created) {
+        const [existing] = await tx.select().from(agentSessions)
+          .where(and(eq(agentSessions.id, id!), eq(agentSessions.clientId, clientId)));
+        if (!existing) throw new ApiError('NOT_FOUND', 'Сессия не найдена');
+        const messages = await tx.select().from(agentMessages)
+          .where(eq(agentMessages.sessionId, existing.id)).orderBy(asc(agentMessages.createdAt), asc(agentMessages.id));
+        return { session: existing, messages };
+      }
 
-    const session = rows[0]!;
-
-    await writeAudit({
-      clientId: request.clientId,
-      action: 'agent.session.create',
-      objectType: 'session',
-      objectId: session.id,
-      result: 'ok',
-      requestId: request.id,
-    });
-
-    const proactive = await aiProvider.proactiveOpen({
-      clientId: request.clientId,
-      sessionId: session.id,
-      history: [],
-      pendingDocumentId: null,
-      pendingAction: null,
-    });
-
-    const [assistantMsg] = await db
-      .insert(agentMessages)
-      .values({
-        sessionId: session.id,
+      const proactive = await aiProvider.proactiveOpen({
+        clientId, sessionId: created.id, history: [], pendingDocumentId: null, pendingAction: null,
+      });
+      const messages = await tx.insert(agentMessages).values({
+        sessionId: created.id,
         role: 'assistant',
         text: proactive.text,
         blocks: proactive.blocks as unknown[],
-      })
-      .returning();
-
-    await db.update(agentSessions).set({
-      lastExplain: lastExplainFromAi(proactive),
-    }).where(eq(agentSessions.id, session.id));
-
-    await writeAudit({
-      clientId: request.clientId,
-      action: 'agent.proactive',
-      objectType: 'session',
-      objectId: session.id,
-      result: 'ok',
-      requestId: request.id,
-      meta: { intent: proactive.intent },
+      }).returning();
+      await tx.update(agentSessions).set({ lastExplain: lastExplainFromAi(proactive) })
+        .where(eq(agentSessions.id, created.id));
+      return { session: created, messages, proactive };
     });
 
-    return reply.status(201).send({
+    if (proactive) {
+      await writeAudit({
+        clientId, action: 'agent.session.create', objectType: 'session', objectId: session.id,
+        result: 'ok', requestId: request.id,
+      });
+      await writeAudit({
+        clientId: request.clientId,
+        action: 'agent.proactive',
+        objectType: 'session',
+        objectId: session.id,
+        result: 'ok',
+        requestId: request.id,
+        meta: { intent: proactive.intent },
+      });
+    }
+
+    return reply.status(proactive ? 201 : 200).send({
       id: session.id,
       clientId: session.clientId,
       status: session.status,
@@ -165,14 +162,14 @@ export async function registerAgentRoutes(app: FastifyInstance) {
         ? session.pendingAction
         : undefined,
       ...sessionDemoFields(session),
-      messages: [msgToDto(assistantMsg!)],
+      messages: messages.map(msgToDto),
     });
   });
 
   // ── GET /agent/sessions/:id ──────────────────────────────────────────────
   app.get('/sessions/:id', { preHandler: auth }, async (request, reply) => {
     const { id } = request.params as { id: string };
-    const session = await getSession(id, request.clientId);
+    const session = await getSession(id, request);
 
     // On-read operator promotion
     await promoteAcceptedDocs(request.clientId);
@@ -227,7 +224,7 @@ export async function registerAgentRoutes(app: FastifyInstance) {
   app.get('/sessions/:id/demo-faults', { preHandler: auth }, async (request, reply) => {
     if (!config.DEMO_MODE) throw new ApiError('NOT_FOUND', 'Не найдено');
     const { id } = request.params as { id: string };
-    const session = await getSession(id, request.clientId);
+    const session = await getSession(id, request);
     return reply.send({
       demoFaultsEnabled: true,
       demoFaults: parseDemoFaults(session.demoFaults),
@@ -237,7 +234,7 @@ export async function registerAgentRoutes(app: FastifyInstance) {
   app.put('/sessions/:id/demo-faults', { preHandler: auth }, async (request, reply) => {
     if (!config.DEMO_MODE) throw new ApiError('NOT_FOUND', 'Не найдено');
     const { id } = request.params as { id: string };
-    await getSession(id, request.clientId);
+    await getSession(id, request);
     const parsed = demoFaultsSchema.safeParse(request.body ?? {});
     if (!parsed.success) throw new ApiError('BAD_REQUEST', 'Некорректные флаги demo-faults');
     const demoFaults = parsed.data;
@@ -262,7 +259,7 @@ export async function registerAgentRoutes(app: FastifyInstance) {
     { preHandler: auth },
     async (request, reply) => {
       const { id } = request.params as { id: string };
-      const session = await getSession(id, request.clientId);
+      const session = await getSession(id, request);
 
       const bodySchema = z.object({ text: z.string().min(1) });
       const parsed = bodySchema.safeParse(request.body);
@@ -400,7 +397,7 @@ export async function registerAgentRoutes(app: FastifyInstance) {
     { preHandler: auth },
     async (request, reply) => {
       const { id } = request.params as { id: string };
-      const session = await getSession(id, request.clientId);
+      const session = await getSession(id, request);
 
       if (!session.pendingDocumentId) {
         throw new ApiError(
@@ -445,7 +442,7 @@ export async function registerAgentRoutes(app: FastifyInstance) {
     { preHandler: auth },
     async (request, reply) => {
       const { id } = request.params as { id: string };
-      const session = await getSession(id, request.clientId);
+      const session = await getSession(id, request);
 
       if (!session.pendingDocumentId && session.status === 'active' && !session.pendingAction) {
         throw new ApiError('BAD_REQUEST', 'Нет ожидающего платежа для отмены');
@@ -468,7 +465,7 @@ export async function registerAgentRoutes(app: FastifyInstance) {
     { preHandler: auth },
     async (request, reply) => {
       const { id } = request.params as { id: string };
-      const session = await getSession(id, request.clientId);
+      const session = await getSession(id, request);
 
       if (session.status !== 'awaiting_otp') {
         throw new ApiError(
@@ -596,7 +593,7 @@ export async function registerAgentRoutes(app: FastifyInstance) {
     { preHandler: auth },
     async (request, reply) => {
       const { id } = request.params as { id: string };
-      const session = await getSession(id, request.clientId);
+      const session = await getSession(id, request);
 
       const bodySchema = z.object({
         actionId: z.string().min(1),
@@ -735,7 +732,7 @@ export async function registerAgentRoutes(app: FastifyInstance) {
     { preHandler: auth },
     async (request, reply) => {
       const { id } = request.params as { id: string };
-      const session = await getSession(id, request.clientId);
+      const session = await getSession(id, request);
 
       const explain = session.lastExplain as {
         steps?: string[];
@@ -779,7 +776,10 @@ export async function registerAgentRoutes(app: FastifyInstance) {
   });
 }
 
-async function getSession(sessionId: string, clientId: number) {
+async function getSession(sessionId: string, { clientId, loginId }: FastifyRequest) {
+  if (loginId && sessionId.toLowerCase() !== loginId) {
+    throw new ApiError('NOT_FOUND', 'Сессия не найдена');
+  }
   const rows = await db
     .select()
     .from(agentSessions)
