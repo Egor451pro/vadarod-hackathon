@@ -25,6 +25,7 @@ export function App() {
   const [retry, setRetry] = useState(0);
   const [profile, setProfile] = useState<LoadResult<Awaited<ReturnType<typeof api.authDemo>>> | null>(null);
   const [balance, setBalance] = useState<LoadResult<AccountBalance> | null>(null);
+  const [operationsRevision, setOperationsRevision] = useState(0);
   const [documents, setDocuments] = useState<LoadResult<BankDocument[]> | null>(null);
   const [filter, setFilter] = useState<OperationFilter>("all");
   const [chatOpen, setChatOpen] = useState(false);
@@ -44,27 +45,14 @@ export function App() {
         setProfile({ value: session });
 
         const accountNumber = session.client.accounts[0];
-        const loadOperations = api.listDocuments(session.token, clientId, signal).then(
-          (value) => {
-            if (signal.aborted) return;
-            const latest = value.sort((first, second) => second.id - first.id).slice(0, 12);
-            setDocuments({ value: latest });
-          },
-          () => {
-            if (!signal.aborted) setDocuments({ error: "Не удалось загрузить операции." });
-          },
-        );
-        const loadBalance = accountNumber
-          ? api.getBalance(session.token, accountNumber, signal).then(
-              (value) => {
-                if (!signal.aborted) setBalance({ value });
-              },
-              () => {
-                if (!signal.aborted) setBalance({ error: "Не удалось загрузить баланс." });
-              },
-            )
-          : undefined;
-        await Promise.all([loadOperations, loadBalance]);
+        if (!accountNumber) return;
+
+        try {
+          const value = await api.getBalance(session.token, accountNumber, signal);
+          if (!signal.aborted) setBalance({ value });
+        } catch {
+          if (!signal.aborted) setBalance({ error: "Не удалось загрузить баланс." });
+        }
       } catch {
         if (!signal.aborted) setProfile({ error: "Не удалось загрузить демо-клиента." });
       }
@@ -73,6 +61,28 @@ export function App() {
     void load();
     return () => controller.abort();
   }, [clientId, retry]);
+
+  const token = profile?.value?.token;
+
+  useEffect(() => {
+    if (!token) return;
+    const controller = new AbortController();
+    const profileSignal = activeRequest.current?.signal;
+    const { signal } = controller;
+
+    api.listDocuments(token, clientId, signal).then(
+      (value) => {
+        if (!signal.aborted && !profileSignal?.aborted) setDocuments({ value });
+      },
+      () => {
+        if (!signal.aborted && !profileSignal?.aborted) {
+          setDocuments({ error: "Не удалось загрузить операции." });
+        }
+      },
+    );
+
+    return () => controller.abort();
+  }, [token, clientId, operationsRevision]);
 
   function resetClientData() {
     activeRequest.current?.abort();
@@ -84,7 +94,6 @@ export function App() {
   }
 
   const accountNumber = profile?.value?.client.accounts[0];
-  const token = profile?.value?.token;
   const amount = balance?.value;
   // The mock exposes outgoing payment orders (PAYDOCBY).
   const visibleOperations = filter === "in" ? [] : documents?.value ?? [];
@@ -261,6 +270,7 @@ export function App() {
           token={token}
           onClose={() => {
             setChatOpen(false);
+            setOperationsRevision((revision) => revision + 1);
             requestAnimationFrame(() => chatButton.current?.focus());
           }}
         />

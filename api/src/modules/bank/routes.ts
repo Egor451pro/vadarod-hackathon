@@ -1,6 +1,6 @@
 import type { FastifyInstance } from 'fastify';
 import { z } from 'zod';
-import { and, eq, gte, ilike, lte, or, sql } from 'drizzle-orm';
+import { and, desc, eq, gte, ilike, lte, or, sql } from 'drizzle-orm';
 import { db } from '../../db/client.js';
 import {
   clients,
@@ -145,6 +145,7 @@ export async function registerBankRoutes(app: FastifyInstance) {
         .select()
         .from(documents)
         .where(and(...conditions))
+        .orderBy(...(q['sort'] === 'id_desc' ? [desc(documents.id)] : []))
         .limit(limit)
         .offset(offset);
 

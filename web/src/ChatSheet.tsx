@@ -163,7 +163,7 @@ export function ChatSheet({ token, onClose }: Props) {
             <button className="secondary" type="button" onClick={onExplain} disabled={blocked || !sessionId}>
               Почему?
             </button>
-            <button className="secondary" type="button" onClick={onClose}>Закрыть</button>
+            <button className="secondary" type="button" onClick={onClose} disabled={Boolean(busy)}>Закрыть</button>
           </div>
         </div>
         <div className="chat-log" role="log" aria-label="Сообщения">
