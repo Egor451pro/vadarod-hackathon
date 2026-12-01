@@ -2,7 +2,7 @@ import { z } from 'zod';
 import { DemoAiProvider } from './demo.js';
 import type { BankFailureWording } from './bankFailure.js';
 import type { AiContext, AiProvider, AiResponse } from './interface.js';
-import { explainFromReferences, getKnowledgeReferences, isKnowledgeQuestion, knowledgeSources } from './knowledge.js';
+import { explainFromReferences, getKnowledgeReferences, isKnowledgeQuestion, knowledgeSources, publicLegalQuestion } from './knowledge.js';
 import { detectIntent } from './nlu.js';
 import { getPaymentFollowup, requestedRecipientAccount } from './paymentContext.js';
 
@@ -17,6 +17,7 @@ export class OpenAiCompatibleProvider implements AiProvider {
     private readonly model: string,
     private readonly disableThinking = false,
     chooseFailureWording?: BankFailureWording,
+    private readonly publicReferencesOnly = false,
   ) {
     this.bank = new DemoAiProvider(undefined, chooseFailureWording);
   }
@@ -36,6 +37,11 @@ export class OpenAiCompatibleProvider implements AiProvider {
 
     const references = knowledgeQuestion ? getKnowledgeReferences(userMessage, ctx.history) : [];
     const fallback = () => knowledgeQuestion ? explainFromReferences(references) : this.bank.respond(ctx, userMessage);
+    // Demo may use a public model only with canonical topics and curated references.
+    const prompt = this.publicReferencesOnly
+      ? (knowledgeQuestion ? publicLegalQuestion(userMessage, references) : undefined)
+      : userMessage;
+    if (!prompt) return fallback();
     const endpoint = `${this.baseUrl.replace(/\/+$/, '')}/chat/completions`;
     const systemPrompt = [
       'Ты справочный помощник для малого бизнеса. Юрисдикция по умолчанию — Республика Беларусь.',
@@ -47,7 +53,7 @@ export class OpenAiCompatibleProvider implements AiProvider {
     ].filter(Boolean).join('\n');
 
     let includeAssistant = false;
-    const historyMessages = ctx.history.slice(-12).flatMap<{ role: 'user' | 'assistant'; content: string }>(({ role, text }) => {
+    const historyMessages = this.publicReferencesOnly ? [] : ctx.history.slice(-12).flatMap<{ role: 'user' | 'assistant'; content: string }>(({ role, text }) => {
       if (role === 'user') {
         includeAssistant = (isKnowledgeQuestion(text) || detectIntent(text) === 'clarify') && !/\d/u.test(text);
         return includeAssistant ? [{ role, content: text.slice(0, 1000) }] : [];
@@ -72,7 +78,7 @@ export class OpenAiCompatibleProvider implements AiProvider {
           messages: [
             { role: 'system', content: systemPrompt },
             ...historyMessages,
-            { role: 'user', content: userMessage },
+            { role: 'user', content: prompt },
           ],
         }),
         signal: AbortSignal.timeout(15000),

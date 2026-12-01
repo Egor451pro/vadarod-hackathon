@@ -20,7 +20,9 @@ export function createAiProvider(
 
   switch (name) {
     case 'demo':
-      return new DemoAiProvider(undefined, failureWording);
+      return cfg.DEEPSEEK_API_KEY
+        ? new DeepSeekAiProvider(cfg.DEEPSEEK_API_KEY, true)
+        : new DemoAiProvider();
     case 'deepseek':
       if (!cfg.DEEPSEEK_API_KEY) throw new Error('DEEPSEEK_API_KEY is required for DeepSeek');
       return new DeepSeekAiProvider(cfg.DEEPSEEK_API_KEY);

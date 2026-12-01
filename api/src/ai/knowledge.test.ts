@@ -49,3 +49,23 @@ test('passes official material and conversational history to a configured model 
   assert.deepEqual(reply.blocks.map(({ type }) => type), ['sources']);
   assert.equal(reply.pendingDocumentId, undefined);
 });
+
+test('demo sends only the public legal topic and excerpts to DeepSeek', async (t) => {
+  const { createAiProvider } = await import('./createProvider.js');
+  const currentQuestion = 'Что такое трудовой договор для ИП Васин, счёт BY02BPSB30121962750139330010?';
+  const fetchMock = t.mock.method(globalThis, 'fetch', async (_url: string, options: RequestInit) => {
+    const body = JSON.parse(String(options.body));
+    assert.equal(body.messages.length, 2);
+    assert.match(body.messages[0].content, /Трудовой кодекс/u);
+    assert.match(body.messages[1].content, /трудовые договоры/u);
+    assert.doesNotMatch(String(options.body), /Васин|BY02BPSB|Секретное поручение/u);
+    return Response.json({ choices: [{ message: { content: '{"text":"Трудовой договор устанавливает условия работы."}' } }] });
+  });
+  const reply = await createAiProvider({ AI_PROVIDER: 'demo', DEEPSEEK_API_KEY: 'test' }).respond({
+    ...ctx,
+    history: [{ role: 'user', text: 'Секретное поручение' }],
+  }, currentQuestion);
+  assert.equal(fetchMock.mock.callCount(), 1);
+  assert.match(reply.text, /устанавливает условия работы/u);
+  assert.ok(reply.blocks.some(block => block.type === 'sources'));
+});
