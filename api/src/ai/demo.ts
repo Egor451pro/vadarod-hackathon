@@ -33,6 +33,7 @@ import {
   isVagueContinuation,
   lastBankingUserIntent,
   matchesCounterparty,
+  monthlyExpense,
   resolveFollowupIntent,
 } from './nlu.js';
 
@@ -1505,7 +1506,9 @@ export class DemoAiProvider implements AiProvider {
 
   private async handleForecast(ctx: AiContext, query: string, steps: string[]): Promise<AiResponse> {
     const today = minskIsoDay(new Date());
-    const { horizonDays, includeInflows } = runwayOptions(query, today, 30);
+    const monthly = monthlyExpense(query);
+    const previous = ctx.lastResult?.intent === 'forecast' ? ctx.lastResult : undefined;
+    const { horizonDays, includeInflows } = runwayOptions(query + (monthly && previous?.includeInflows && !/без поступлений/iu.test(query) ? ' с учётом поступлений' : ''), today, monthly ? previous?.horizonDays ?? 30 : 30);
     const end = addDays(today, horizonDays - 1);
     const bank = this.source();
     const accounts = deduplicateAccounts(await bank.getAccounts(ctx.clientId))
@@ -1521,8 +1524,20 @@ export class DemoAiProvider implements AiProvider {
     const opening = accounts.reduce((sum, account) => sum + Number(account.balance), 0);
     const outflow = sumInPeriod(scheduled);
     const inflow = sumInPeriod(receipts);
-    const projected = opening - outflow + inflow;
-    const rationale = `По плану на ${formatMinskDate(new Date(end + 'T12:00:00Z'))} ${projected < 0 ? 'не хватит' : 'останется'} ${formatByn(Math.abs(projected))}.`;
+    let payments = 0;
+    if (monthly) {
+      const start = new Date(today + 'T00:00:00Z');
+      for (let offset = 0; ; offset++) {
+        const monthEnd = new Date(Date.UTC(start.getUTCFullYear(), start.getUTCMonth() + offset + 1, 0));
+        monthEnd.setUTCDate(Math.min(start.getUTCDate(), monthEnd.getUTCDate()));
+        if (monthEnd.toISOString().slice(0, 10) > end) break;
+        payments++;
+      }
+    }
+    const extra = (monthly ?? 0) * payments;
+    const projected = opening - outflow + inflow - extra;
+    const scenario = monthly ? ` За ${horizonDays} дней: ${payments} × ${formatByn(monthly)} = ${formatByn(extra)} дополнительных расходов. Первый платёж условно сегодня, затем раз в месяц сверх уже запланированных.` : '';
+    const rationale = `По плану на ${formatMinskDate(new Date(end + 'T12:00:00Z'))} ${projected < 0 ? 'не хватит' : 'останется'} ${formatByn(Math.abs(projected))}.` + scenario;
     const facts = [`Текущий остаток — ${formatByn(opening)}`, `Платежи за период — ${formatByn(outflow)}`];
     if (includeInflows) facts.push(`Ожидаемые поступления — ${formatByn(inflow)}`);
     const assumptions = ['Учтены известные платежи со счетов в BYN.', includeInflows ? 'Поступления ожидаются по графику.' : 'Будущие поступления исключены из расчёта.'];

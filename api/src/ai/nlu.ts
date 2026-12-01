@@ -58,7 +58,14 @@ export function extractDemoBankFault(text: string): string | undefined {
   return command ? command[1]?.trim() || 'Покажи все операции' : undefined;
 }
 
+export function monthlyExpense(text: string): number | undefined {
+  if (!/(?:каждый месяц|ежемесячно|раз в месяц)/iu.test(text) || !/плачу|платить|платёж|платеж|трачу|расход|перевожу/iu.test(text)) return;
+  const amount = extractAmount(text.replace(/[?!]/gu, ' ')).amount;
+  return amount && amount > 0 ? amount : undefined;
+}
+
 export function analyticalFollowup(text: string, last: AiContext['lastResult']): { intent: Intent; query: string } | undefined {
+  if (last?.intent === 'forecast' && monthlyExpense(text)) return { intent: 'forecast', query: text };
   if (last?.intent === 'cashflow' && /^\s*[\d.,]+(?:\s*(?:byn|рублей|рубля|рубль))?[?!.]?\s*$/iu.test(text)) {
     return { intent: 'cashflow', query: 'а если ' + text.trim() };
   }

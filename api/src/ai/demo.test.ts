@@ -367,6 +367,11 @@ test('forecast respects horizon, currency, receipts and conversational refinemen
     getScheduledInflows: async () => [{ ...plan, amount: '200', date: '2026-12-02' }],
   });
   const lastResult = { intent: 'forecast', horizonDays: 14, includeInflows: false };
+  const monthly = await provider.respond({ ...ctx, lastResult: { ...lastResult, horizonDays: 90 } }, 'А если я каждый месяц плачу по 4000 по альфа?');
+  const projection = monthly.blocks.find(b => b.type === 'forecast');
+  assert.equal(projection?.horizonDays, 90);
+  assert.equal(projection?.projectedBalance, '-11600.00');
+  assert.match(monthly.text, /3 × 4000,00 BYN/);
   for (const [query, days, balance] of [
     ['Прогноз на 14 дней', 14, '700.00'], ['а на неделю?', 7, '1000.00'], ['а с учётом поступлений?', 14, '900.00'],
   ] as const) {

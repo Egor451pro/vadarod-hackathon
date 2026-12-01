@@ -8,6 +8,7 @@ import { explainFromReferences, getKnowledgeReferences, isKnowledgeQuestion, kno
 import {
   analyticalFollowup,
   detectIntent,
+  monthlyExpense,
   isVagueContinuation,
   lastBankingUserIntent,
   resolveFollowupIntent,
@@ -97,6 +98,9 @@ export class OpenAiCompatibleProvider implements AiProvider {
       return this.bank.respond(ctx, userMessage, 'cashflow');
     }
     const continuation = analyticalFollowup(userMessage, ctx.lastResult);
+    if (!ctx.pendingAction && continuation?.intent === 'forecast' && monthlyExpense(userMessage)) {
+      return this.bank.respond(ctx, userMessage, 'forecast');
+    }
     if (!this.chooseViews && continuation) return this.bank.respond(ctx, userMessage, continuation.intent);
 
     const followupIntent = resolveFollowupIntent(userMessage, ctx.history);
@@ -159,7 +163,7 @@ export class OpenAiCompatibleProvider implements AiProvider {
           ...(this.chooseViews ? { tools: [{ type: 'function', function: {
             name: 'show_view', description: 'Показать данные пользователя или подготовить черновик. balance — остатки, search_ops — поиск операций, expenses — расходы, forecast — прогноз, runway — на сколько хватит денег, cashflow — календарь и репетиция, explain — объяснение последнего расчёта, create_payment и repeat_payment — черновики.',
             parameters: { type: 'object', properties: { view: { type: 'string', enum: views.options } }, required: ['view'], additionalProperties: false },
-          } }], tool_choice: 'auto' } : { response_format: { type: 'json_object' } }),
+          } }], tool_choice: /^\s*(?:а\s+)?(?:что такое|что значит|что означает)\s/iu.test(userMessage) && !/покажи|открой|построй/iu.test(userMessage) ? 'none' : 'auto' } : { response_format: { type: 'json_object' } }),
           messages: [
             { role: 'system', content: systemPrompt + (this.chooseViews ? '\nПоследний сценарий: ' + (ctx.lastResult?.intent ?? 'нет') : '') },
             ...historyMessages,
