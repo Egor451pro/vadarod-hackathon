@@ -1,7 +1,7 @@
 import { useEffect, useRef, useState } from "react";
 import { documentStatusIds, type AgentMessage, type AgentSession } from "@vadarod/shared";
 import * as api from "./api";
-import { Blocks } from "./Blocks";
+import { Blocks, type UiActionEvent } from "./Blocks";
 
 type Props = {
   token: string;
@@ -154,6 +154,27 @@ export function ChatSheet({ token, onClose }: Props) {
     });
   }
 
+  function onUiAction(event: UiActionEvent) {
+    if (!sessionId || blocked) return;
+    if (event.action.type === "confirm") {
+      onConfirm();
+      return;
+    }
+    if (event.action.type === "cancel") {
+      onCancel();
+      return;
+    }
+    const payload = event.action.type === "message"
+      ? { ...(event.payload ?? {}), text: event.action.text }
+      : event.action.type === "ui"
+        ? { ...(event.action.payload ?? {}), ...(event.payload ?? {}) }
+        : event.payload;
+    void run("Обрабатываем действие…", async () => {
+      await api.sendUiAction(token, sessionId, event.actionId, payload);
+      await refresh(sessionId);
+    });
+  }
+
   return (
     <div className="sheet" role="dialog" aria-modal="true" aria-label="Чат агента">
       <div className="sheet-panel">
@@ -180,6 +201,7 @@ export function ChatSheet({ token, onClose }: Props) {
                 onConfirm={message.id === confirmMessage?.id ? onConfirm : undefined}
                 onCancel={message.id === confirmMessage?.id || message.id === otpMessage?.id ? onCancel : undefined}
                 onOtp={message.id === otpMessage?.id ? onOtp : undefined}
+                onUiAction={onUiAction}
               />
             </div>
           ))}

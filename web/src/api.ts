@@ -132,3 +132,18 @@ export async function explainSession(token: string, id: string) {
     }),
   );
 }
+
+export async function sendUiAction(
+  token: string,
+  id: string,
+  actionId: string,
+  payload?: Record<string, unknown>,
+): Promise<AgentMessage> {
+  return parse(
+    await fetch(`/agent/sessions/${id}/ui-action`, {
+      method: "POST",
+      headers: { authorization: `Bearer ${token}`, ...jsonHeaders },
+      body: JSON.stringify({ actionId, payload }),
+    }),
+  );
+}

@@ -2,6 +2,45 @@ import { z } from "zod";
 import { balanceSchema, counterpartySchema } from "./bank.js";
 import { documentSchema } from "./documents.js";
 
+export const agentActionSchema = z.discriminatedUnion("type", [
+  z.object({ type: z.literal("confirm") }),
+  z.object({ type: z.literal("cancel") }),
+  z.object({ type: z.literal("message"), text: z.string() }),
+  z.object({
+    type: z.literal("ui"),
+    name: z.string(),
+    payload: z.record(z.unknown()).optional(),
+  }),
+]);
+
+export type AgentAction = z.infer<typeof agentActionSchema>;
+
+export const agentUiButtonSchema = z.object({
+  id: z.string(),
+  label: z.string(),
+  style: z.enum(["primary", "secondary", "danger"]).default("secondary"),
+  action: agentActionSchema,
+});
+
+export type AgentUiButton = z.infer<typeof agentUiButtonSchema>;
+
+export const cashflowEventSchema = z.object({
+  type: z.enum(["inflow", "outflow", "rehearsal"]),
+  amount: z.string(),
+  title: z.string(),
+});
+
+export const cashflowDaySchema = z.object({
+  date: z.string(),
+  opening: z.string(),
+  closing: z.string(),
+  risk: z.boolean().optional(),
+  events: z.array(cashflowEventSchema).default([]),
+  expandable: z.boolean().default(true),
+});
+
+export type CashflowDay = z.infer<typeof cashflowDaySchema>;
+
 export const agentUiBlockSchema = z.discriminatedUnion("type", [
   z.object({
     type: z.literal("text"),
@@ -63,6 +102,41 @@ export const agentUiBlockSchema = z.discriminatedUnion("type", [
     type: z.literal("document"),
     document: documentSchema,
   }),
+  z.object({
+    type: z.literal("actions"),
+    title: z.string().optional(),
+    buttons: z.array(agentUiButtonSchema),
+  }),
+  z.object({
+    type: z.literal("chart"),
+    title: z.string(),
+    kind: z.enum(["bar", "line"]),
+    series: z.array(z.object({ label: z.string(), value: z.number() })),
+    unit: z.string().optional(),
+  }),
+  z.object({
+    type: z.literal("calendar_cashflow"),
+    title: z.string().optional(),
+    month: z.string(),
+    summary: z.string().optional(),
+    days: z.array(cashflowDaySchema),
+  }),
+  z.object({
+    type: z.literal("rehearsal_controls"),
+    title: z.string().optional(),
+    amount: z.string(),
+    date: z.string(),
+    hint: z.string().optional(),
+    minAmount: z.string().optional(),
+    maxAmount: z.string().optional(),
+  }),
+  z.object({
+    type: z.literal("insight"),
+    title: z.string(),
+    severity: z.enum(["info", "warning", "critical"]).default("info"),
+    body: z.string(),
+    tags: z.array(z.string()).optional(),
+  }),
 ]);
 
 export type AgentUiBlock = z.infer<typeof agentUiBlockSchema>;
@@ -86,3 +160,10 @@ export const agentSessionSchema = z.object({
 });
 
 export type AgentSession = z.infer<typeof agentSessionSchema>;
+
+export const agentUiActionRequestSchema = z.object({
+  actionId: z.string(),
+  payload: z.record(z.unknown()).optional(),
+});
+
+export type AgentUiActionRequest = z.infer<typeof agentUiActionRequestSchema>;

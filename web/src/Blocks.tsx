@@ -1,5 +1,18 @@
 import { useState } from "react";
-import { documentStatusIds, formatByn, type AgentUiBlock } from "@vadarod/shared";
+import {
+  documentStatusIds,
+  formatByn,
+  type AgentAction,
+  type AgentUiBlock,
+  type AgentUiButton,
+  type CashflowDay,
+} from "@vadarod/shared";
+
+export type UiActionEvent = {
+  actionId: string;
+  action: AgentAction;
+  payload?: Record<string, unknown>;
+};
 
 type Props = {
   blocks: AgentUiBlock[];
@@ -7,13 +20,29 @@ type Props = {
   onConfirm?: () => void;
   onCancel?: () => void;
   onOtp?: (code: string) => void;
+  onUiAction?: (event: UiActionEvent) => void;
 };
 
-export function Blocks({ blocks, disabled, onConfirm, onCancel, onOtp }: Props) {
+export function Blocks({ blocks, disabled, onConfirm, onCancel, onOtp, onUiAction }: Props) {
   const hasConfirmPrompt = blocks.some((block) => block.type === "confirm_prompt");
+  const hasActionsConfirm = blocks.some(
+    (block) => block.type === "actions" && block.buttons.some((button) => button.action.type === "confirm"),
+  );
   const cancel = onCancel && (
     <button className="secondary" type="button" onClick={onCancel} disabled={disabled}>Отменить платёж</button>
   );
+
+  function fireButton(button: AgentUiButton) {
+    if (button.action.type === "confirm" && onConfirm) {
+      onConfirm();
+      return;
+    }
+    if (button.action.type === "cancel" && onCancel) {
+      onCancel();
+      return;
+    }
+    onUiAction?.({ actionId: button.id, action: button.action });
+  }
 
   return blocks.map((block, index) => {
     const key = `${block.type}-${index}`;
@@ -57,7 +86,7 @@ export function Blocks({ blocks, disabled, onConfirm, onCancel, onOtp }: Props) 
                 </div>
               ))}
             </dl>
-            {block.needsConfirmation && !hasConfirmPrompt && onConfirm && (
+            {block.needsConfirmation && !hasConfirmPrompt && !hasActionsConfirm && onConfirm && (
               <div className="chat-actions">
                 <button className="primary" type="button" onClick={onConfirm} disabled={disabled}>Подтвердить платёж</button>
                 {cancel}
@@ -93,10 +122,12 @@ export function Blocks({ blocks, disabled, onConfirm, onCancel, onOtp }: Props) 
           <section className="block" key={key}>
             <h3>Ожидает подтверждения</h3>
             <p>{block.message}</p>
-            <div className="chat-actions">
-              <button className="primary" type="button" onClick={onConfirm} disabled={disabled}>Подтвердить платёж</button>
-              {cancel}
-            </div>
+            {!hasActionsConfirm && (
+              <div className="chat-actions">
+                <button className="primary" type="button" onClick={onConfirm} disabled={disabled}>Подтвердить платёж</button>
+                {cancel}
+              </div>
+            )}
           </section>
         ) : null;
       case "otp_prompt":
@@ -138,8 +169,75 @@ export function Blocks({ blocks, disabled, onConfirm, onCancel, onOtp }: Props) 
             </strong>
           </section>
         );
+      case "actions":
+        return (
+          <section className="block" key={key}>
+            {block.title && <h3>{block.title}</h3>}
+            <div className="chat-actions genui-actions">
+              {block.buttons.map((button) => (
+                <button
+                  key={button.id}
+                  type="button"
+                  className={buttonStyleClass(button.style)}
+                  disabled={disabled}
+                  onClick={() => fireButton(button)}
+                >
+                  {button.label}
+                </button>
+              ))}
+            </div>
+          </section>
+        );
+      case "chart":
+        return <ChartBlock key={key} title={block.title} kind={block.kind} series={block.series} unit={block.unit} />;
+      case "calendar_cashflow":
+        return (
+          <CalendarCashflowBlock
+            key={key}
+            title={block.title}
+            month={block.month}
+            summary={block.summary}
+            days={block.days}
+          />
+        );
+      case "rehearsal_controls":
+        return (
+          <RehearsalControls
+            key={key}
+            title={block.title}
+            amount={block.amount}
+            date={block.date}
+            hint={block.hint}
+            minAmount={block.minAmount}
+            maxAmount={block.maxAmount}
+            disabled={disabled}
+            onApply={(payload) => onUiAction?.({
+              actionId: "rehearsal.apply",
+              action: { type: "ui", name: "rehearsal", payload },
+              payload,
+            })}
+          />
+        );
+      case "insight":
+        return (
+          <section className={`block insight insight-${block.severity}`} key={key}>
+            <h3>{block.title}</h3>
+            <p>{block.body}</p>
+            {block.tags && block.tags.length > 0 && (
+              <div className="insight-tags">
+                {block.tags.map((tag) => <span key={tag}>{tag}</span>)}
+              </div>
+            )}
+          </section>
+        );
     }
   });
+}
+
+function buttonStyleClass(style: AgentUiButton["style"]) {
+  if (style === "primary") return "primary";
+  if (style === "danger") return "danger";
+  return "secondary";
 }
 
 function ExplanationDetails({ facts, assumptions }: { facts: string[]; assumptions: string[] }) {
@@ -185,5 +283,193 @@ function OtpBlock({ message, onOtp, disabled, cancel }: {
         {cancel}
       </div>
     </form>
+  );
+}
+
+function ChartBlock({
+  title,
+  kind,
+  series,
+  unit,
+}: {
+  title: string;
+  kind: "bar" | "line";
+  series: Array<{ label: string; value: number }>;
+  unit?: string;
+}) {
+  const max = Math.max(...series.map((item) => Math.abs(item.value)), 1);
+  const width = 280;
+  const height = 120;
+  const pad = 16;
+
+  return (
+    <section className="block chart-block">
+      <h3>{title}</h3>
+      {unit && <p className="muted">{unit}</p>}
+      {series.length === 0 ? <p>Нет данных для диаграммы.</p> : kind === "bar" ? (
+        <div className="chart-bars" role="img" aria-label={title}>
+          {series.map((item) => (
+            <div key={item.label} className="chart-bar-col">
+              <div className="chart-bar-track">
+                <div
+                  className="chart-bar-fill"
+                  style={{ height: `${Math.max(6, (Math.abs(item.value) / max) * 100)}%` }}
+                  title={`${item.label}: ${item.value}`}
+                />
+              </div>
+              <span className="chart-bar-label">{item.label}</span>
+              <span className="chart-bar-value">{item.value.toFixed(0)}</span>
+            </div>
+          ))}
+        </div>
+      ) : (
+        <svg viewBox={`0 0 ${width} ${height}`} className="chart-line" role="img" aria-label={title}>
+          <polyline
+            fill="none"
+            stroke="#1f8a7e"
+            strokeWidth="2.5"
+            points={series.map((item, index) => {
+              const x = pad + (index * (width - pad * 2)) / Math.max(series.length - 1, 1);
+              const y = height - pad - (Math.abs(item.value) / max) * (height - pad * 2);
+              return `${x},${y}`;
+            }).join(" ")}
+          />
+          {series.map((item, index) => {
+            const x = pad + (index * (width - pad * 2)) / Math.max(series.length - 1, 1);
+            const y = height - pad - (Math.abs(item.value) / max) * (height - pad * 2);
+            return <circle key={item.label} cx={x} cy={y} r="3.5" fill="#1f8a7e" />;
+          })}
+        </svg>
+      )}
+    </section>
+  );
+}
+
+function CalendarCashflowBlock({
+  title,
+  month,
+  summary,
+  days,
+}: {
+  title?: string;
+  month: string;
+  summary?: string;
+  days: CashflowDay[];
+}) {
+  const [openDate, setOpenDate] = useState<string | null>(days.find((day) => day.risk)?.date ?? null);
+
+  return (
+    <section className="block calendar-block">
+      <h3>{title || `Календарь кэша · ${month}`}</h3>
+      {summary && <p>{summary}</p>}
+      <div className="calendar-days">
+        {days.map((day) => {
+          const open = openDate === day.date;
+          return (
+            <div key={day.date} className={`calendar-day${day.risk ? " risk" : ""}`}>
+              <button
+                type="button"
+                className="calendar-day-toggle"
+                aria-expanded={open}
+                onClick={() => setOpenDate(open ? null : day.date)}
+              >
+                <strong>{day.date.slice(8)}</strong>
+                <span className="muted">{formatByn(day.closing)}</span>
+                {day.risk && <span className="risk-flag">риск</span>}
+              </button>
+              {open && day.expandable && (
+                <div className="calendar-day-body">
+                  <div className="muted">Открытие {formatByn(day.opening)} → закрытие {formatByn(day.closing)}</div>
+                  {day.events.length === 0 ? <p>Событий нет</p> : (
+                    <ul>
+                      {day.events.map((event, index) => (
+                        <li key={`${event.title}-${index}`}>
+                          {event.type === "inflow" ? "+" : "−"}{formatByn(event.amount)} · {event.title}
+                        </li>
+                      ))}
+                    </ul>
+                  )}
+                </div>
+              )}
+            </div>
+          );
+        })}
+      </div>
+    </section>
+  );
+}
+
+function RehearsalControls({
+  title,
+  amount,
+  date,
+  hint,
+  minAmount,
+  maxAmount,
+  disabled,
+  onApply,
+}: {
+  title?: string;
+  amount: string;
+  date: string;
+  hint?: string;
+  minAmount?: string;
+  maxAmount?: string;
+  disabled?: boolean;
+  onApply: (payload: Record<string, unknown>) => void;
+}) {
+  const [value, setValue] = useState(amount);
+  const [when, setWhen] = useState(date);
+  const min = Number(minAmount ?? "100");
+  const max = Number(maxAmount ?? "50000");
+
+  return (
+    <section className="block rehearsal-block">
+      <h3>{title || "Репетиция платежа"}</h3>
+      {hint && <p className="muted">{hint}</p>}
+      <label className="rehearsal-field">
+        <span>Сумма, BYN</span>
+        <input
+          type="number"
+          min={min}
+          max={max}
+          step="100"
+          value={value}
+          disabled={disabled}
+          onChange={(event) => setValue(event.target.value)}
+        />
+      </label>
+      <label className="rehearsal-field">
+        <span>Сумма (слайдер)</span>
+        <input
+          type="range"
+          min={min}
+          max={max}
+          step="100"
+          value={Number(value) || min}
+          disabled={disabled}
+          onChange={(event) => setValue(event.target.value)}
+        />
+      </label>
+      <label className="rehearsal-field">
+        <span>Дата</span>
+        <input
+          type="date"
+          value={when}
+          disabled={disabled}
+          onChange={(event) => setWhen(event.target.value)}
+        />
+      </label>
+      <div className="chat-actions">
+        <button
+          className="primary"
+          type="button"
+          disabled={disabled || !value || !when}
+          onClick={() => onApply({ amount: value, date: when })}
+        >
+          Пересчитать
+        </button>
+      </div>
+    </section>
   );
 }

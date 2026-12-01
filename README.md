@@ -277,8 +277,22 @@ Seed **сохраняет** дыры синтетики из `Хакатон/`:
 5. **Explain** — факты из tool log vs допущения.
 6. **Audit** — каждый вызов API, результат, confirm / reject.
 
-Generative UI: не только текст — карточки платежа, таблица операций, баланс,
-кнопки «Подтвердить» / «Отменить», блок «Откуда данные».
+### Generative UI (контракт)
+
+Блоки в `packages/shared/src/agent.ts` + рендер в `web/src/Blocks.tsx`:
+
+| type | Назначение |
+|---|---|
+| `text` / `operations` / `payment_draft` / `balance` / `forecast` / `document` / `explain` / `counterparties` | Базовые карточки |
+| `confirm_prompt` / `otp_prompt` | Gate денежной отправки |
+| `actions` | Набор кнопок `{ id, label, style, action }` |
+| `chart` | Mini bar/line (SVG) |
+| `calendar_cashflow` | Дни месяца: opening/closing/events/risk |
+| `rehearsal_controls` | Слайдер суммы + дата гипотетического платежа |
+| `insight` | Проактивная карточка |
+
+Клик по кнопке/слайдеру идёт в `POST /agent/sessions/:id/ui-action`
+(`{ actionId, payload }`): audit + user-visible echo, без сырого «напишите да».
 
 ## Безопасность и подтверждение
 
@@ -367,6 +381,7 @@ Web: phone-shell главной «Рахунак» + FAB чата.
 | `GET /me` | клиент | Текущий клиент и счета |
 | `POST /agent/sessions` | клиент | Новая сессия чата |
 | `POST /agent/sessions/:id/messages` | клиент | Сообщение пользователя → ответ агента + UI-блоки |
+| `POST /agent/sessions/:id/ui-action` | клиент | Клик generative UI (кнопка/репетиция) → echo + ответ |
 | `POST /agent/sessions/:id/confirm` | клиент | Явное подтверждение платежа |
 | `POST /agent/sessions/:id/otp` | клиент | OTP_SMS перед `sign` |
 | `GET /agent/sessions/:id/explain` | клиент | Объяснение последнего результата |

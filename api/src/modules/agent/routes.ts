@@ -414,6 +414,167 @@ export async function registerAgentRoutes(app: FastifyInstance) {
     },
   );
 
+  // ── POST /agent/sessions/:id/ui-action ──────────────────────────────────
+  app.post(
+    '/sessions/:id/ui-action',
+    { preHandler: auth },
+    async (request, reply) => {
+      const { id } = request.params as { id: string };
+      const session = await getSession(id, request.clientId);
+
+      const bodySchema = z.object({
+        actionId: z.string().min(1),
+        payload: z.record(z.unknown()).optional(),
+      });
+      const parsed = bodySchema.safeParse(request.body);
+      if (!parsed.success) throw new ApiError('BAD_REQUEST', 'actionId обязателен');
+      const { actionId, payload } = parsed.data;
+
+      const echoText = uiActionEcho(actionId, payload);
+
+      await db.insert(agentMessages).values({
+        sessionId: id,
+        role: 'user',
+        text: echoText,
+        blocks: [],
+      });
+
+      await writeAudit({
+        clientId: request.clientId,
+        action: 'agent.ui_action',
+        objectType: 'session',
+        objectId: id,
+        result: 'ok',
+        requestId: request.id,
+        meta: { actionId, payload: payload ?? null },
+      });
+
+      if (actionId === 'confirm' || actionId.endsWith('.confirm')) {
+        if (!session.pendingDocumentId) {
+          throw new ApiError('BAD_REQUEST', 'Нет черновика платежа для подтверждения.');
+        }
+        await db.update(agentSessions)
+          .set({ status: 'awaiting_otp' })
+          .where(eq(agentSessions.id, id));
+
+        const [confirmMsg] = await db.insert(agentMessages).values({
+          sessionId: id,
+          role: 'assistant',
+          text: 'Подтверждение получено. Введите OTP-код (в DEMO_MODE: 000000).',
+          blocks: [{ type: 'otp_prompt', message: 'Введите одноразовый код из SMS' }] as AgentUiBlock[],
+        }).returning();
+
+        await writeAudit({
+          clientId: request.clientId,
+          action: 'agent.confirm',
+          objectType: 'session',
+          objectId: id,
+          result: 'ok',
+          requestId: request.id,
+          meta: { via: 'ui-action', actionId },
+        });
+
+        return reply.send(msgToDto(confirmMsg!));
+      }
+
+      if (actionId === 'cancel' || actionId.endsWith('.cancel')) {
+        const pendingId = session.pendingDocumentId;
+        if (pendingId) {
+          const rows = await db
+            .select()
+            .from(documents)
+            .where(and(eq(documents.id, pendingId), eq(documents.clientId, request.clientId)));
+          if (rows[0] && (rows[0].statusId === 17010 || rows[0].statusId === 0)) {
+            await db.update(documents).set({
+              statusId: 17050,
+              statusName: 'Отклонён',
+              statusColor: '#E53935',
+              statusIcon: 'Reject',
+            }).where(eq(documents.id, pendingId));
+          }
+        }
+        await db.update(agentSessions).set({
+          status: 'active',
+          pendingDocumentId: null,
+          pendingAction: null,
+        }).where(eq(agentSessions.id, id));
+
+        const [cancelMsg] = await db.insert(agentMessages).values({
+          sessionId: id,
+          role: 'assistant',
+          text: pendingId
+            ? `Платёж отменён. Черновик #${pendingId} отклонён, деньги не отправлялись.`
+            : 'Действие отменено.',
+          blocks: [{ type: 'text', text: 'Можете сформулировать новый запрос.' }] as AgentUiBlock[],
+        }).returning();
+
+        await writeAudit({
+          clientId: request.clientId,
+          action: 'agent.cancel',
+          objectType: 'session',
+          objectId: id,
+          result: 'ok',
+          requestId: request.id,
+          meta: { via: 'ui-action', actionId, pendingDocumentId: pendingId },
+        });
+
+        return reply.send(msgToDto(cancelMsg!));
+      }
+
+      const history = await db
+        .select()
+        .from(agentMessages)
+        .where(eq(agentMessages.sessionId, id))
+        .orderBy(asc(agentMessages.createdAt))
+        .limit(20);
+
+      const aiCtx = {
+        clientId: request.clientId,
+        sessionId: id,
+        history: history.map((m) => ({
+          role: m.role as 'user' | 'assistant' | 'system',
+          text: m.text ?? '',
+        })),
+        pendingDocumentId: session.pendingDocumentId,
+        pendingAction: session.pendingAction,
+      };
+
+      const aiResp = await aiProvider.respond(aiCtx, echoText);
+
+      const [assistantMsg] = await db
+        .insert(agentMessages)
+        .values({
+          sessionId: id,
+          role: 'assistant',
+          text: aiResp.text,
+          blocks: aiResp.blocks as unknown[],
+        })
+        .returning();
+
+      await db.update(agentSessions).set({
+        pendingAction: aiResp.pendingAction,
+        pendingDocumentId: aiResp.pendingDocumentId,
+        lastExplain: {
+          steps: aiResp.explainSteps ?? [],
+          intent: aiResp.intent ?? null,
+          text: aiResp.text,
+        },
+      }).where(eq(agentSessions.id, id));
+
+      await writeAudit({
+        clientId: request.clientId,
+        action: 'agent.message.assistant',
+        objectType: 'session',
+        objectId: id,
+        result: 'ok',
+        requestId: request.id,
+        meta: { intent: aiResp.intent, via: 'ui-action', actionId },
+      });
+
+      return reply.send(msgToDto(assistantMsg!));
+    },
+  );
+
   // ── GET /agent/sessions/:id/explain ─────────────────────────────────────
   app.get(
     '/sessions/:id/explain',
@@ -511,4 +672,21 @@ function msgToDto(msg: typeof agentMessages.$inferSelect) {
     blocks: (msg.blocks ?? []) as AgentUiBlock[],
     createdAt: msg.createdAt?.toISOString(),
   };
+}
+
+function uiActionEcho(actionId: string, payload?: Record<string, unknown>) {
+  if (actionId === 'rehearsal.apply' || actionId === 'rehearsal') {
+    const amount = typeof payload?.amount === 'string' || typeof payload?.amount === 'number'
+      ? String(payload.amount)
+      : '?';
+    const date = typeof payload?.date === 'string' ? payload.date : '?';
+    return `Репетиция: что будет, если заплачу ${amount} BYN ${date}`;
+  }
+  if (typeof payload?.text === 'string' && payload.text.trim()) {
+    return payload.text.trim();
+  }
+  if (actionId.startsWith('message:')) {
+    return actionId.slice('message:'.length);
+  }
+  return `Действие: ${actionId}`;
 }
