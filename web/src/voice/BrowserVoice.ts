@@ -1,5 +1,6 @@
 import type { VoiceSpeaker } from '@vadarod/shared';
 
+const TRANSCRIPT_INTERVAL_MS = 1000;
 const SILENCE_MS = 1500;
 const MIN_SPEECH_MS = 350;
 const MAX_LISTEN_MS = 15_000;
@@ -13,6 +14,7 @@ export class BrowserVoice {
   private audioUrl: string | null = null;
   private generation = 0;
   private listenGeneration = 0;
+  private transcription: AbortController | null = null;
   private speaking = false;
   private listening = false;
   private audioContext: AudioContext | null = null;
@@ -116,6 +118,8 @@ export class BrowserVoice {
     this.interrupt();
     // Invalidate any in-flight onstop from a previous recorder before stopping it.
     this.listenGeneration += 1;
+    this.transcription?.abort();
+    this.transcription = null;
     this.stop();
     const listenGen = this.listenGeneration;
     const stream = await navigator.mediaDevices.getUserMedia({ audio: true });
@@ -127,7 +131,14 @@ export class BrowserVoice {
     const recorder = new MediaRecorder(stream);
     this.recorder = recorder;
     const chunks: Blob[] = [];
-    recorder.ondataavailable = (event) => { if (event.data.size) chunks.push(event.data); };
+    const snapshot = () => new Blob(chunks, { type: recorder.mimeType || "audio/webm" });
+    recorder.ondataavailable = (event) => {
+      if (!event.data.size || listenGen !== this.listenGeneration) return;
+      chunks.push(event.data);
+      if (recorder.state === "recording" && !this.transcription) {
+        void this.transcribe(snapshot(), listenGen, false);
+      }
+    };
     recorder.onstop = () => {
       // Stale stop from a superseded recording must not clear the new listen state
       // or enqueue a late transcript.
@@ -139,9 +150,14 @@ export class BrowserVoice {
       stream.getTracks().forEach((track) => track.stop());
       if (this.stream === stream) this.stream = null;
       this.setListening(false);
-      if (chunks.length) void this.transcribe(new Blob(chunks, { type: recorder.mimeType || "audio/webm" }));
+      this.transcription?.abort();
+      if (chunks.length) {
+        void this.transcribe(snapshot(), listenGen, true);
+      } else {
+        this.transcriptHandlers.forEach((handler) => handler("", { final: true }));
+      }
     };
-    recorder.start();
+    recorder.start(TRANSCRIPT_INTERVAL_MS);
     this.setListening(true);
     this.startVad(stream, listenGen);
   }
@@ -153,22 +169,37 @@ export class BrowserVoice {
   }
   dispose() {
     this.listenGeneration += 1;
+    this.transcription?.abort();
     if (this.recorder) this.recorder.onstop = null;
     this.stop();
     this.stream?.getTracks().forEach((track) => track.stop());
     this.stream = null;
     this.interrupt();
   }
-  private async transcribe(audio: Blob) {
+  private async transcribe(audio: Blob, listenGen: number, final: boolean) {
+    const controller = new AbortController();
+    this.transcription = controller;
+    const isCurrent = () => !controller.signal.aborted && listenGen === this.listenGeneration;
     try {
       const response = await fetch("/voice/transcribe", {
-        method: "POST", headers: { authorization: `Bearer ${this.token}`, "content-type": audio.type }, body: audio,
+        method: "POST",
+        headers: { authorization: `Bearer ${this.token}`, "content-type": audio.type },
+        body: audio,
+        signal: controller.signal,
       });
       if (!response.ok) throw new Error();
       const data: { text: string } = await response.json();
-      this.transcriptHandlers.forEach((handler) => handler(data.text, { final: true }));
+      if (isCurrent() && (final || data.text.trim())) {
+        this.transcriptHandlers.forEach((handler) => handler(data.text, { final }));
+      }
     } catch {
-      this.errorHandlers.forEach((handler) => handler("Не удалось распознать запись. Попробуйте ещё раз."));
+      // Some browsers only produce decodable audio after stopping the recorder.
+      if (final && isCurrent()) {
+        this.transcriptHandlers.forEach((handler) => handler("", { final: true }));
+        this.errorHandlers.forEach((handler) => handler("Не удалось распознать запись. Попробуйте ещё раз."));
+      }
+    } finally {
+      if (this.transcription === controller) this.transcription = null;
     }
   }
   async speak(text: string, speaker: VoiceSpeaker) {

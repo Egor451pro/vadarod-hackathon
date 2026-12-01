@@ -995,6 +995,13 @@ select:focus-visible {
   overflow-wrap: anywhere;
 }
 
+.voice-preview-label {
+  display: block;
+  margin-bottom: 4px;
+  font-size: 12px;
+  font-weight: 600;
+}
+
 .bubble.user {
   align-self: flex-end;
   background: #d9f4f2;

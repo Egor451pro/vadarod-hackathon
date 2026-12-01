@@ -68,6 +68,7 @@ export function ChatSheet({ token, onClose }: Props) {
   const [needsRefresh, setNeedsRefresh] = useState(false);
   const [sessionAttempt, setSessionAttempt] = useState(0);
   const [listening, setListening] = useState(false);
+  const [voicePreview, setVoicePreview] = useState("");
   const [speaker, setSpeaker] = useState(readVoicePreference);
   const [speaking, setSpeaking] = useState(false);
   const busyRef = useRef(false);
@@ -115,8 +116,12 @@ export function ChatSheet({ token, onClose }: Props) {
 
   useEffect(() => {
     const offTranscript = voice.onTranscript((transcript, meta) => {
-      if (meta?.final === false) return;
       const value = transcript.trim();
+      if (meta?.final === false) {
+        setVoicePreview(value);
+        return;
+      }
+      setVoicePreview("");
       if (!value) return;
 
       // Barge-in: drop pending TTS before routing the final transcript.
@@ -192,7 +197,7 @@ export function ChatSheet({ token, onClose }: Props) {
   const messageCount = (session?.messages.length ?? 0) + localMessages.length;
   useEffect(() => {
     end.current?.scrollIntoView({ block: "end" });
-  }, [messageCount, busy]);
+  }, [messageCount, busy, voicePreview]);
 
   useEffect(() => {
     if (!session) return;
@@ -261,6 +266,7 @@ export function ChatSheet({ token, onClose }: Props) {
   function stopListening() {
     voice.stop();
     setListening(false);
+    setVoicePreview("");
   }
 
   function cancelDraft(refusal?: string) {
@@ -375,6 +381,7 @@ export function ChatSheet({ token, onClose }: Props) {
     voice.interrupt();
     setSpeaking(false);
     try {
+      setVoicePreview("");
       await voice.startListening();
       voiceEnabled.current = true;
     } catch {
@@ -447,6 +454,10 @@ export function ChatSheet({ token, onClose }: Props) {
               void run("Обновляем чат…", () => refresh(sessionId));
             }}>Обновить чат</button>
           )}
+          {voicePreview && <div className="bubble user voice-preview">
+            <span className="voice-preview-label">Расшифровка…</span>
+            <div className="chat-message">{voicePreview}</div>
+          </div>}
           <div ref={end} />
         </div>
         <div className="voice-orb-slot" aria-hidden="true">
