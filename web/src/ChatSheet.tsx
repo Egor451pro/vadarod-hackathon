@@ -784,7 +784,9 @@ export function ChatSheet({ token, loadingProfile = false, initialPrompt, autoSt
         if (signal.aborted) return;
         setText("");
         await refresh(sessionId);
-        speakReply(result.text, fromVoice, signal);
+        const draft = result.blocks.find(block => block.type === "payment_draft");
+        const amount = draft?.requisites["Сумма"];
+        speakReply(amount ? `Черновик. Сумма: ${amount}. ${result.text}` : result.text, fromVoice, signal);
       });
       return;
     }
