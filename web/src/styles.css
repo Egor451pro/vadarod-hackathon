@@ -275,7 +275,7 @@ select:focus-visible {
 }
 
 .quick {
-  margin: 10px 0 18px;
+  margin: 10px 0 12px;
 }
 
 .quick button {
@@ -294,6 +294,61 @@ select:focus-visible {
   color: var(--teal-deep);
   background: var(--card);
   cursor: pointer;
+}
+
+.promo-strip {
+  display: flex;
+  gap: 8px;
+  max-width: 100%;
+  margin: 0 0 12px;
+  padding: 0 0 4px;
+  overflow-x: auto;
+  overscroll-behavior-x: contain;
+  scroll-snap-type: x proximity;
+  scrollbar-width: thin;
+  list-style: none;
+}
+
+.promo-strip:focus-visible {
+  outline: 2px solid var(--teal-deep);
+  outline-offset: -2px;
+  border-radius: 12px;
+}
+
+.promo-card {
+  display: flex;
+  flex: 0 0 124px;
+  flex-direction: column;
+  align-items: flex-start;
+  justify-content: space-between;
+  gap: 4px;
+  min-height: 84px;
+  padding: 8px 10px;
+  border-radius: 12px;
+  background: linear-gradient(145deg, #155b65, #176d65);
+  color: #fff;
+  scroll-snap-align: start;
+  font-size: 13px;
+  font-weight: 650;
+  line-height: 1.15;
+}
+
+.promo-card:nth-child(2) {
+  background: linear-gradient(145deg, #373b65, #625079);
+}
+
+.promo-card:nth-child(3) {
+  background: linear-gradient(145deg, #164f48, #337655);
+}
+
+.home .promo-card svg {
+  align-self: flex-end;
+  box-sizing: content-box;
+  width: 18px;
+  height: 18px;
+  padding: 4px;
+  border-radius: 8px;
+  background: #ffffff24;
 }
 
 .operations {

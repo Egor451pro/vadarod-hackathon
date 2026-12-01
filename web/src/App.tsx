@@ -188,6 +188,21 @@ export function App() {
             <button type="button" disabled><HomeIcon name="chat" /> Переписка</button>
           </div>
 
+          <ul className="promo-strip" aria-label="Предложения для бизнеса" tabIndex={0}>
+            <li className="promo-card">
+              Канал для бизнеса
+              <HomeIcon name="chat" />
+            </li>
+            <li className="promo-card">
+              Реферальная программа
+              <HomeIcon name="user" />
+            </li>
+            <li className="promo-card">
+              ДМС для бизнеса
+              <HomeIcon name="plus" />
+            </li>
+          </ul>
+
           <section className="operations" aria-labelledby="operations-heading">
             <div className="operations-heading">
               <h2 id="operations-heading">Операции по счетам</h2>
