@@ -24,6 +24,7 @@ export function App() {
   const [clientId, setClientId] = useState<number>(DEMO_CLIENTS[0].id);
   const [retry, setRetry] = useState(0);
   const [profile, setProfile] = useState<LoadResult<Awaited<ReturnType<typeof api.authDemo>>> | null>(null);
+  const [selectedAccount, setSelectedAccount] = useState<string>();
   const [balance, setBalance] = useState<LoadResult<AccountBalance> | null>(null);
   const [documents, setDocuments] = useState<LoadResult<BankDocument[]> | null>(null);
   const [operationsReload, setOperationsReload] = useState(0);
@@ -31,8 +32,11 @@ export function App() {
   const [chatOpen, setChatOpen] = useState(false);
   const [copyStatus, setCopyStatus] = useState("");
   const activeRequest = useRef<AbortController>(null);
+  const balanceRequest = useRef<AbortController>(null);
   const chatButton = useRef<HTMLButtonElement>(null);
   const token = profile?.value?.token;
+  const accounts = profile?.value?.client.accounts ?? [];
+  const accountNumber = accounts.find((account) => account === selectedAccount) ?? accounts[0];
 
   useEffect(() => {
     const controller = new AbortController();
@@ -45,15 +49,6 @@ export function App() {
         if (signal.aborted) return;
         setProfile({ value: session });
 
-        const accountNumber = session.client.accounts[0];
-        if (accountNumber) {
-          try {
-            const value = await api.getBalance(session.token, accountNumber, signal);
-            if (!signal.aborted) setBalance({ value });
-          } catch {
-            if (!signal.aborted) setBalance({ error: "Не удалось загрузить баланс." });
-          }
-        }
       } catch {
         if (!signal.aborted) setProfile({ error: "Не удалось загрузить демо-клиента." });
       }
@@ -62,6 +57,21 @@ export function App() {
     void load();
     return () => controller.abort();
   }, [clientId, retry]);
+
+  useEffect(() => {
+    if (!token || !accountNumber) return;
+    const controller = new AbortController();
+    balanceRequest.current = controller;
+    const { signal } = controller;
+
+    void api.getBalance(token, accountNumber, signal).then((value) => {
+      if (!signal.aborted) setBalance({ value });
+    }, () => {
+      if (!signal.aborted) setBalance({ error: "Не удалось загрузить баланс." });
+    });
+
+    return () => controller.abort();
+  }, [accountNumber, token]);
 
   useEffect(() => {
     if (!token) return;
@@ -81,6 +91,7 @@ export function App() {
 
   function resetClientData() {
     activeRequest.current?.abort();
+    balanceRequest.current?.abort();
     setProfile(null);
     setBalance(null);
     setDocuments(null);
@@ -88,14 +99,13 @@ export function App() {
     setCopyStatus("");
   }
 
-  const accountNumber = profile?.value?.client.accounts[0];
   const amount = balance?.value;
   // The mock exposes outgoing payment orders (PAYDOCBY).
   const visibleOperations = filter === "in" ? [] : documents?.value ?? [];
 
   async function copyIban() {
     if (!accountNumber) return;
-    const signal = activeRequest.current?.signal;
+    const signal = balanceRequest.current?.signal;
     try {
       await navigator.clipboard.writeText(accountNumber);
       if (!signal?.aborted) setCopyStatus("IBAN скопирован.");
@@ -116,6 +126,7 @@ export function App() {
               onChange={(event) => {
                 resetClientData();
                 setClientId(Number(event.target.value));
+                setSelectedAccount(undefined);
                 setFilter("all");
               }}
             >
@@ -138,9 +149,29 @@ export function App() {
             <div className="account-heading">
               <div>
                 <p>Текущий расчётный счёт</p>
-                <h1 id="account-heading">Основной</h1>
+                <h1 id="account-heading">{accounts.length > 1 ? "Мои счета" : "Основной"}</h1>
               </div>
-              <span className="account-icon"><HomeIcon name="wallet" /></span>
+              {accounts.length > 1 ? (
+                <select
+                  className="account-picker"
+                  aria-label="Выбрать счёт"
+                  value={accountNumber}
+                  onChange={(event) => {
+                    balanceRequest.current?.abort();
+                    setBalance(null);
+                    setCopyStatus("");
+                    setSelectedAccount(event.target.value);
+                  }}
+                >
+                  {accounts.map((account, index) => (
+                    <option key={account} value={account}>
+                      {index === 0 ? "Основной" : `Счёт ${index + 1}`} · {account.slice(-4)}
+                    </option>
+                  ))}
+                </select>
+              ) : (
+                <span className="account-icon"><HomeIcon name="wallet" /></span>
+              )}
             </div>
 
             <div className="account-details" aria-live="polite">
@@ -206,7 +237,8 @@ export function App() {
           <section className="operations" aria-labelledby="operations-heading">
             <div className="operations-heading">
               <h2 id="operations-heading">Операции по счетам</h2>
-              <span>Последние платежи</span>
+              <span>По всем счетам</span>
+              <span className="operations-demo-note">В демо доступны только исходящие платежи.</span>
             </div>
             <div className="tabs" role="group" aria-label="Тип операций">
               {operationFilters.map(({ id, label }) => (
@@ -248,7 +280,7 @@ export function App() {
                   })}
                 </ul>
               ) : (
-                <p className="empty">{filter === "in" ? "Поступлений пока нет." : "Операций пока нет."}</p>
+                <p className="empty">{filter === "in" ? "В демо нет входящих операций." : "Операций пока нет."}</p>
               )}
             </div>
           </section>

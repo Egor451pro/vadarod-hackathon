@@ -177,6 +177,23 @@ select:focus-visible {
   background: #ffffff20;
 }
 
+.account-picker {
+  min-width: 0;
+  max-width: 54%;
+  min-height: 44px;
+  padding: 0 8px;
+  border: 1px solid #ffffff50;
+  border-radius: 12px;
+  background: #254f4c;
+  color: #fff;
+  font-size: 13px;
+  cursor: pointer;
+}
+
+.account-picker:focus-visible {
+  outline-color: #e1f4ec;
+}
+
 .account-details {
   margin: 8px 0 12px;
 }
@@ -367,6 +384,11 @@ select:focus-visible {
 .operations-heading > span {
   color: var(--muted);
   font-size: 12px;
+}
+
+.operations-heading .operations-demo-note {
+  display: block;
+  margin-top: 4px;
 }
 
 .tabs {
