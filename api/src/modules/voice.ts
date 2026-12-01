@@ -5,11 +5,14 @@ import { config } from '../config.js';
 import { requireAuth } from '../auth/jwt.js';
 import { ApiError } from '../errors.js';
 
+import { normalizeVoiceTranscript } from './voiceNormalize.js';
+
 /** Whisper-style vocabulary bias for banking demo phrases (ru). */
 const STT_PROMPT =
   'Банковский ассистент Рахунак. Фразы: да, нет, отмена, подтвердить, покажи баланс, ' +
-  'покажи расходы, календарь кэша, повтори платёж, переведи белорусские рубли, ' +
-  'подготовь платёжное поручение, получатель, сумма, BYN, ООО, УНП, IBAN, сделай прогноз, почему, OTP.';
+  'покажи расходы, календарь кэша, повтори платёж, переведи 2000 BYN, переведи белорусские рубли, ' +
+  'ООО Альфа, ООО Ромашка, подготовь платёжное поручение, получатель, сумма, BYN, ООО, УНП, IBAN, ' +
+  'сделай прогноз, почему, OTP.';
 
 function audioFilename(contentType: string | undefined): string {
   const type = (contentType ?? 'audio/webm').toLowerCase();
@@ -58,7 +61,7 @@ export async function registerVoiceRoutes(app: FastifyInstance) {
     const parsed = z.object({ text: z.string() }).safeParse(await upstream.json());
     if (!parsed.success) throw new ApiError('UPSTREAM_ERROR', 'Некорректный ответ голосового сервиса');
 
-    const text = parsed.data.text.replace(/\s+/g, ' ').trim();
+    const text = normalizeVoiceTranscript(parsed.data.text);
     if (!text) throw new ApiError('EMPTY_RESULT', 'Речь не распознана. Повторите фразу чуть громче.');
 
     return reply.send({ text });

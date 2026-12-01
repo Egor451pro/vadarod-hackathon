@@ -1271,7 +1271,7 @@ select:focus-visible {
   display: flex;
   justify-content: space-between;
   align-items: center;
-  padding: 12px 14px;
+  padding: max(12px, env(safe-area-inset-top)) 14px 12px;
   border-bottom: 1px solid var(--line);
   background: var(--head-bg);
   backdrop-filter: blur(14px);
@@ -1865,7 +1865,7 @@ select:focus-visible {
   background: transparent;
   color: var(--ink);
   padding: 8px 6px;
-  font-size: 14px;
+  font-size: 16px;
   outline: none;
 }
 

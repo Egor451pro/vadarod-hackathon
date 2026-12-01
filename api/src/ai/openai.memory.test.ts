@@ -1,6 +1,11 @@
 import assert from 'node:assert/strict';
 import test from 'node:test';
-import { historyForLlm, OpenAiCompatibleProvider, refersToPriorBankResult } from './openai.js';
+import { historyForLlm, OpenAiCompatibleProvider, refersToPriorBankResult, sanitizeLlmCurrency } from './openai.js';
+
+test('rewrites RUB slips to BYN in LLM replies', () => {
+  assert.equal(sanitizeLlmCurrency('Переведите 2000 RUB получателю'), 'Переведите 2000 BYN получателю');
+  assert.equal(sanitizeLlmCurrency('Сумма 100 ₽'), 'Сумма 100 BYN');
+});
 
 test('routes «а теперь» after balance to bank clarify instead of an empty-history LLM ask', async (t) => {
   let llmCalls = 0;

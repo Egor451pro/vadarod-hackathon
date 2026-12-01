@@ -1,9 +1,10 @@
 import type { VoiceSpeaker } from '@vadarod/shared';
 
-const SILENCE_MS = 1500;
-const MIN_SPEECH_MS = 350;
+const SILENCE_MS = 950;
+const MIN_SPEECH_MS = 300;
 const MAX_LISTEN_MS = 15_000;
-const RMS_THRESHOLD = 0.035;
+const RMS_THRESHOLD = 0.028;
+const PEAK_SILENCE_RATIO = 0.45;
 const VAD_INTERVAL_MS = 80;
 const RECORDER_TIMESLICE_MS = 250;
 const AUDIO_BITS_PER_SECOND = 128_000;
@@ -32,8 +33,17 @@ function pickRecorderMimeType(): string | undefined {
   return candidates.find((type) => MediaRecorder.isTypeSupported(type));
 }
 
-function normalizeTranscript(text: string): string {
-  return text.replace(/\s+/g, " ").trim();
+export function normalizeTranscript(text: string): string {
+  let value = text.replace(/\s+/g, " ").trim();
+  if (!value) return value;
+  // Spoken "О-о-о" / "о о о" → legal form ООО
+  value = value.replace(/(?<!\p{L})о(?:[\s\-–—]*о){2}(?!\p{L})/giu, "ООО");
+  value = value.replace(
+    /(?<=(?:ООО|ОАО|РУП|УП|ИП|ЗАО|ЧУП|банк)\s+[\p{L}"«»-]{2,40})!+/giu,
+    "",
+  );
+  value = value.replace(/(?<!\p{L})Альфа!+/giu, "Альфа");
+  return value.replace(/\s+/g, " ").trim();
 }
 
 function* speechChunks(text: string) {
@@ -115,6 +125,7 @@ export class BrowserVoice {
     let heardSpeech = false;
     let speechStartedAt = 0;
     let silenceStartedAt: number | null = null;
+    let peakRms = RMS_THRESHOLD;
 
     this.vadTimer = setInterval(() => {
       if (listenGen !== this.listenGeneration || this.recorder?.state !== "recording") {
@@ -136,11 +147,13 @@ export class BrowserVoice {
         return;
       }
 
-      if (rms >= RMS_THRESHOLD) {
+      const activeFloor = Math.max(RMS_THRESHOLD, peakRms * PEAK_SILENCE_RATIO);
+      if (rms >= activeFloor) {
         if (!heardSpeech) {
           heardSpeech = true;
           speechStartedAt = now;
         }
+        peakRms = Math.max(peakRms, rms);
         silenceStartedAt = null;
         return;
       }
