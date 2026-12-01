@@ -307,6 +307,21 @@ Demo-агент отдаёт generative UI сам: расходы → `chart`+`o
 карточка+mini chart, повтор платежа → `actions` Да/Отмена (+ OTP gate), пусто и
 неоднозначность → кнопки «показать все / баланс / отмена».
 
+### Контракт для голосового модуля
+
+Голосовым взаимодействием занимается другой член команды. Точка встраивания —
+`web/src/voice/VoicePort.ts`:
+
+| Метод | Назначение |
+|---|---|
+| `startListening` / `stop` | Старт/стоп STT |
+| `onTranscript` | Текст из STT → поле ввода чата |
+| `speak(text)` | Очередь TTS на новые ответы ассистента |
+| `interrupt` / `onInterrupt` | Barge-in: сброс speak-queue + новый transcript |
+
+Сейчас `StubVoicePort` (mic echo). Реальный STT/TTS подключается через
+`setVoicePort(...)` без правок логики агента. Chat AI остаётся на `AiProvider`.
+
 ### Проактивный старт сессии
 
 При `POST /agent/sessions` провайдер сам вызывает `proactiveOpen` (без первого

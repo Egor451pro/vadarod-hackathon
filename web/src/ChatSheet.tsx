@@ -2,6 +2,7 @@ import { useEffect, useRef, useState } from "react";
 import { documentStatusIds, type AgentMessage, type AgentSession } from "@vadarod/shared";
 import * as api from "./api";
 import { Blocks, type UiActionEvent } from "./Blocks";
+import { getVoicePort, type StubVoicePort } from "./voice/VoicePort";
 
 type Props = {
   token: string;
@@ -21,8 +22,11 @@ export function ChatSheet({ token, onClose }: Props) {
   const [error, setError] = useState<string | null>(null);
   const [needsRefresh, setNeedsRefresh] = useState(false);
   const [sessionAttempt, setSessionAttempt] = useState(0);
+  const [listening, setListening] = useState(false);
   const busyRef = useRef(false);
   const end = useRef<HTMLDivElement>(null);
+  const spokenIds = useRef(new Set<string>());
+  const voice = getVoicePort();
 
   useEffect(() => {
     const controller = new AbortController();
@@ -31,6 +35,24 @@ export function ChatSheet({ token, onClose }: Props) {
     });
     return () => controller.abort();
   }, [token, sessionAttempt]);
+
+  useEffect(() => {
+    const offTranscript = voice.onTranscript((transcript, meta) => {
+      if (meta?.final === false) return;
+      const value = transcript.trim();
+      if (!value) return;
+      setText(value);
+    });
+    const offInterrupt = voice.onInterrupt(() => {
+      // Barge-in: speak queue already cleared inside VoicePort.interrupt().
+    });
+    return () => {
+      offTranscript();
+      offInterrupt();
+      voice.stop();
+      voice.interrupt();
+    };
+  }, [voice]);
 
   const sessionId = session?.id;
   const awaitingStatus = session?.messages.some((message) => message.blocks.some(
@@ -68,6 +90,15 @@ export function ChatSheet({ token, onClose }: Props) {
   useEffect(() => {
     end.current?.scrollIntoView({ block: "end" });
   }, [messageCount, busy]);
+
+  useEffect(() => {
+    if (!session) return;
+    for (const message of session.messages) {
+      if (message.role !== "assistant" || spokenIds.current.has(message.id)) continue;
+      spokenIds.current.add(message.id);
+      if (message.text) voice.speak(message.text);
+    }
+  }, [session, voice]);
 
   async function run(label: string, action: () => Promise<void>) {
     if (busyRef.current) return;
@@ -175,6 +206,26 @@ export function ChatSheet({ token, onClose }: Props) {
     });
   }
 
+  function onMicToggle() {
+    if (listening) {
+      voice.stop();
+      setListening(false);
+      return;
+    }
+    voice.interrupt();
+    void voice.startListening();
+    setListening(true);
+    // Stub echo: teammate replaces StubVoicePort with real STT.
+    const stub = voice as StubVoicePort;
+    if (typeof stub.pushTranscript === "function") {
+      window.setTimeout(() => {
+        stub.pushTranscript("Покажи календарь кэша");
+        voice.stop();
+        setListening(false);
+      }, 400);
+    }
+  }
+
   return (
     <div className="sheet" role="dialog" aria-modal="true" aria-label="Чат агента">
       <div className="sheet-panel">
@@ -221,6 +272,16 @@ export function ChatSheet({ token, onClose }: Props) {
           <div ref={end} />
         </div>
         <form className="chat-input" onSubmit={onSend}>
+          <button
+            className={`mic-btn${listening ? " active" : ""}`}
+            type="button"
+            aria-label={listening ? "Остановить микрофон" : "Микрофон (голос — stub)"}
+            title="Голос: контракт VoicePort (STT/TTS подключает команда)"
+            disabled={!canSend}
+            onClick={onMicToggle}
+          >
+            mic
+          </button>
           <input
             aria-label="Сообщение для ассистента"
             value={text}

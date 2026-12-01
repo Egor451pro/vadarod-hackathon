@@ -662,6 +662,24 @@ select:focus-visible {
   margin-bottom: 8px;
 }
 
+.mic-btn {
+  flex: 0 0 auto;
+  border: 0;
+  border-radius: 12px;
+  padding: 10px 12px;
+  background: #e8eef2;
+  cursor: pointer;
+  font-size: 12px;
+  font-weight: 700;
+  text-transform: uppercase;
+  letter-spacing: 0.04em;
+}
+
+.mic-btn.active {
+  background: #2a3038;
+  color: #fff;
+}
+
 .chat-input {
   display: flex;
   gap: 8px;
