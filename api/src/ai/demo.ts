@@ -41,6 +41,24 @@ function extractCounterpartyHint(text: string): string | undefined {
   return m?.[1]?.trim().split(/\s+/).slice(0, 3).join(' ');
 }
 
+function withWhyButton(blocks: AgentUiBlock[]): AgentUiBlock[] {
+  return [
+    ...blocks,
+    {
+      type: 'actions',
+      title: 'Объяснение',
+      buttons: [
+        {
+          id: 'explain',
+          label: 'Почему?',
+          style: 'secondary',
+          action: { type: 'ui', name: 'explain' },
+        },
+      ],
+    },
+  ];
+}
+
 export class DemoAiProvider implements AiProvider {
   async proactiveOpen(ctx: AiContext): Promise<AiResponse> {
     const steps: string[] = ['Проактивный осмотр сессии'];
@@ -115,41 +133,43 @@ export class DemoAiProvider implements AiProvider {
       steps.push('Явных рисков нет — общий greeting');
     }
 
+    const blocks: AgentUiBlock[] = [
+      {
+        type: 'insight',
+        title,
+        severity,
+        body,
+        tags,
+      },
+      {
+        type: 'actions',
+        title: 'Быстрые действия',
+        buttons: [
+          {
+            id: 'message:Покажи календарь кэша',
+            label: 'Показать календарь',
+            style: 'primary',
+            action: { type: 'message', text: 'Покажи календарь кэша' },
+          },
+          {
+            id: 'message:Найди платежи',
+            label: 'Найти платёж',
+            style: 'secondary',
+            action: { type: 'message', text: 'Покажи все операции' },
+          },
+          {
+            id: 'message:Покажи расходы',
+            label: 'Расходы',
+            style: 'secondary',
+            action: { type: 'message', text: 'Покажи расходы' },
+          },
+        ],
+      },
+    ];
+
     return {
       text: body,
-      blocks: [
-        {
-          type: 'insight',
-          title,
-          severity,
-          body,
-          tags,
-        },
-        {
-          type: 'actions',
-          title: 'Быстрые действия',
-          buttons: [
-            {
-              id: 'message:Покажи календарь кэша',
-              label: 'Показать календарь',
-              style: 'primary',
-              action: { type: 'message', text: 'Покажи календарь кэша' },
-            },
-            {
-              id: 'message:Найди платежи',
-              label: 'Найти платёж',
-              style: 'secondary',
-              action: { type: 'message', text: 'Покажи все операции' },
-            },
-            {
-              id: 'message:Покажи расходы',
-              label: 'Расходы',
-              style: 'secondary',
-              action: { type: 'message', text: 'Покажи расходы' },
-            },
-          ],
-        },
-      ],
+      blocks: severity === 'warning' || severity === 'critical' ? withWhyButton(blocks) : blocks,
       intent: 'proactive',
       explainSteps: steps,
     };
@@ -538,7 +558,7 @@ export class DemoAiProvider implements AiProvider {
       text:
         `Разобрал расходы по ${items.length} операциям: сверху — топ контрагентов и динамика по дням, ниже — сами платежи. ` +
         'Отсюда удобно повторить последний платёж или перейти к прогнозу остатка.',
-      blocks: [
+      blocks: withWhyButton([
         {
           type: 'chart',
           title: 'Расходы по контрагентам',
@@ -571,7 +591,7 @@ export class DemoAiProvider implements AiProvider {
             },
           ],
         },
-      ],
+      ]),
       intent: 'expenses',
       explainSteps: steps,
     };
@@ -844,7 +864,7 @@ export class DemoAiProvider implements AiProvider {
       text:
         `${rationale} Учёл текущий баланс, историю исполненных платежей и scheduled payments; поступления в горизонте не закладывал. ` +
         'Ниже факты и допущения — при необходимости откройте календарь кэша для репетиции.',
-      blocks: [block],
+      blocks: withWhyButton([block]),
       explainSteps: steps,
     };
   }
@@ -915,7 +935,7 @@ export class DemoAiProvider implements AiProvider {
       text: rehearsal
         ? `Сделал репетицию платежа на календаре ${month}. ${riskText} Можно сдвинуть сумму или дату контролами ниже и сразу увидеть новый риск-день.`
         : `Собрал календарь кэша на ${month}. ${riskText} Сдвиньте сумму и дату в репетиции, чтобы проверить гипотетический платёж до реальной отправки.`,
-      blocks: [
+      blocks: withWhyButton([
         {
           type: 'calendar_cashflow',
           title: `Календарь кэша · ${month}`,
@@ -951,7 +971,7 @@ export class DemoAiProvider implements AiProvider {
             },
           ],
         },
-      ],
+      ]),
       intent: 'cashflow',
       explainSteps: steps,
     };

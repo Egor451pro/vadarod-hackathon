@@ -17,6 +17,22 @@ function idempHash(body: unknown): string {
   return createHash('sha256').update(JSON.stringify(body)).digest('hex');
 }
 
+function lastExplainFromAi(aiResp: {
+  text?: string;
+  intent?: string;
+  explainSteps?: string[];
+  blocks: AgentUiBlock[];
+}) {
+  const forecast = aiResp.blocks.find((block) => block.type === 'forecast');
+  return {
+    steps: aiResp.explainSteps ?? [],
+    intent: aiResp.intent ?? null,
+    text: aiResp.text,
+    facts: forecast?.type === 'forecast' ? forecast.facts : undefined,
+    assumptions: forecast?.type === 'forecast' ? forecast.assumptions : undefined,
+  };
+}
+
 export async function registerAgentRoutes(app: FastifyInstance) {
   const auth = requireAuth;
 
@@ -57,11 +73,7 @@ export async function registerAgentRoutes(app: FastifyInstance) {
       .returning();
 
     await db.update(agentSessions).set({
-      lastExplain: {
-        steps: proactive.explainSteps ?? [],
-        intent: proactive.intent ?? 'proactive',
-        text: proactive.text,
-      },
+      lastExplain: lastExplainFromAi(proactive),
     }).where(eq(agentSessions.id, session.id));
 
     await writeAudit({
@@ -229,11 +241,7 @@ export async function registerAgentRoutes(app: FastifyInstance) {
       await db.update(agentSessions).set({
         pendingAction: aiResp.pendingAction,
         pendingDocumentId: aiResp.pendingDocumentId,
-        lastExplain: {
-          steps: aiResp.explainSteps ?? [],
-          intent: aiResp.intent ?? null,
-          text: aiResp.text,
-        },
+        lastExplain: lastExplainFromAi(aiResp),
       }).where(eq(agentSessions.id, id));
 
       await writeAudit({
@@ -535,11 +543,7 @@ export async function registerAgentRoutes(app: FastifyInstance) {
       await db.update(agentSessions).set({
         pendingAction: aiResp.pendingAction,
         pendingDocumentId: aiResp.pendingDocumentId,
-        lastExplain: {
-          steps: aiResp.explainSteps ?? [],
-          intent: aiResp.intent ?? null,
-          text: aiResp.text,
-        },
+        lastExplain: lastExplainFromAi(aiResp),
       }).where(eq(agentSessions.id, id));
 
       await writeAudit({

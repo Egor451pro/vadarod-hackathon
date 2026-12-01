@@ -317,8 +317,13 @@ export function ChatSheet({ token, onClose }: Props) {
   }
 
   function onUiAction(event: UiActionEvent) {
-    if (!sessionId || !canSend) return;
+    if (!sessionId) return;
     if (event.action.type === "confirm" || event.action.type === "cancel") return;
+    if (event.action.type === "ui" && event.action.name === "explain") {
+      onExplain();
+      return;
+    }
+    if (!canSend) return;
     stopListening();
     const payload = event.action.type === "message"
       ? { ...(event.payload ?? {}), text: event.action.text }
@@ -355,9 +360,6 @@ export function ChatSheet({ token, onClose }: Props) {
         <div className="sheet-head">
           <strong>Чат</strong>
           <div className="chat-actions">
-            <button className="secondary" type="button" onClick={onExplain} disabled={blocked || !sessionId}>
-              Почему?
-            </button>
             <button ref={closeButton} className="secondary" type="button" onClick={onClose} disabled={Boolean(busy)}>Закрыть</button>
           </div>
         </div>
@@ -375,7 +377,7 @@ export function ChatSheet({ token, onClose }: Props) {
                 onConfirm={message.id === confirmMessage?.id ? onConfirm : undefined}
                 onCancel={message.id === confirmMessage?.id || message.id === otpMessage?.id ? () => cancelDraft() : undefined}
                 onOtp={message.id === otpMessage?.id ? onOtp : undefined}
-                onUiAction={canSend ? onUiAction : undefined}
+                onUiAction={!blocked && sessionId ? onUiAction : undefined}
                 activeRecipientSelection={recipientSelection}
                 onCancelRecipientSelection={() => cancelDraft()}
               />
