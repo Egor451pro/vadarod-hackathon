@@ -49,6 +49,7 @@ export function ChatSheet({ token, onClose }: Props) {
   const [needsRefresh, setNeedsRefresh] = useState(false);
   const [sessionAttempt, setSessionAttempt] = useState(0);
   const [listening, setListening] = useState(false);
+  const [speaking, setSpeaking] = useState(false);
   const busyRef = useRef(false);
   const voiceGateRef = useRef<VoiceGate>({
     canCompose: false,
@@ -125,9 +126,11 @@ export function ChatSheet({ token, onClose }: Props) {
       voiceActionsRef.current.sendChatText(value);
     });
     const offError = voice.onError(setError);
+    const offSpeaking = voice.onSpeakingChange(setSpeaking);
     return () => {
       offTranscript();
       offError();
+      offSpeaking();
       voice.dispose();
     };
   }, [voice]);
@@ -340,6 +343,8 @@ export function ChatSheet({ token, onClose }: Props) {
     }
   }
 
+  const voiceOrbMode = listening ? "listen" : speaking ? "speak" : busy ? "think" : null;
+
   return (
     <div className="sheet" role="dialog" aria-modal="true" aria-label="Чат агента">
       <div className="sheet-panel">
@@ -352,6 +357,21 @@ export function ChatSheet({ token, onClose }: Props) {
             <button ref={closeButton} className="secondary" type="button" onClick={onClose} disabled={Boolean(busy)}>Закрыть</button>
           </div>
         </div>
+        {voiceOrbMode && (
+          <div
+            className={`voice-orb voice-orb--${voiceOrbMode}`}
+            aria-hidden="true"
+          >
+            <span className="voice-orb-ring" />
+            <span className="voice-orb-ring" />
+            <span className="voice-orb-core">
+              <span className="voice-orb-bar" />
+              <span className="voice-orb-bar" />
+              <span className="voice-orb-bar" />
+              <span className="voice-orb-bar" />
+            </span>
+          </div>
+        )}
         <div className="chat-log" role="log" aria-label="Сообщения">
           {!session && !error && <div role="status" className="muted">Открываем чат…</div>}
           {session && messages.length === 0 && (

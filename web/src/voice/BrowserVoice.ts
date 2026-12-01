@@ -4,8 +4,10 @@ export class BrowserVoice {
   private playback: HTMLAudioElement | null = null;
   private audioUrl: string | null = null;
   private generation = 0;
+  private speaking = false;
   private transcriptHandlers = new Set<(text: string, meta?: { final?: boolean }) => void>();
   private errorHandlers = new Set<(message: string) => void>();
+  private speakingHandlers = new Set<(speaking: boolean) => void>();
 
   constructor(private token: string) {}
   setToken(token: string) { this.token = token; }
@@ -16,6 +18,16 @@ export class BrowserVoice {
   onError(handler: (message: string) => void) {
     this.errorHandlers.add(handler);
     return () => { this.errorHandlers.delete(handler); };
+  }
+  onSpeakingChange(handler: (speaking: boolean) => void) {
+    this.speakingHandlers.add(handler);
+    handler(this.speaking);
+    return () => { this.speakingHandlers.delete(handler); };
+  }
+  private setSpeaking(next: boolean) {
+    if (this.speaking === next) return;
+    this.speaking = next;
+    for (const handler of this.speakingHandlers) handler(next);
   }
   async startListening() {
     this.interrupt();
@@ -69,10 +81,21 @@ export class BrowserVoice {
       this.playback?.pause();
       if (this.audioUrl) URL.revokeObjectURL(this.audioUrl);
       this.audioUrl = URL.createObjectURL(blob);
-      this.playback = new Audio(this.audioUrl);
-      await this.playback.play();
+      const audio = new Audio(this.audioUrl);
+      this.playback = audio;
+      const clear = () => {
+        if (generation !== this.generation) return;
+        this.setSpeaking(false);
+      };
+      audio.onended = clear;
+      audio.onerror = clear;
+      this.setSpeaking(true);
+      await audio.play();
     } catch {
-      if (generation === this.generation) this.errorHandlers.forEach((handler) => handler('Не удалось озвучить ответ.'));
+      if (generation === this.generation) {
+        this.setSpeaking(false);
+        this.errorHandlers.forEach((handler) => handler('Не удалось озвучить ответ.'));
+      }
     }
   }
   interrupt() {
@@ -81,5 +104,6 @@ export class BrowserVoice {
     this.playback = null;
     if (this.audioUrl) URL.revokeObjectURL(this.audioUrl);
     this.audioUrl = null;
+    this.setSpeaking(false);
   }
 }
