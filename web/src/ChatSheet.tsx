@@ -1,9 +1,9 @@
-import { useEffect, useRef, useState } from "react";
+import { useEffect, useMemo, useRef, useState } from "react";
 import { documentStatusIds, type AgentMessage, type AgentSession } from "@vadarod/shared";
 import * as api from "./api";
 import { HomeIcon } from "./HomeIcon";
 import { Blocks, type UiActionEvent } from "./Blocks";
-import { getVoicePort, type StubVoicePort } from "./voice/VoicePort";
+import { BrowserVoice } from "./voice/BrowserVoice";
 
 type Props = {
   token: string;
@@ -67,10 +67,10 @@ export function ChatSheet({ token, onClose }: Props) {
     sendChatText: () => undefined,
   });
   const closeButton = useRef<HTMLButtonElement>(null);
-  const stubTranscriptTimer = useRef<number | undefined>(undefined);
   const end = useRef<HTMLDivElement>(null);
   const spokenIds = useRef(new Set<string>());
-  const voice = getVoicePort();
+  const voiceEnabled = useRef(false);
+  const voice = useMemo(() => new BrowserVoice(token), [token]);
 
   useEffect(() => {
     closeButton.current?.focus();
@@ -124,11 +124,11 @@ export function ChatSheet({ token, onClose }: Props) {
 
       voiceActionsRef.current.sendChatText(value);
     });
+    const offError = voice.onError(setError);
     return () => {
       offTranscript();
-      window.clearTimeout(stubTranscriptTimer.current);
-      voice.stop();
-      voice.interrupt();
+      offError();
+      voice.dispose();
     };
   }, [voice]);
 
@@ -174,7 +174,7 @@ export function ChatSheet({ token, onClose }: Props) {
     for (const message of session.messages) {
       if (message.role !== "assistant" || spokenIds.current.has(message.id)) continue;
       spokenIds.current.add(message.id);
-      if (message.text) voice.speak(message.text);
+      if (message.text && voiceEnabled.current) void voice.speak(message.text);
     }
   }, [session, voice]);
 
@@ -231,8 +231,7 @@ export function ChatSheet({ token, onClose }: Props) {
   };
 
   function stopListening() {
-    window.clearTimeout(stubTranscriptTimer.current);
-    voice.stop();
+    voice.dispose();
     setListening(false);
   }
 
@@ -325,22 +324,19 @@ export function ChatSheet({ token, onClose }: Props) {
     });
   }
 
-  function onMicToggle() {
+  async function onMicToggle() {
     if (listening) {
-      stopListening();
+      voice.stop();
+      setListening(false);
       return;
     }
     voice.interrupt();
-    void voice.startListening();
-    setListening(true);
-    // Stub echo: teammate replaces StubVoicePort with real STT.
-    const stub = voice as StubVoicePort;
-    if (typeof stub.pushTranscript === "function") {
-      stubTranscriptTimer.current = window.setTimeout(() => {
-        // On OTP the stub only demonstrates cancel; otherwise a normal chat phrase.
-        stub.pushTranscript(awaitingOtp ? "Нет" : "Покажи календарь кэша");
-        stopListening();
-      }, 400);
+    try {
+      await voice.startListening();
+      voiceEnabled.current = true;
+      setListening(true);
+    } catch {
+      setError('Не удалось включить микрофон. Проверьте разрешение в браузере.');
     }
   }
 
@@ -395,8 +391,8 @@ export function ChatSheet({ token, onClose }: Props) {
           <button
             className={`mic-btn${listening ? " active" : ""}`}
             type="button"
-            aria-label={listening ? "Остановить микрофон" : "Демо голосового ввода"}
-            title="Демо голосового ввода"
+            aria-label={listening ? "Остановить микрофон" : "Включить микрофон"}
+            title="Голосовой ввод"
             disabled={!canListen}
             onClick={onMicToggle}
           >

@@ -11,6 +11,9 @@ const schema = z.object({
     .default('true')
     .transform((v) => v === 'true'),
   AI_PROVIDER: z.string().default('demo'),
+  DEEPSEEK_API_KEY: z.string().optional(),
+  VOICE_SERVICE_URL: z.union([z.string().url(), z.literal('')]).optional(),
+  VOICE_SERVICE_TOKEN: z.string().optional(),
   PORT: z.coerce.number().default(3000),
   WEB_ORIGIN: z.string().optional(),
 });

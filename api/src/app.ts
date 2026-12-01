@@ -9,6 +9,7 @@ import { ApiError } from './errors.js';
 import { registerAuthRoutes } from './auth/routes.js';
 import { registerBankRoutes } from './modules/bank/routes.js';
 import { registerAgentRoutes } from './modules/agent/routes.js';
+import { registerVoiceRoutes } from './modules/voice.js';
 
 const __dirname = path.dirname(fileURLToPath(import.meta.url));
 
@@ -68,6 +69,7 @@ export async function buildApp() {
   await app.register(registerAuthRoutes);
   await app.register(registerBankRoutes, { prefix: '/api/v1' });
   await app.register(registerAgentRoutes, { prefix: '/agent' });
+  await app.register(registerVoiceRoutes, { prefix: '/voice' });
 
   // Production: serve built web from api/public
   const publicDir = path.resolve(__dirname, '../public');

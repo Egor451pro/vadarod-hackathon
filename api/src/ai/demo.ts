@@ -10,7 +10,7 @@ import type { AiContext, AiProvider, AiResponse } from './interface.js';
 import type { AgentUiBlock } from '@vadarod/shared';
 import { buildCashflowCalendar, extractRehearsalFromText } from '../modules/agent/cashflow.js';
 
-type Intent =
+export type Intent =
   | 'balance'
   | 'search_ops'
   | 'expenses'
@@ -146,8 +146,8 @@ export class DemoAiProvider implements AiProvider {
     };
   }
 
-  async respond(ctx: AiContext, userMessage: string): Promise<AiResponse> {
-    const intent = detectIntent(userMessage);
+  async respond(ctx: AiContext, userMessage: string, requestedIntent?: Intent): Promise<AiResponse> {
+    const intent = requestedIntent ?? detectIntent(userMessage);
     const steps: string[] = [];
 
     try {
