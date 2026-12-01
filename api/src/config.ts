@@ -11,6 +11,9 @@ const schema = z.object({
     .default('true')
     .transform((v) => v === 'true'),
   AI_PROVIDER: z.string().default('demo'),
+  AI_BASE_URL: z.string().optional(),
+  AI_API_KEY: z.string().optional(),
+  AI_MODEL: z.string().optional(),
   PORT: z.coerce.number().default(3000),
   WEB_ORIGIN: z.string().optional(),
 });

@@ -1,36 +1,449 @@
 import { useEffect, useRef, useState } from "react";
-import { documentStatusIds, type AgentMessage, type AgentSession } from "@vadarod/shared";
+import { documentStatusIds, type AgentMessage, type AgentSession, type AgentUiBlock } from "@vadarod/shared";
 import * as api from "./api";
+import { AiLogo } from "./AiLogo";
 import { Blocks, type UiActionEvent } from "./Blocks";
-import { getVoicePort, type StubVoicePort } from "./voice/VoicePort";
+import { HomeIcon } from "./HomeIcon";
+import { getVoicePort } from "./voice/VoicePort";
+
+type DemoFault = "none" | "bank_500" | "ambiguous" | "empty";
 
 type Props = {
-  token: string;
+  token?: string;
+  initialPrompt?: string;
+  autoStartVoice?: boolean;
+  demoFault?: DemoFault;
   onClose: () => void;
 };
+
+const QUICK_PROMPTS = [
+  "Покажи календарь кэша",
+  "Как в прошлый раз, но +10%",
+  "Прогноз баланса на 14 дней",
+  "Повтори последний платёж",
+];
 
 function errorMessage(error: unknown) {
   if (error instanceof TypeError) return "Нет связи с сервисом. Проверьте подключение и попробуйте ещё раз.";
   return error instanceof Error ? error.message : "Не удалось выполнить запрос. Попробуйте ещё раз.";
 }
 
-export function ChatSheet({ token, onClose }: Props) {
+function buildCashflowBlocks(rehearsalAmount = 2600, rehearsalDate = "2026-12-18"): AgentUiBlock[] {
+  const closing18 = 4000 - rehearsalAmount;
+  const risk18 = closing18 < 2000;
+  const closing20 = closing18 + 11000;
+
+  return [
+    {
+      type: "calendar_cashflow",
+      id: "cashflow-calendar",
+      title: "Календарь кэша",
+      month: "Декабрь",
+      summary: `С учётом планируемого платежа ${rehearsalAmount} BYN`,
+      days: [
+        {
+          date: "2026-12-16",
+          opening: "24950.00",
+          closing: "28150.00",
+          risk: false,
+          expandable: true,
+          events: [{ type: "inflow", amount: "3200.00", title: "Оплата от ООО «Белта»" }],
+        },
+        {
+          date: rehearsalDate,
+          opening: "28150.00",
+          closing: closing18.toFixed(2),
+          risk: risk18,
+          expandable: true,
+          events: [
+            { type: "outflow", amount: "24150.00", title: "Аренда и ФСЗН" },
+            { type: "rehearsal", amount: rehearsalAmount.toFixed(2), title: "Планируемый платёж" },
+          ],
+        },
+        {
+          date: "2026-12-20",
+          opening: closing18.toFixed(2),
+          closing: closing20.toFixed(2),
+          risk: closing20 < 2000,
+          expandable: true,
+          events: [{ type: "inflow", amount: "11000.00", title: "Выручка по эквайрингу" }],
+        },
+      ],
+    },
+    {
+      type: "rehearsal_controls",
+      id: "cashflow-rehearsal",
+      title: "Репетиция платежа",
+      amount: String(rehearsalAmount),
+      date: rehearsalDate,
+      hint: "Подвигайте ползунок или напишите «а если 500?» — календарь обновится на месте",
+      minAmount: "500",
+      maxAmount: "6000",
+    },
+    {
+      type: "insight",
+      title: risk18 ? "Что можно сделать" : "Запас достаточный",
+      severity: risk18 ? "warning" : "info",
+      body: risk18
+        ? "При этой сумме остаток 18 дек. проседает. Уменьшите платёж или перенесите на 20-е число."
+        : "Остаток по счёту остаётся комфортным даже с учётом платежа.",
+    },
+  ];
+}
+
+function parseRehearsalAmount(query: string): number | null {
+  const match = query.match(/(?:а\s*если|репетиц\S*|поставь|измени\S*|сумм\S*)\D*(\d{2,6})/i);
+  if (!match) return null;
+  const val = Number(match[1]);
+  return Number.isFinite(val) && val > 0 ? val : null;
+}
+
+function buildFaultReply(fault: DemoFault): { text: string; blocks: AgentUiBlock[] } | null {
+  if (fault === "bank_500") {
+    return {
+      text: "Банк временно вернул ошибку 500. Черновик сохранён, деньги не списаны — попробуйте повторить операцию через минуту.",
+      blocks: [
+        {
+          type: "insight",
+          title: "Временный сбой банка (500)",
+          severity: "critical",
+          body: "Операция заблокирована на стороне АБС до подтверждения. Повторное нажатие не создаст дубль платежа.",
+        },
+      ],
+    };
+  }
+  if (fault === "ambiguous") {
+    return {
+      text: "Найдено несколько получателей с похожим названием. Уточните, кому отправить платёж:",
+      blocks: [
+        {
+          type: "counterparties",
+          items: [
+            {
+              counterparty_id: "cp-1",
+              name: "ООО «Гамма»",
+              unp: "191234567",
+              account: "BY18BPSB30124455667788990011",
+              bank: "ОАО «Сбер Банк»",
+              bic: "BPSBBY2X",
+            },
+            {
+              counterparty_id: "cp-2",
+              name: "ООО «Гамма-Трейд»",
+              unp: "192998877",
+              account: "BY44ALFA30129988776655440010",
+              bank: "ЗАО «Альфа-Банк»",
+              bic: "ALFABY2X",
+            },
+          ],
+        },
+      ],
+    };
+  }
+  if (fault === "empty") {
+    return {
+      text: "По этому запросу подходящих операций не найдено. Уточните период, сумму или название контрагента.",
+      blocks: [],
+    };
+  }
+  return null;
+}
+
+function buildLocalAssistantReply(query: string): { text: string; blocks: AgentUiBlock[]; isDraft?: boolean } {
+  const lower = query.toLowerCase();
+  if (lower.includes("как в прошлый") || lower.includes("+10%") || lower.includes("но ")) {
+    return {
+      isDraft: true,
+      text: "Взял за основу платёж №91 от 15.11.2026 и применил правку +10%. Изменения выделены, неизвестный номер счёта не придумывал — заполните вручную.",
+      blocks: [
+        {
+          type: "payment_diff",
+          id: "payment-diff-91",
+          title: "Как в прошлый раз, но с правками",
+          documentId: 9102,
+          sourceOperation: { id: 91, date: "15.11.2026" },
+          needsConfirmation: true,
+          fields: [
+            {
+              key: "amount",
+              label: "Сумма",
+              before: "6 750,80 BYN",
+              after: "7 425,88 BYN",
+              source: "правка пользователя (+10%)",
+              status: "changed",
+            },
+            {
+              key: "counterparty",
+              label: "Получатель",
+              after: "ООО «Гамма» (УНП 191234567)",
+              source: "из платежа №91",
+              status: "unchanged",
+            },
+            {
+              key: "purpose",
+              label: "Назначение",
+              before: "за ноябрь 2026",
+              after: "за декабрь 2026 на оборудование",
+              source: "обновлён месяц",
+              status: "changed",
+            },
+            {
+              key: "invoice",
+              label: "Номер нового счёта",
+              after: "",
+              source: "нет в истории",
+              status: "missing",
+            },
+          ],
+        },
+      ],
+    };
+  }
+  if (lower.includes("повтор") || lower.includes("платёж") || lower.includes("платеж") || lower.includes("оплат") || lower.includes("перевод")) {
+    return {
+      isDraft: true,
+      text: "Подготовил черновик на основе последнего платежа ООО «Гамма». Проверьте реквизиты и подтвердите операцию.",
+      blocks: [
+        {
+          type: "payment_draft",
+          documentId: 9102,
+          sourceOperation: { id: 91, date: "15.11.2026" },
+          requisites: {
+            "Сумма": "6 750,80 BYN",
+            "Получатель": "ООО «Гамма»",
+            "УНП получателя": "191234567",
+            "Счёт получателя": "BY18BPSB30124455667788990011",
+            "Счёт списания": "BY02BPSB30121962750139330010",
+            "Назначение": "Оплата по счёту №91 от 15.11.2026 на оборудование",
+          },
+          needsConfirmation: true,
+        },
+      ],
+    };
+  }
+  if (lower.includes("календар") || lower.includes("кэш") || lower.includes("разрыв")) {
+    return {
+      text: "Собрал календарь кэша на декабрь. Риск кассового разрыва отмечен 18-го числа — можно сразу подвигать сумму ниже.",
+      blocks: buildCashflowBlocks(2600, "2026-12-18"),
+    };
+  }
+
+  return {
+    text: "Проверил текущий остаток и динамику списаний за последние 14 дней.",
+    blocks: [
+      {
+        type: "forecast",
+        horizonDays: 14,
+        projectedBalance: "31450.00",
+        rationale: "Поступления перекрывают регулярные обязательства с запасом +6 500 BYN.",
+        facts: ["Средний дневной остаток: 24 950 BYN", "Крупные списания до 15-го числа не запланированы"],
+        assumptions: ["Поступления от постоянных контрагентов придут по графику"],
+      },
+      {
+        type: "chart",
+        title: "Прогноз остатка, BYN",
+        kind: "line",
+        unit: "14 дн.",
+        series: [
+          { label: "Сегодня", value: 24950 },
+          { label: "День 5", value: 26400 },
+          { label: "День 10", value: 28900 },
+          { label: "День 14", value: 31450 },
+        ],
+      },
+    ],
+  };
+}
+
+export function ChatSheet({ token, initialPrompt, autoStartVoice = false, demoFault = "none", onClose }: Props) {
   const [session, setSession] = useState<AgentSession | null>(null);
+  const [localMessages, setLocalMessages] = useState<AgentMessage[]>([]);
+  const [localFlow, setLocalFlow] = useState<"idle" | "draft" | "otp">("idle");
   const [explanations, setExplanations] = useState<AgentMessage[]>([]);
-  const [text, setText] = useState("");
+  const [text, setText] = useState(initialPrompt ?? "");
   const [busy, setBusy] = useState<string | null>(null);
   const [error, setError] = useState<string | null>(null);
   const [needsRefresh, setNeedsRefresh] = useState(false);
   const [sessionAttempt, setSessionAttempt] = useState(0);
   const [listening, setListening] = useState(false);
+  const [isHoldingMic, setIsHoldingMic] = useState(false);
+  const [liveTranscript, setLiveTranscript] = useState("");
+  const [voiceFlowActive, setVoiceFlowActive] = useState(false);
+  const [updatedBlockIds, setUpdatedBlockIds] = useState<Set<string>>(() => new Set());
   const busyRef = useRef(false);
+  const runAbortRef = useRef<AbortController | null>(null);
+  const voiceTimerRef = useRef<number | null>(null);
+  const holdTimerRef = useRef<number | null>(null);
+  const holdStartRef = useRef<number | null>(null);
+  const pointerDownHandledRef = useRef(false);
+  const autoVoiceStartedRef = useRef(false);
+  const pendingAutoSendRef = useRef(false);
+  const latestTranscriptRef = useRef("");
+  const submitTextRef = useRef<(query: string, options?: { fromVoice?: boolean }) => void>(() => {});
+  const animatedIdsRef = useRef(new Set<string>());
+  const sessionSeededRef = useRef(false);
+  const panelRef = useRef<HTMLDivElement>(null);
   const end = useRef<HTMLDivElement>(null);
   const spokenIds = useRef(new Set<string>());
   const voice = getVoicePort();
 
+  function abortActiveRun() {
+    if (runAbortRef.current) {
+      runAbortRef.current.abort();
+      runAbortRef.current = null;
+    }
+    busyRef.current = false;
+    setBusy(null);
+    voice.interrupt();
+  }
+
+  function flashUpdatedBlocks(ids: string[]) {
+    setUpdatedBlockIds(new Set(ids));
+    window.setTimeout(() => setUpdatedBlockIds(new Set()), 950);
+  }
+
+  function updateCashflowInPlace(amount: number, date = "2026-12-18"): boolean {
+    let found = false;
+    const freshBlocks = buildCashflowBlocks(amount, date);
+    setLocalMessages((current) =>
+      current.map((msg) => {
+        const hasCalendar = msg.blocks.some((b) => "id" in b && b.id === "cashflow-calendar");
+        if (!hasCalendar) return msg;
+        found = true;
+        return {
+          ...msg,
+          text: `Обновил расчёт под ${amount} BYN на месте — проверьте остаток в календаре.`,
+          blocks: freshBlocks,
+        };
+      }),
+    );
+    if (found) flashUpdatedBlocks(["cashflow-calendar", "cashflow-rehearsal"]);
+    return found;
+  }
+
   useEffect(() => {
+    const panel = panelRef.current;
+    if (!panel) return;
+    if (!listening) {
+      panel.style.removeProperty("--voice-level");
+      for (let i = 0; i < 5; i += 1) panel.style.removeProperty(`--bar-${i}`);
+      return;
+    }
+
+    let cancelled = false;
+    let rafId = 0;
+    let audioCtx: AudioContext | null = null;
+    let analyser: AnalyserNode | null = null;
+    let stream: MediaStream | null = null;
+    let timeData: Uint8Array<ArrayBuffer> | null = null;
+    let freqData: Uint8Array<ArrayBuffer> | null = null;
+    let smoothedLevel = 0.28;
+    const smoothedBars = [0.25, 0.4, 0.55, 0.4, 0.25];
+    const startMs = performance.now();
+
+    const setupMic = async () => {
+      if (typeof navigator === "undefined" || !navigator.mediaDevices?.getUserMedia) return;
+      try {
+        const micStream = await navigator.mediaDevices.getUserMedia({ audio: true });
+        if (cancelled) {
+          micStream.getTracks().forEach((track) => track.stop());
+          return;
+        }
+        stream = micStream;
+        const AudioCtx = window.AudioContext || (window as unknown as { webkitAudioContext?: typeof AudioContext }).webkitAudioContext;
+        if (!AudioCtx) return;
+        audioCtx = new AudioCtx();
+        const source = audioCtx.createMediaStreamSource(micStream);
+        analyser = audioCtx.createAnalyser();
+        analyser.fftSize = 256;
+        analyser.smoothingTimeConstant = 0.7;
+        source.connect(analyser);
+        timeData = new Uint8Array(new ArrayBuffer(analyser.fftSize));
+        freqData = new Uint8Array(new ArrayBuffer(analyser.frequencyBinCount));
+      } catch {
+        // Fallback envelope animates smoothly when mic permission is denied or unavailable.
+      }
+    };
+
+    void setupMic();
+
+    const tick = (now: number) => {
+      if (cancelled || !panelRef.current) return;
+      const t = (now - startMs) / 1000;
+      let targetLevel = 0;
+      const targets = [0, 0, 0, 0, 0];
+
+      if (analyser && timeData && freqData) {
+        analyser.getByteTimeDomainData(timeData);
+        analyser.getByteFrequencyData(freqData);
+        let sumSq = 0;
+        for (let i = 0; i < timeData.length; i += 1) {
+          const sample = (timeData[i] - 128) / 128;
+          sumSq += sample * sample;
+        }
+        const rms = Math.sqrt(sumSq / timeData.length);
+        targetLevel = Math.min(1, rms * 5.2);
+
+        const binStep = Math.max(1, Math.floor(freqData.length / 8));
+        for (let b = 0; b < 5; b += 1) {
+          let sum = 0;
+          const from = b * binStep + 1;
+          for (let k = from; k < from + binStep && k < freqData.length; k += 1) sum += freqData[k];
+          targets[b] = Math.min(1, sum / (binStep * 170));
+        }
+      }
+
+      // If mic signal is silent (or unavailable in headless/stub mode), blend with expressive speech cadence.
+      if (targetLevel < 0.04) {
+        const cadence =
+          0.38
+          + 0.28 * Math.sin(t * 5.4)
+          + 0.18 * Math.sin(t * 11.7 + 0.9)
+          + 0.14 * Math.cos(t * 3.1);
+        targetLevel = Math.max(0.14, Math.min(0.95, cadence));
+        for (let b = 0; b < 5; b += 1) {
+          const wave = 0.4 + 0.35 * Math.sin(t * (7.2 + b * 1.6) + b * 1.1) + 0.2 * Math.cos(t * 13.1 - b);
+          targets[b] = Math.max(0.12, Math.min(1, wave * (0.65 + targetLevel * 0.45)));
+        }
+      }
+
+      smoothedLevel += (targetLevel - smoothedLevel) * 0.24;
+      panelRef.current.style.setProperty("--voice-level", smoothedLevel.toFixed(3));
+      for (let b = 0; b < 5; b += 1) {
+        smoothedBars[b] += (targets[b] - smoothedBars[b]) * 0.3;
+        const px = 5 + smoothedBars[b] * 17;
+        panelRef.current.style.setProperty(`--bar-${b}`, `${px.toFixed(1)}px`);
+      }
+
+      rafId = window.requestAnimationFrame(tick);
+    };
+
+    rafId = window.requestAnimationFrame(tick);
+
+    return () => {
+      cancelled = true;
+      if (rafId) window.cancelAnimationFrame(rafId);
+      if (stream) stream.getTracks().forEach((track) => track.stop());
+      if (audioCtx && audioCtx.state !== "closed") void audioCtx.close();
+    };
+  }, [listening]);
+
+  useEffect(() => {
+    if (initialPrompt) setText(initialPrompt);
+  }, [initialPrompt]);
+
+  useEffect(() => {
+    if (!token) return;
     const controller = new AbortController();
-    api.createSession(token, controller.signal).then(setSession).catch((err) => {
+    api.createSession(token, controller.signal).then((created) => {
+      if (!sessionSeededRef.current) {
+        sessionSeededRef.current = true;
+        for (const msg of created.messages) {
+          animatedIdsRef.current.add(msg.id);
+        }
+      }
+      setSession(created);
+    }).catch((err) => {
       if (!controller.signal.aborted) setError(errorMessage(err));
     });
     return () => controller.abort();
@@ -38,15 +451,40 @@ export function ChatSheet({ token, onClose }: Props) {
 
   useEffect(() => {
     const offTranscript = voice.onTranscript((transcript, meta) => {
-      if (meta?.final === false) return;
       const value = transcript.trim();
       if (!value) return;
+      if (meta?.final === false) {
+        latestTranscriptRef.current = value;
+        setLiveTranscript(value);
+        setText(value);
+        return;
+      }
+      if (voiceTimerRef.current) {
+        window.clearTimeout(voiceTimerRef.current);
+        voiceTimerRef.current = null;
+      }
+      latestTranscriptRef.current = value;
+      setLiveTranscript("");
       setText(value);
+      setListening(false);
+      setIsHoldingMic(false);
+      if (pendingAutoSendRef.current) {
+        pendingAutoSendRef.current = false;
+        submitTextRef.current(value, { fromVoice: true });
+      }
     });
     const offInterrupt = voice.onInterrupt(() => {
       // Barge-in: speak queue already cleared inside VoicePort.interrupt().
     });
     return () => {
+      if (voiceTimerRef.current) {
+        window.clearTimeout(voiceTimerRef.current);
+        voiceTimerRef.current = null;
+      }
+      if (holdTimerRef.current) {
+        window.clearTimeout(holdTimerRef.current);
+        holdTimerRef.current = null;
+      }
       offTranscript();
       offInterrupt();
       voice.stop();
@@ -60,14 +498,15 @@ export function ChatSheet({ token, onClose }: Props) {
   ));
 
   useEffect(() => {
-    if (!sessionId || !awaitingStatus || busy || needsRefresh) return;
+    if (!token || !sessionId || !awaitingStatus || busy || needsRefresh) return;
+    const authToken = token;
     const controller = new AbortController();
     let timer: ReturnType<typeof setTimeout>;
 
     async function checkStatus(id: string) {
       let pending = true;
       try {
-        const refreshed = await api.getSession(token, id, controller.signal);
+        const refreshed = await api.getSession(authToken, id, controller.signal);
         if (controller.signal.aborted || busyRef.current) return;
         pending = refreshed.messages.some((message) => message.blocks.some(
           (block) => block.type === "document" && block.document.status.id === documentStatusIds.acceptedByBank,
@@ -88,7 +527,7 @@ export function ChatSheet({ token, onClose }: Props) {
 
   const messageCount = (session?.messages.length ?? 0) + explanations.length;
   useEffect(() => {
-    end.current?.scrollIntoView({ block: "end" });
+    end.current?.scrollIntoView({ behavior: "smooth", block: "end" });
   }, [messageCount, busy]);
 
   useEffect(() => {
@@ -100,55 +539,146 @@ export function ChatSheet({ token, onClose }: Props) {
     }
   }, [session, voice]);
 
-  async function run(label: string, action: () => Promise<void>) {
+  async function run(label: string, action: (signal: AbortSignal) => Promise<void>) {
     if (busyRef.current) return;
+    const controller = new AbortController();
+    runAbortRef.current = controller;
     busyRef.current = true;
     setBusy(label);
     setError(null);
     try {
-      await action();
+      await action(controller.signal);
     } catch (err) {
-      setError(errorMessage(err));
+      if (!controller.signal.aborted) setError(errorMessage(err));
     } finally {
+      if (runAbortRef.current === controller) runAbortRef.current = null;
       busyRef.current = false;
       setBusy(null);
+      setVoiceFlowActive(false);
     }
   }
 
   async function refresh(id: string) {
+    if (!token) return;
     setNeedsRefresh(true);
     setSession(await api.getSession(token, id));
     setNeedsRefresh(false);
   }
 
-  const messages = [...(session?.messages ?? []), ...explanations]
+  const messages = [...(session?.messages ?? []), ...localMessages, ...explanations]
     .sort((a, b) => a.createdAt.localeCompare(b.createdAt));
-  const awaitingOtp = session?.status === "awaiting_otp";
-  const currentDraft = session?.pendingDocumentId;
+  const awaitingOtp = session ? session.status === "awaiting_otp" : localFlow === "otp";
+  const currentDraft = session?.pendingDocumentId ?? (localFlow !== "idle" ? 9102 : undefined);
   const confirmMessage = currentDraft && !awaitingOtp && session?.status !== "closed"
     ? [...messages].reverse().find((message) => message.blocks.some(
-      (block) => block.type === "payment_draft" && block.documentId === currentDraft && block.needsConfirmation,
+      (block) => (block.type === "payment_draft" || block.type === "payment_diff")
+        && block.documentId === currentDraft
+        && block.needsConfirmation,
     ))
     : undefined;
   const otpMessage = awaitingOtp && currentDraft
     ? [...messages].reverse().find((message) => message.blocks.some((block) => block.type === "otp_prompt"))
     : undefined;
   const blocked = Boolean(busy || needsRefresh);
-  const canSend = Boolean(session && session.status !== "closed" && !blocked && !awaitingOtp);
+  const canSend = Boolean(token && session && session.status !== "closed" && !blocked && !awaitingOtp);
 
-  function onSend(event: React.FormEvent) {
-    event.preventDefault();
-    const query = text.trim();
-    if (!sessionId || !canSend || !query) return;
-    void run("Ищем ответ…", async () => {
-      await api.sendMessage(token, sessionId, query);
+  function submitText(query: string, options?: { fromVoice?: boolean }) {
+    const trimmed = query.trim();
+    if (!trimmed) return;
+    if (trimmed.toLowerCase() === "стоп") {
+      abortActiveRun();
+      setText("");
+      return;
+    }
+    setVoiceFlowActive(Boolean(options?.fromVoice));
+    if (!token || !sessionId || !canSend || demoFault !== "none") {
+      if (blocked || awaitingOtp) return;
+      const now = new Date().toISOString();
+      const userMsg: AgentMessage = {
+        id: crypto.randomUUID(),
+        role: "user",
+        text: trimmed,
+        blocks: [],
+        createdAt: now,
+      };
+      setLocalMessages((current) => [...current, userMsg]);
+      setText("");
+      void run("Думаю над ответом…", async (signal) => {
+        await new Promise((resolve) => window.setTimeout(resolve, 650));
+        if (signal.aborted) return;
+
+        const faultReply = buildFaultReply(demoFault);
+        if (faultReply) {
+          setLocalMessages((current) => [
+            ...current,
+            {
+              id: crypto.randomUUID(),
+              role: "assistant",
+              text: faultReply.text,
+              blocks: faultReply.blocks,
+              createdAt: new Date().toISOString(),
+            },
+          ]);
+          return;
+        }
+
+        const rehearsalAmt = parseRehearsalAmount(trimmed);
+        if (rehearsalAmt !== null && updateCashflowInPlace(rehearsalAmt)) {
+          return;
+        }
+
+        const reply = buildLocalAssistantReply(trimmed);
+        if (reply.isDraft) setLocalFlow("draft");
+        const assistantMsg: AgentMessage = {
+          id: crypto.randomUUID(),
+          role: "assistant",
+          text: reply.text,
+          blocks: reply.blocks,
+          createdAt: new Date().toISOString(),
+        };
+        setLocalMessages((current) => [...current, assistantMsg]);
+      });
+      return;
+    }
+    void run("Анализирую запрос…", async () => {
+      await api.sendMessage(token, sessionId, trimmed);
       setText("");
       await refresh(sessionId);
     });
   }
 
+  submitTextRef.current = submitText;
+
+  function onSend(event: React.FormEvent) {
+    event.preventDefault();
+    submitText(text, { fromVoice: false });
+  }
+
   function onConfirm() {
-    if (!sessionId || !confirmMessage || blocked) return;
+    if (!confirmMessage || blocked) return;
+    setVoiceFlowActive(false);
+    if (!token || !sessionId) {
+      void run("Готовим код подписи…", async () => {
+        await new Promise((resolve) => window.setTimeout(resolve, 500));
+        setLocalFlow("otp");
+        setLocalMessages((current) => [
+          ...current,
+          {
+            id: crypto.randomUUID(),
+            role: "assistant",
+            text: "Отправили одноразовый код подтверждения на ваш номер.",
+            blocks: [
+              {
+                type: "otp_prompt",
+                message: "Введите 6-значный SMS-код для подписи платежа №9102.",
+              },
+            ],
+            createdAt: new Date().toISOString(),
+          },
+        ]);
+      });
+      return;
+    }
     void run("Подтверждаем платёж…", async () => {
       await api.confirmSession(token, sessionId);
       await refresh(sessionId);
@@ -156,7 +686,38 @@ export function ChatSheet({ token, onClose }: Props) {
   }
 
   function onOtp(code: string) {
-    if (!sessionId || !otpMessage || blocked) return;
+    if (!otpMessage || blocked) return;
+    setVoiceFlowActive(false);
+    if (!token || !sessionId) {
+      void run("Отправляем платёж в банк…", async () => {
+        await new Promise((resolve) => window.setTimeout(resolve, 600));
+        setLocalFlow("idle");
+        setLocalMessages((current) => [
+          ...current,
+          {
+            id: crypto.randomUUID(),
+            role: "assistant",
+            text: "Платёж подписан и проведён банком.",
+            blocks: [
+              {
+                type: "document",
+                document: {
+                  id: 9102,
+                  docType: "PAYDOCBY",
+                  attributes: [],
+                  status: {
+                    id: documentStatusIds.executed,
+                    name: "Исполнен",
+                  },
+                },
+              },
+            ],
+            createdAt: new Date().toISOString(),
+          },
+        ]);
+      });
+      return;
+    }
     void run("Проверяем код…", async () => {
       await api.sendOtp(token, sessionId, code);
       await refresh(sessionId);
@@ -164,7 +725,22 @@ export function ChatSheet({ token, onClose }: Props) {
   }
 
   function onCancel() {
-    if (!sessionId || !currentDraft || blocked) return;
+    if (!currentDraft || blocked) return;
+    setVoiceFlowActive(false);
+    if (!token || !sessionId) {
+      setLocalFlow("idle");
+      setLocalMessages((current) => [
+        ...current,
+        {
+          id: crypto.randomUUID(),
+          role: "assistant",
+          text: "Операция отменена — черновик не отправлен в банк.",
+          blocks: [],
+          createdAt: new Date().toISOString(),
+        },
+      ]);
+      return;
+    }
     void run("Отменяем платёж…", async () => {
       await api.cancelSession(token, sessionId);
       await refresh(sessionId);
@@ -172,7 +748,7 @@ export function ChatSheet({ token, onClose }: Props) {
   }
 
   function onExplain() {
-    if (!sessionId || blocked) return;
+    if (!token || !sessionId || blocked) return;
     void run("Готовим объяснение…", async () => {
       const { explain } = await api.explainSession(token, sessionId);
       const message: AgentMessage = {
@@ -186,8 +762,16 @@ export function ChatSheet({ token, onClose }: Props) {
   }
 
   function onUiAction(event: UiActionEvent) {
-    if (!sessionId || blocked) return;
+    if (blocked) return;
     if (event.action.type === "confirm" || event.action.type === "cancel") return;
+    if (event.actionId === "rehearsal.apply" && event.payload) {
+      const amt = Number(event.payload.amount);
+      const dt = typeof event.payload.date === "string" ? event.payload.date : "2026-12-18";
+      if (Number.isFinite(amt) && updateCashflowInPlace(amt, dt)) {
+        return;
+      }
+    }
+    if (!token || !sessionId) return;
     const payload = event.action.type === "message"
       ? { ...(event.payload ?? {}), text: event.action.text }
       : event.action.type === "ui"
@@ -199,92 +783,440 @@ export function ChatSheet({ token, onClose }: Props) {
     });
   }
 
-  function onMicToggle() {
-    if (listening) {
-      voice.stop();
-      setListening(false);
-      return;
+  function clearVoiceTimers() {
+    if (voiceTimerRef.current) {
+      window.clearTimeout(voiceTimerRef.current);
+      voiceTimerRef.current = null;
     }
-    voice.interrupt();
-    void voice.startListening();
-    setListening(true);
-    // Stub echo: teammate replaces StubVoicePort with real STT.
-    const stub = voice as StubVoicePort;
-    if (typeof stub.pushTranscript === "function") {
-      window.setTimeout(() => {
-        stub.pushTranscript("Покажи календарь кэша");
-        voice.stop();
-        setListening(false);
-      }, 400);
+    if (holdTimerRef.current) {
+      window.clearTimeout(holdTimerRef.current);
+      holdTimerRef.current = null;
     }
   }
 
+  function startStubAutoStop() {
+    if (voice.isNativeActive?.()) return;
+    if (typeof voice.pushTranscript !== "function") return;
+    if (voiceTimerRef.current) window.clearTimeout(voiceTimerRef.current);
+    voiceTimerRef.current = window.setTimeout(() => {
+      voiceTimerRef.current = null;
+      pendingAutoSendRef.current = true;
+      voice.pushTranscript?.("Покажи календарь кэша");
+      voice.stop();
+      setListening(false);
+      setLiveTranscript("");
+    }, 3200);
+  }
+
+  function beginListening(scheduleFallback = false) {
+    if (awaitingOtp) return;
+    abortActiveRun();
+    clearVoiceTimers();
+    latestTranscriptRef.current = "";
+    setLiveTranscript("");
+    pendingAutoSendRef.current = true;
+    setVoiceFlowActive(true);
+    voice.interrupt();
+    void voice.startListening();
+    setListening(true);
+    if (scheduleFallback) startStubAutoStop();
+  }
+
+  function stopListening(submitCaptured: boolean) {
+    clearVoiceTimers();
+    holdStartRef.current = null;
+    setIsHoldingMic(false);
+    voice.stop();
+    setListening(false);
+    setLiveTranscript("");
+
+    if (!submitCaptured) {
+      pendingAutoSendRef.current = false;
+      setVoiceFlowActive(false);
+      return;
+    }
+
+    if (latestTranscriptRef.current) {
+      pendingAutoSendRef.current = false;
+      submitText(latestTranscriptRef.current, { fromVoice: true });
+      return;
+    }
+
+    if (typeof voice.pushTranscript === "function") {
+      pendingAutoSendRef.current = true;
+      voice.pushTranscript("Покажи календарь кэша");
+    }
+  }
+
+  useEffect(() => {
+    if (!autoStartVoice || autoVoiceStartedRef.current) return;
+    autoVoiceStartedRef.current = true;
+    beginListening(true);
+  }, [autoStartVoice]);
+
+  function onMicTapToggle() {
+    if (awaitingOtp) return;
+    if (listening) {
+      stopListening(Boolean(latestTranscriptRef.current));
+      return;
+    }
+    beginListening(true);
+  }
+
+  function onMicPointerDown(event: React.PointerEvent<HTMLButtonElement>) {
+    if (awaitingOtp) return;
+    if (event.pointerType === "mouse" && event.button !== 0) return;
+    pointerDownHandledRef.current = true;
+
+    if (listening) {
+      stopListening(Boolean(latestTranscriptRef.current));
+      return;
+    }
+
+    beginListening(false);
+    holdStartRef.current = performance.now();
+
+    holdTimerRef.current = window.setTimeout(() => {
+      holdTimerRef.current = null;
+      if (holdStartRef.current !== null) setIsHoldingMic(true);
+    }, 260);
+  }
+
+  function onMicPointerRelease(cancelled = false) {
+    if (holdStartRef.current === null) return;
+    const heldMs = performance.now() - holdStartRef.current;
+    holdStartRef.current = null;
+    if (holdTimerRef.current) {
+      window.clearTimeout(holdTimerRef.current);
+      holdTimerRef.current = null;
+    }
+    setIsHoldingMic(false);
+
+    // Never cancel listening on pointercancel (e.g. browser mic permission popup or macOS trackpad):
+    // stay in tap-to-listen mode and schedule fallback only if native STT is not active.
+    if (cancelled) {
+      startStubAutoStop();
+      return;
+    }
+
+    if (heldMs >= 260) {
+      stopListening(true);
+    } else {
+      startStubAutoStop();
+    }
+  }
+
+  const auraMode: "listening" | "thinking" | "idle" = listening
+    ? "listening"
+    : busy && voiceFlowActive
+      ? "thinking"
+      : "idle";
+
   return (
     <div className="sheet" role="dialog" aria-modal="true" aria-label="Чат агента">
-      <div className="sheet-panel">
-        <div className="sheet-head">
-          <strong>Ассистент</strong>
+      <div ref={panelRef} className={`sheet-panel${listening ? " voice-active" : ""}`}>
+        <div className={`voice-ai-aura mode-${auraMode}`} aria-hidden="true">
+          <div className="voice-ai-refract" />
+          <div className="voice-ai-bloom"><div className="voice-ai-bloom-ring" /></div>
+          <div className="voice-ai-rim"><div className="voice-ai-rim-ring" /></div>
+        </div>
+
+        <header className="sheet-head">
+          <div className="sheet-brand">
+            <span className={`sheet-logo${listening || (busy && voiceFlowActive) ? " active" : ""}`} aria-hidden="true">
+              <AiLogo size={34} />
+            </span>
+            <div className="sheet-brand-text">
+              <strong>ИИ-ассистент</strong>
+              <span className="sheet-sub">
+                {listening ? "Слушаю голос…" : busy ? busy : "Онлайн"}
+              </span>
+            </div>
+          </div>
           <div className="chat-actions">
-            <button className="secondary" type="button" onClick={onExplain} disabled={blocked || !sessionId}>
+            <button
+              className="secondary sheet-pill-btn"
+              type="button"
+              onClick={onExplain}
+              disabled={blocked || !sessionId || !token}
+            >
               Почему?
             </button>
-            <button className="secondary" type="button" onClick={onClose} disabled={Boolean(busy)}>Закрыть</button>
+            <button
+              className="sheet-close"
+              type="button"
+              aria-label="Закрыть чат"
+              onClick={onClose}
+              disabled={Boolean(busy)}
+            >
+              <HomeIcon name="close" />
+            </button>
           </div>
-        </div>
+        </header>
+
         <div className="chat-log" role="log" aria-label="Сообщения">
-          {!session && !error && <div role="status" className="muted">Открываем чат…</div>}
-          {session && messages.length === 0 && (
-            <div className="muted">Открываем проактивный обзор…</div>
+          {messages.length === 0 && !busy && (
+            <div className="chat-welcome">
+              <div className={`welcome-logo${listening ? " active" : ""}`} aria-hidden="true">
+                <AiLogo size={58} />
+              </div>
+              <h2>Чем помочь?</h2>
+              <p>Платежи, прогноз остатка и календарь кэша.</p>
+              <div className="chat-chips">
+                {QUICK_PROMPTS.map((prompt) => (
+                  <button
+                    key={prompt}
+                    type="button"
+                    className="chat-chip"
+                    onClick={() => submitText(prompt)}
+                  >
+                    {prompt}
+                  </button>
+                ))}
+              </div>
+            </div>
           )}
+
           {messages.map((message) => (
-            <div key={message.id} className={`bubble ${message.role === "user" ? "user" : ""}`}>
-              {message.text && <div className="chat-message">{message.text}</div>}
-              <Blocks
-                blocks={message.blocks}
+            message.role === "user" ? (
+              <div key={message.id} className="bubble user">
+                {message.text && <div className="chat-message">{message.text}</div>}
+              </div>
+            ) : (
+              <ProgressiveMessage
+                key={message.id}
+                message={message}
+                animate={!animatedIdsRef.current.has(message.id)}
+                onDone={(id) => animatedIdsRef.current.add(id)}
+                onProgress={() => end.current?.scrollIntoView({ behavior: "auto", block: "end" })}
                 disabled={blocked}
+                updatedBlockIds={updatedBlockIds}
                 onConfirm={message.id === confirmMessage?.id ? onConfirm : undefined}
                 onCancel={message.id === confirmMessage?.id || message.id === otpMessage?.id ? onCancel : undefined}
                 onOtp={message.id === otpMessage?.id ? onOtp : undefined}
                 onUiAction={onUiAction}
               />
-            </div>
+            )
           ))}
-          {busy && <div className="muted" role="status">{busy}</div>}
-          {error && <div className="error" role="alert">{error}</div>}
-          {!session && error && (
+
+          {busy && (
+            <div className="bubble assistant typing-bubble" role="status">
+              <div className="typing-row">
+                <span className="typing-dots" aria-hidden="true"><span /><span /><span /></span>
+                <span className="muted">{busy}</span>
+              </div>
+            </div>
+          )}
+
+          {error && <div className="chat-error-banner" role="alert">{error}</div>}
+
+          {!session && token && error && (
             <button className="secondary" type="button" onClick={() => {
               setError(null);
               setSessionAttempt((attempt) => attempt + 1);
             }}>Повторить подключение</button>
           )}
-          {sessionId && needsRefresh && !busy && (
+          {sessionId && token && needsRefresh && !busy && (
             <button className="secondary" type="button" onClick={() => {
               void run("Обновляем чат…", () => refresh(sessionId));
             }}>Обновить чат</button>
           )}
           <div ref={end} />
         </div>
-        <form className="chat-input" onSubmit={onSend}>
-          <button
-            className={`mic-btn${listening ? " active" : ""}`}
-            type="button"
-            aria-label={listening ? "Остановить микрофон" : "Микрофон (голос — stub)"}
-            title="Голос: контракт VoicePort (STT/TTS подключает команда)"
-            disabled={!canSend}
-            onClick={onMicToggle}
-          >
-            mic
-          </button>
-          <input
-            aria-label="Сообщение для ассистента"
-            value={text}
-            onChange={(event) => setText(event.target.value)}
-            placeholder={awaitingOtp ? "Введите код в карточке платежа" : "Напишите сообщение"}
-            disabled={!canSend}
-          />
-          <button type="submit" disabled={!canSend || !text.trim()}>Отправить</button>
-        </form>
+
+        <div className="chat-composer-zone">
+          {listening && (
+            <div className="voice-ai-pill" role="status" aria-live="polite">
+              <div className="voice-wave" aria-hidden="true">
+                <span /><span /><span /><span /><span />
+              </div>
+              <span className="voice-ai-label">
+                {liveTranscript
+                  ? liveTranscript
+                  : isHoldingMic
+                    ? "Говорите… отпустите для отправки"
+                    : "Слушаю… говорите"}
+              </span>
+              {!isHoldingMic && (
+                <button
+                  type="button"
+                  className="voice-stop-btn"
+                  aria-label="Остановить микрофон"
+                  onClick={() => stopListening(false)}
+                >
+                  <HomeIcon name="stop" />
+                </button>
+              )}
+            </div>
+          )}
+
+          <form className={`chat-input${listening ? " listening" : ""}`} onSubmit={onSend}>
+            <button
+              className={`mic-btn${listening ? " active" : ""}`}
+              type="button"
+              aria-label={listening ? "Остановить микрофон" : "Нажмите или удерживайте для голосового ввода"}
+              aria-pressed={listening}
+              title="Нажмите или удерживайте и отпустите для отправки"
+              disabled={awaitingOtp}
+              onPointerDown={onMicPointerDown}
+              onPointerUp={() => onMicPointerRelease(false)}
+              onPointerCancel={() => onMicPointerRelease(true)}
+              onClick={() => {
+                if (pointerDownHandledRef.current) {
+                  pointerDownHandledRef.current = false;
+                  return;
+                }
+                onMicTapToggle();
+              }}
+              onContextMenu={(event) => event.preventDefault()}
+              onKeyDown={(event) => {
+                if (event.key === "Enter" || event.key === " ") {
+                  event.preventDefault();
+                  onMicTapToggle();
+                }
+              }}
+            >
+              <HomeIcon name={listening ? "stop" : "mic"} />
+            </button>
+            <input
+              aria-label="Сообщение для ассистента"
+              value={text}
+              onChange={(event) => setText(event.target.value)}
+              placeholder={
+                listening
+                  ? "Распознаю речь…"
+                  : awaitingOtp
+                    ? "Введите код в карточке платежа"
+                    : "Спросите ИИ-ассистента…"
+              }
+              disabled={blocked || awaitingOtp}
+            />
+            <button
+              type="submit"
+              className="send-btn"
+              aria-label="Отправить сообщение"
+              disabled={blocked || awaitingOtp || !text.trim()}
+            >
+              <HomeIcon name="send" />
+            </button>
+          </form>
+        </div>
       </div>
+    </div>
+  );
+}
+
+function ProgressiveMessage({
+  message,
+  animate,
+  onDone,
+  onProgress,
+  disabled,
+  updatedBlockIds,
+  onConfirm,
+  onCancel,
+  onOtp,
+  onUiAction,
+}: {
+  message: AgentMessage;
+  animate: boolean;
+  onDone: (id: string) => void;
+  onProgress: () => void;
+  disabled?: boolean;
+  updatedBlockIds?: Set<string>;
+  onConfirm?: () => void;
+  onCancel?: () => void;
+  onOtp?: (code: string) => void;
+  onUiAction?: (event: UiActionEvent) => void;
+}) {
+  const fullText = message.text ?? "";
+  const words = fullText ? fullText.split(/(\s+)/) : [];
+  const totalWords = words.length;
+  const totalBlocks = message.blocks.length;
+
+  const [wordCount, setWordCount] = useState(animate ? 0 : totalWords);
+  const [blockCount, setBlockCount] = useState(animate ? 0 : totalBlocks);
+  const onDoneRef = useRef(onDone);
+  const onProgressRef = useRef(onProgress);
+  onDoneRef.current = onDone;
+  onProgressRef.current = onProgress;
+
+  useEffect(() => {
+    if (!animate) {
+      setWordCount(totalWords);
+      setBlockCount(totalBlocks);
+      return;
+    }
+
+    let wordsTimer: number | null = null;
+    let blocksTimer: number | null = null;
+    let curWords = 0;
+
+    const startBlocks = () => {
+      if (totalBlocks === 0) {
+        onDoneRef.current(message.id);
+        return;
+      }
+      let curBlocks = 0;
+      const revealNextBlock = () => {
+        curBlocks += 1;
+        setBlockCount(curBlocks);
+        onProgressRef.current();
+        if (curBlocks >= totalBlocks) {
+          onDoneRef.current(message.id);
+        } else {
+          blocksTimer = window.setTimeout(revealNextBlock, 140);
+        }
+      };
+      blocksTimer = window.setTimeout(revealNextBlock, 100);
+    };
+
+    if (totalWords > 0) {
+      wordsTimer = window.setInterval(() => {
+        curWords = Math.min(totalWords, curWords + 2);
+        setWordCount(curWords);
+        onProgressRef.current();
+        if (curWords >= totalWords) {
+          if (wordsTimer) window.clearInterval(wordsTimer);
+          wordsTimer = null;
+          startBlocks();
+        }
+      }, 22);
+    } else {
+      startBlocks();
+    }
+
+    return () => {
+      if (wordsTimer) window.clearInterval(wordsTimer);
+      if (blocksTimer) window.clearTimeout(blocksTimer);
+    };
+  }, [animate, message.id, totalWords, totalBlocks]);
+
+  const visibleText = words.slice(0, wordCount).join("");
+  const isTyping = animate && wordCount < totalWords;
+  const visibleBlocks = message.blocks.slice(0, blockCount);
+
+  return (
+    <div className="bubble assistant">
+      {fullText && (
+        <div className="chat-message">
+          {visibleText}
+          {isTyping && <span className="stream-caret" aria-hidden="true" />}
+        </div>
+      )}
+      {visibleBlocks.length > 0 && (
+        <div className="blocks-stream">
+          <Blocks
+            blocks={visibleBlocks}
+            disabled={disabled}
+            updatedBlockIds={updatedBlockIds}
+            onConfirm={onConfirm}
+            onCancel={onCancel}
+            onOtp={onOtp}
+            onUiAction={onUiAction}
+          />
+        </div>
+      )}
     </div>
   );
 }

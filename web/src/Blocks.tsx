@@ -1,4 +1,4 @@
-import { useState } from "react";
+import { useEffect, useState } from "react";
 import {
   documentStatusIds,
   formatByn,
@@ -17,13 +17,14 @@ export type UiActionEvent = {
 type Props = {
   blocks: AgentUiBlock[];
   disabled?: boolean;
+  updatedBlockIds?: Set<string>;
   onConfirm?: () => void;
   onCancel?: () => void;
   onOtp?: (code: string) => void;
   onUiAction?: (event: UiActionEvent) => void;
 };
 
-export function Blocks({ blocks, disabled, onConfirm, onCancel, onOtp, onUiAction }: Props) {
+export function Blocks({ blocks, disabled, updatedBlockIds, onConfirm, onCancel, onOtp, onUiAction }: Props) {
   const hasConfirmPrompt = blocks.some((block) => block.type === "confirm_prompt");
   const hasActionsConfirm = blocks.some(
     (block) => block.type === "actions" && block.buttons.some((button) => button.action.type === "confirm"),
@@ -45,33 +46,52 @@ export function Blocks({ blocks, disabled, onConfirm, onCancel, onOtp, onUiActio
   }
 
   return blocks.map((block, index) => {
-    const key = `${block.type}-${index}`;
+    const blockId = "id" in block ? block.id : undefined;
+    const key = blockId || `${block.type}-${index}`;
+    const pulseClass = blockId && updatedBlockIds?.has(blockId) ? " block-updated" : "";
     switch (block.type) {
       case "text":
         return <div className="block" key={key}>{block.text}</div>;
       case "operations":
         return (
-          <section className="block" key={key}>
-            <h3>{block.title || "Найденные операции"}</h3>
-            {block.items.length === 0 ? <p>Операции не найдены.</p> : (
+          <section className="block block-card" key={key}>
+            <div className="block-head">
+              <h3>{block.title || "Найденные операции"}</h3>
+              <span className="block-pill">{block.items.length}</span>
+            </div>
+            {block.items.length === 0 ? <p className="muted">Операции не найдены.</p> : (
               <ul className="chat-operations">
                 {block.items.map((item) => (
                   <li key={item.id}>
-                    <strong>{item.counterparty || "Платёж"}</strong>
-                    {item.amount && <span className="chat-amount">{formatByn(item.amount)}</span>}
+                    <div className="chat-op-top">
+                      <strong>{item.counterparty || "Платёж"}</strong>
+                      {item.amount && <span className="chat-amount">{formatByn(item.amount)}</span>}
+                    </div>
                     <div className="muted">Операция №{item.id}{item.date ? ` · ${item.date}` : ""}</div>
-                    {item.purpose && <div>{item.purpose}</div>}
-                    {item.source && <small className="muted">Источник — {item.source === "bank.mock/documents" ? "Демо-банк" : item.source}</small>}
+                    {item.purpose && <div className="chat-op-purpose">{item.purpose}</div>}
+                    {item.source && <small className="chat-op-source">Источник — {item.source === "bank.mock/documents" ? "Демо-банк" : item.source}</small>}
                   </li>
                 ))}
               </ul>
             )}
           </section>
         );
-      case "payment_draft":
+      case "payment_draft": {
+        const amountKey = Object.keys(block.requisites).find((k) => k.toLowerCase().includes("сумм"));
+        const amountVal = amountKey ? block.requisites[amountKey] : undefined;
+        const otherRequisites = Object.entries(block.requisites).filter(([label]) => label !== amountKey);
         return (
-          <section className="block" key={key}>
-            <h3>Черновик платежа</h3>
+          <section className="block block-card draft-card" key={key}>
+            <div className="block-head">
+              <h3>Подтверждение платежа</h3>
+              <span className="block-pill">{block.needsConfirmation ? "Шаг 1 из 2" : "Черновик"}</span>
+            </div>
+            {amountVal && (
+              <div className="draft-hero-amount">
+                <span className="muted">{amountKey}</span>
+                <strong>{amountVal}</strong>
+              </div>
+            )}
             {block.sourceOperation && (
               <p className="chat-source">
                 <strong>Исходная операция №{block.sourceOperation.id}</strong>
@@ -79,30 +99,43 @@ export function Blocks({ blocks, disabled, onConfirm, onCancel, onOtp, onUiActio
               </p>
             )}
             <dl className="chat-requisites">
-              {Object.entries(block.requisites).map(([label, value]) => (
-                <div key={label}>
+              {otherRequisites.map(([label, value]) => (
+                <div key={label} className="chat-req-row">
                   <dt className="muted">{label}</dt>
                   <dd>{value || "—"}</dd>
                 </div>
               ))}
             </dl>
+            {block.needsConfirmation && (
+              <p className="draft-safety">Проверьте реквизиты — без подтверждения платёж не будет отправлен.</p>
+            )}
             {block.needsConfirmation && !hasConfirmPrompt && !hasActionsConfirm && onConfirm && (
-              <div className="chat-actions">
+              <div className="chat-actions draft-actions">
                 <button className="primary" type="button" onClick={onConfirm} disabled={disabled}>Подтвердить платёж</button>
-                {cancel}
+                {onCancel && (
+                  <button className="secondary" type="button" onClick={onCancel} disabled={disabled}>Отменить</button>
+                )}
               </div>
             )}
           </section>
         );
+      }
       case "balance":
         return (
-          <section className="block" key={key}>
-            <h3>Баланс счетов</h3>
-            {block.accounts.length === 0 ? <p>Счета не найдены.</p> : (
-              <ul>{block.accounts.map((account) => (
+          <section className="block block-card" key={key}>
+            <div className="block-head">
+              <h3>Баланс счетов</h3>
+              <span className="block-pill">{block.accounts.length}</span>
+            </div>
+            {block.accounts.length === 0 ? <p className="muted">Счета не найдены.</p> : (
+              <ul className="chat-balance-list">{block.accounts.map((account) => (
                 <li key={account.accountNumber}>
-                  {account.accountNumber.slice(-8)} — {account.currency.alphaCode === "BYN"
-                    ? formatByn(account.balance) : `${account.balance} ${account.currency.alphaCode}`}
+                  <span className="muted">Счёт · {account.accountNumber.slice(-8)}</span>
+                  <strong>
+                    {account.currency.alphaCode === "BYN"
+                      ? formatByn(account.balance)
+                      : `${account.balance} ${account.currency.alphaCode}`}
+                  </strong>
                 </li>
               ))}</ul>
             )}
@@ -110,10 +143,13 @@ export function Blocks({ blocks, disabled, onConfirm, onCancel, onOtp, onUiActio
         );
       case "forecast":
         return (
-          <section className="block" key={key}>
-            <h3>Прогноз на {block.horizonDays} дн.</h3>
-            <strong className="chat-amount">{formatByn(block.projectedBalance)}</strong>
-            <p>{block.rationale}</p>
+          <section className="block block-card forecast-card" key={key}>
+            <div className="block-head">
+              <h3>Прогноз остатка</h3>
+              <span className="block-pill">{block.horizonDays} дн.</span>
+            </div>
+            <strong className="forecast-kpi">{formatByn(block.projectedBalance)}</strong>
+            <p className="forecast-rationale">{block.rationale}</p>
             <ExplanationDetails facts={block.facts} assumptions={block.assumptions} />
           </section>
         );
@@ -155,20 +191,38 @@ export function Blocks({ blocks, disabled, onConfirm, onCancel, onOtp, onUiActio
             ))}</ul>
           </section>
         );
-      case "document":
+      case "document": {
+        const isExecuted = block.document.status.id === documentStatusIds.executed;
+        const isInBank = isExecuted || block.document.status.id === documentStatusIds.acceptedByBank;
         return (
-          <section className="block" key={key}>
-            <h3>Платёж №{block.document.id}</h3>
-            <p className="muted">Статус банка</p>
-            <strong
-              className="chat-bank-status"
-              data-executed={block.document.status.id === documentStatusIds.executed}
-              role="status"
-            >
-              {block.document.status.name}
-            </strong>
+          <section className="block block-card doc-status-card" key={key}>
+            <div className="block-head">
+              <h3>Платёж №{block.document.id}</h3>
+              <strong
+                className="chat-bank-status"
+                data-executed={isExecuted}
+                role="status"
+              >
+                {block.document.status.name}
+              </strong>
+            </div>
+            <div className="doc-steps" aria-label="Статус исполнения">
+              <div className="doc-step done">
+                <span className="doc-step-dot" />
+                <span>Создан</span>
+              </div>
+              <div className={`doc-step${isInBank ? " done" : ""}`}>
+                <span className="doc-step-dot" />
+                <span>В банке</span>
+              </div>
+              <div className={`doc-step${isExecuted ? " done" : ""}`}>
+                <span className="doc-step-dot" />
+                <span>Исполнен</span>
+              </div>
+            </div>
           </section>
         );
+      }
       case "actions": {
         const buttons = block.buttons.filter(({ action }) => {
           if (action.type === "confirm") return Boolean(onConfirm);
@@ -195,12 +249,27 @@ export function Blocks({ blocks, disabled, onConfirm, onCancel, onOtp, onUiActio
           </section>
         );
       }
+      case "payment_diff":
+        return (
+          <PaymentDiffBlock
+            key={key}
+            className={pulseClass}
+            title={block.title}
+            sourceOperation={block.sourceOperation}
+            fields={block.fields}
+            needsConfirmation={block.needsConfirmation}
+            disabled={disabled}
+            onConfirm={onConfirm}
+            onCancel={onCancel}
+          />
+        );
       case "chart":
         return <ChartBlock key={key} title={block.title} kind={block.kind} series={block.series} unit={block.unit} />;
       case "calendar_cashflow":
         return (
           <CalendarCashflowBlock
             key={key}
+            className={pulseClass}
             title={block.title}
             month={block.month}
             summary={block.summary}
@@ -211,6 +280,7 @@ export function Blocks({ blocks, disabled, onConfirm, onCancel, onOtp, onUiActio
         return (
           <RehearsalControls
             key={key}
+            className={pulseClass}
             title={block.title}
             amount={block.amount}
             date={block.date}
@@ -237,6 +307,12 @@ export function Blocks({ blocks, disabled, onConfirm, onCancel, onOtp, onUiActio
             )}
           </section>
         );
+      default:
+        return (
+          <section className="block block-card" key={key}>
+            <p className="muted">Блок данных обновлён.</p>
+          </section>
+        );
     }
   });
 }
@@ -249,12 +325,16 @@ function buttonStyleClass(style: AgentUiButton["style"]) {
 
 function ExplanationDetails({ facts, assumptions }: { facts: string[]; assumptions: string[] }) {
   return (
-    <>
-      <strong>Факты</strong>
-      {facts.length ? <ul>{facts.map((item, index) => <li key={index}>{item}</li>)}</ul> : <p>Нет данных.</p>}
-      <strong>Допущения</strong>
-      {assumptions.length ? <ul>{assumptions.map((item, index) => <li key={index}>{item}</li>)}</ul> : <p>Нет допущений.</p>}
-    </>
+    <div className="explain-groups">
+      <div className="explain-group">
+        <strong>Факты</strong>
+        {facts.length ? <ul>{facts.map((item, index) => <li key={index}>{item}</li>)}</ul> : <p className="muted">Нет данных.</p>}
+      </div>
+      <div className="explain-group">
+        <strong>Допущения</strong>
+        {assumptions.length ? <ul>{assumptions.map((item, index) => <li key={index}>{item}</li>)}</ul> : <p className="muted">Нет допущений.</p>}
+      </div>
+    </div>
   );
 }
 
@@ -264,29 +344,63 @@ function OtpBlock({ message, onOtp, disabled, cancel }: {
   disabled?: boolean;
   cancel?: React.ReactNode;
 }) {
-  const [code, setCode] = useState("");
+  const [digits, setDigits] = useState<string[]>(["", "", "", "", "", ""]);
+  const code = digits.join("");
   const valid = /^\d{6}$/.test(code);
 
+  function updateDigit(index: number, raw: string, target?: HTMLInputElement) {
+    const clean = raw.replace(/\D/g, "");
+    if (!clean) {
+      setDigits((prev) => prev.map((d, i) => (i === index ? "" : d)));
+      return;
+    }
+    const next = [...digits];
+    for (let i = 0; i < clean.length && index + i < 6; i += 1) {
+      next[index + i] = clean[i];
+    }
+    setDigits(next);
+    const focusIdx = Math.min(5, index + clean.length);
+    const inputs = target?.closest(".otp-grid")?.querySelectorAll("input");
+    (inputs?.[focusIdx] as HTMLInputElement | undefined)?.focus();
+  }
+
   return (
-    <form className="block chat-otp" onSubmit={(event) => {
+    <form className="block block-card chat-otp" onSubmit={(event) => {
       event.preventDefault();
       if (valid && !disabled) onOtp(code);
     }}>
-      <h3>Ожидает одноразовый код</h3>
-      <label>
-        <span>{message}</span>
-        <input
-          aria-label="Одноразовый код"
-          autoComplete="one-time-code"
-          inputMode="numeric"
-          maxLength={6}
-          value={code}
-          disabled={disabled}
-          onChange={(event) => setCode(event.target.value)}
-        />
-      </label>
-      <div className="chat-actions">
-        <button className="primary" type="submit" disabled={disabled || !valid}>Отправить код</button>
+      <div className="block-head">
+        <h3>Подпись операции</h3>
+        <span className="block-pill">Шаг 2 из 2</span>
+      </div>
+      <p className="otp-desc">{message}</p>
+      <div className="otp-grid" role="group" aria-label="Одноразовый код из 6 цифр">
+        {digits.map((digit, index) => (
+          <input
+            key={index}
+            className="otp-cell"
+            aria-label={`Цифра ${index + 1}`}
+            autoComplete={index === 0 ? "one-time-code" : "off"}
+            inputMode="numeric"
+            maxLength={6}
+            value={digit}
+            disabled={disabled}
+            onChange={(event) => updateDigit(index, event.target.value, event.currentTarget)}
+            onKeyDown={(event) => {
+              if (event.key === "Backspace" && !digits[index] && index > 0) {
+                const prevInput = event.currentTarget.previousElementSibling as HTMLInputElement | null;
+                prevInput?.focus();
+              } else if (event.key === "ArrowLeft" && index > 0) {
+                (event.currentTarget.previousElementSibling as HTMLInputElement | null)?.focus();
+              } else if (event.key === "ArrowRight" && index < 5) {
+                (event.currentTarget.nextElementSibling as HTMLInputElement | null)?.focus();
+              }
+            }}
+          />
+        ))}
+      </div>
+      <div className="chat-actions draft-actions">
+        <button className="primary" type="submit" disabled={disabled || !valid}>Подписать и отправить</button>
         {cancel}
       </div>
     </form>
@@ -306,46 +420,63 @@ function ChartBlock({
 }) {
   const max = Math.max(...series.map((item) => Math.abs(item.value)), 1);
   const width = 280;
-  const height = 120;
+  const height = 130;
   const pad = 16;
+  const points = series.map((item, index) => {
+    const x = pad + (index * (width - pad * 2)) / Math.max(series.length - 1, 1);
+    const y = height - pad - (Math.abs(item.value) / max) * (height - pad * 2);
+    return { x, y, item };
+  });
+  const linePoints = points.map((p) => `${p.x},${p.y}`).join(" ");
+  const areaPoints = points.length
+    ? `${points[0].x},${height - pad} ${linePoints} ${points[points.length - 1].x},${height - pad}`
+    : "";
 
   return (
-    <section className="block chart-block">
-      <h3>{title}</h3>
-      {unit && <p className="muted">{unit}</p>}
-      {series.length === 0 ? <p>Нет данных для диаграммы.</p> : kind === "bar" ? (
+    <section className="block block-card chart-block">
+      <div className="block-head">
+        <h3>{title}</h3>
+        {unit && <span className="block-pill">{unit}</span>}
+      </div>
+      {series.length === 0 ? <p className="muted">Нет данных для диаграммы.</p> : kind === "bar" ? (
         <div className="chart-bars" role="img" aria-label={title}>
           {series.map((item) => (
             <div key={item.label} className="chart-bar-col">
+              <span className="chart-bar-value">{item.value.toFixed(0)}</span>
               <div className="chart-bar-track">
                 <div
                   className="chart-bar-fill"
-                  style={{ height: `${Math.max(6, (Math.abs(item.value) / max) * 100)}%` }}
+                  style={{ height: `${Math.max(8, (Math.abs(item.value) / max) * 100)}%` }}
                   title={`${item.label}: ${item.value}`}
                 />
               </div>
               <span className="chart-bar-label">{item.label}</span>
-              <span className="chart-bar-value">{item.value.toFixed(0)}</span>
             </div>
           ))}
         </div>
       ) : (
         <svg viewBox={`0 0 ${width} ${height}`} className="chart-line" role="img" aria-label={title}>
+          <defs>
+            <linearGradient id="cashAreaGrad" x1="0" y1="0" x2="0" y2="1">
+              <stop offset="0%" stopColor="#16a69a" stopOpacity="0.34" />
+              <stop offset="100%" stopColor="#16a69a" stopOpacity="0.02" />
+            </linearGradient>
+          </defs>
+          <line x1={pad} y1={pad} x2={width - pad} y2={pad} stroke="#dce6ea" strokeDasharray="3 3" />
+          <line x1={pad} y1={height / 2} x2={width - pad} y2={height / 2} stroke="#dce6ea" strokeDasharray="3 3" />
+          <line x1={pad} y1={height - pad} x2={width - pad} y2={height - pad} stroke="#dce6ea" />
+          {areaPoints && <polygon fill="url(#cashAreaGrad)" points={areaPoints} />}
           <polyline
             fill="none"
-            stroke="#1f8a7e"
+            stroke="#14968c"
             strokeWidth="2.5"
-            points={series.map((item, index) => {
-              const x = pad + (index * (width - pad * 2)) / Math.max(series.length - 1, 1);
-              const y = height - pad - (Math.abs(item.value) / max) * (height - pad * 2);
-              return `${x},${y}`;
-            }).join(" ")}
+            strokeLinecap="round"
+            strokeLinejoin="round"
+            points={linePoints}
           />
-          {series.map((item, index) => {
-            const x = pad + (index * (width - pad * 2)) / Math.max(series.length - 1, 1);
-            const y = height - pad - (Math.abs(item.value) / max) * (height - pad * 2);
-            return <circle key={item.label} cx={x} cy={y} r="3.5" fill="#1f8a7e" />;
-          })}
+          {points.map(({ x, y, item }) => (
+            <circle key={item.label} cx={x} cy={y} r="3.8" fill="#ffffff" stroke="#14968c" strokeWidth="2.2" />
+          ))}
         </svg>
       )}
     </section>
@@ -353,11 +484,13 @@ function ChartBlock({
 }
 
 function CalendarCashflowBlock({
+  className = "",
   title,
   month,
   summary,
   days,
 }: {
+  className?: string;
   title?: string;
   month: string;
   summary?: string;
@@ -366,9 +499,12 @@ function CalendarCashflowBlock({
   const [openDate, setOpenDate] = useState<string | null>(days.find((day) => day.risk)?.date ?? null);
 
   return (
-    <section className="block calendar-block">
-      <h3>{title || `Календарь кэша · ${month}`}</h3>
-      {summary && <p>{summary}</p>}
+    <section className={`block block-card calendar-block${className}`}>
+      <div className="block-head">
+        <h3>{title || "Календарь кэша"}</h3>
+        <span className="block-pill">{month}</span>
+      </div>
+      {summary && <p className="muted">{summary}</p>}
       <div className="calendar-days">
         {days.map((day) => {
           const open = openDate === day.date;
@@ -380,18 +516,19 @@ function CalendarCashflowBlock({
                 aria-expanded={open}
                 onClick={() => setOpenDate(open ? null : day.date)}
               >
-                <strong>{day.date.slice(8)}</strong>
-                <span className="muted">{formatByn(day.closing)}</span>
-                {day.risk && <span className="risk-flag">риск</span>}
+                <strong className="calendar-date-badge">{day.date.slice(8)}</strong>
+                <span className="calendar-closing">{formatByn(day.closing)}</span>
+                {day.risk && <span className="risk-flag">Риск</span>}
               </button>
               {open && day.expandable && (
                 <div className="calendar-day-body">
                   <div className="muted">Открытие {formatByn(day.opening)} → закрытие {formatByn(day.closing)}</div>
-                  {day.events.length === 0 ? <p>Событий нет</p> : (
-                    <ul>
+                  {day.events.length === 0 ? <p className="muted">Событий нет</p> : (
+                    <ul className="calendar-events">
                       {day.events.map((event, index) => (
-                        <li key={`${event.title}-${index}`}>
-                          {event.type === "inflow" ? "+" : "−"}{formatByn(event.amount)} · {event.title}
+                        <li key={`${event.title}-${index}`} className={event.type === "inflow" ? "ev-in" : "ev-out"}>
+                          <span>{event.title}</span>
+                          <strong>{event.type === "inflow" ? "+" : "−"}{formatByn(event.amount)}</strong>
                         </li>
                       ))}
                     </ul>
@@ -407,6 +544,7 @@ function CalendarCashflowBlock({
 }
 
 function RehearsalControls({
+  className = "",
   title,
   amount,
   date,
@@ -416,6 +554,7 @@ function RehearsalControls({
   disabled,
   onApply,
 }: {
+  className?: string;
   title?: string;
   amount: string;
   date: string;
@@ -430,9 +569,20 @@ function RehearsalControls({
   const min = Number(minAmount ?? "100");
   const max = Number(maxAmount ?? "50000");
 
+  useEffect(() => {
+    setValue(amount);
+  }, [amount]);
+
+  useEffect(() => {
+    setWhen(date);
+  }, [date]);
+
   return (
-    <section className="block rehearsal-block">
-      <h3>{title || "Репетиция платежа"}</h3>
+    <section className={`block block-card rehearsal-block${className}`}>
+      <div className="block-head">
+        <h3>{title || "Репетиция платежа"}</h3>
+        <span className="block-pill">{value ? `${value} BYN` : "—"}</span>
+      </div>
       {hint && <p className="muted">{hint}</p>}
       <label className="rehearsal-field">
         <span>Сумма, BYN</span>
@@ -447,8 +597,9 @@ function RehearsalControls({
         />
       </label>
       <label className="rehearsal-field">
-        <span>Сумма (слайдер)</span>
+        <span>Ползунок суммы</span>
         <input
+          className="rehearsal-range"
           type="range"
           min={min}
           max={max}
@@ -459,7 +610,7 @@ function RehearsalControls({
         />
       </label>
       <label className="rehearsal-field">
-        <span>Дата</span>
+        <span>Дата платежа</span>
         <input
           type="date"
           value={when}
@@ -469,14 +620,131 @@ function RehearsalControls({
       </label>
       <div className="chat-actions">
         <button
-          className="primary"
+          className="primary full-btn"
           type="button"
           disabled={disabled || !value || !when}
           onClick={() => onApply({ amount: value, date: when })}
         >
-          Пересчитать
+          Пересчитать прогноз
         </button>
       </div>
+    </section>
+  );
+}
+
+type DiffField = {
+  key: string;
+  label: string;
+  before?: string;
+  after: string;
+  source: string;
+  status: "unchanged" | "changed" | "missing";
+};
+
+function PaymentDiffBlock({
+  className = "",
+  title,
+  sourceOperation,
+  fields,
+  needsConfirmation,
+  disabled,
+  onConfirm,
+  onCancel,
+}: {
+  className?: string;
+  title?: string;
+  sourceOperation?: { id: number; date?: string };
+  fields: DiffField[];
+  needsConfirmation: boolean;
+  disabled?: boolean;
+  onConfirm?: () => void;
+  onCancel?: () => void;
+}) {
+  const [revertedKeys, setRevertedKeys] = useState<Record<string, boolean>>({});
+  const [customValues, setCustomValues] = useState<Record<string, string>>({});
+
+  return (
+    <section className={`block block-card diff-card${className}`}>
+      <div className="block-head">
+        <h3>{title || "Как в прошлый раз, но с правками"}</h3>
+        <span className="block-pill">{needsConfirmation ? "Шаг 1 из 2" : "Черновик"}</span>
+      </div>
+      {sourceOperation && (
+        <p className="chat-source">
+          <strong>База: платёж №{sourceOperation.id}</strong>
+          {sourceOperation.date && <span>от {sourceOperation.date}</span>}
+        </p>
+      )}
+      <div className="diff-rows">
+        {fields.map((field) => {
+          const isReverted = Boolean(revertedKeys[field.key]) && field.before !== undefined;
+          const isMissing = field.status === "missing" && !customValues[field.key]?.trim();
+          const currentVal = isReverted ? (field.before ?? field.after) : (customValues[field.key] ?? field.after);
+          return (
+            <div key={field.key} className={`diff-row status-${isReverted ? "unchanged" : field.status}`}>
+              <div className="diff-row-top">
+                <span className="diff-label">{field.label}</span>
+                <span className="diff-source">{isReverted ? "возвращено к оригиналу" : field.source}</span>
+              </div>
+              {field.status === "missing" ? (
+                <div className="diff-missing-wrap">
+                  <input
+                    className="diff-missing-input"
+                    aria-label={field.label}
+                    placeholder="Укажите номер счёта"
+                    value={customValues[field.key] ?? ""}
+                    disabled={disabled}
+                    onChange={(event) =>
+                      setCustomValues((prev) => ({ ...prev, [field.key]: event.target.value }))}
+                  />
+                  {isMissing && <span className="diff-missing-note">Не указано</span>}
+                </div>
+              ) : (
+                <div className="diff-val-row">
+                  <div className="diff-values">
+                    {field.status === "changed" && !isReverted && field.before && (
+                      <span className="diff-before">{field.before}</span>
+                    )}
+                    <strong className="diff-after">{currentVal}</strong>
+                  </div>
+                  {field.status === "changed" && field.before && (
+                    <button
+                      type="button"
+                      className="diff-revert-btn"
+                      aria-label={isReverted ? `Вернуть правку для ${field.label}` : `Откатить ${field.label}`}
+                      title={isReverted ? "Вернуть правку" : "Откатить к прошлому значению"}
+                      disabled={disabled}
+                      onClick={() =>
+                        setRevertedKeys((prev) => ({ ...prev, [field.key]: !prev[field.key] }))}
+                    >
+                      <svg viewBox="0 0 24 24" width="14" height="14" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true">
+                        {isReverted ? (
+                          <path d="M15 14l5-5-5-5M20 9H9a5 5 0 0 0 0 10h2" />
+                        ) : (
+                          <path d="M9 14L4 9l5-5M4 9h11a5 5 0 0 1 0 10h-2" />
+                        )}
+                      </svg>
+                    </button>
+                  )}
+                </div>
+              )}
+              {isMissing && <span className="diff-hint">Агент не подставляет неизвестные номера автоматически.</span>}
+            </div>
+          );
+        })}
+      </div>
+      {needsConfirmation && onConfirm && (
+        <div className="chat-actions draft-actions">
+          <button className="primary" type="button" onClick={onConfirm} disabled={disabled}>
+            Подтвердить платёж
+          </button>
+          {onCancel && (
+            <button className="secondary" type="button" onClick={onCancel} disabled={disabled}>
+              Отменить
+            </button>
+          )}
+        </div>
+      )}
     </section>
   );
 }
