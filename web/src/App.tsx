@@ -4,6 +4,7 @@ import { attrMap } from "@vadarod/shared";
 import * as api from "./api";
 import { DEMO_CLIENTS } from "./clients";
 import { ChatSheet } from "./ChatSheet";
+import { AiLogo } from "./AiLogo";
 import { HomeIcon } from "./HomeIcon";
 import {
   AccountsView,
@@ -27,12 +28,22 @@ const operationFilters = [
 ] as const;
 
 const tabs = [
-  { id: "home", label: "Главная", icon: "home" },
-  { id: "documents", label: "Документы", icon: "document" },
-  { id: "payments", label: "Платежи", icon: "plus" },
-  { id: "products", label: "Продукты", icon: "grid" },
-  { id: "info", label: "Инфо", icon: "info" },
+  { id: "home", label: "Главная", icon: "home", className: "" },
+  { id: "documents", label: "Документы", icon: "document", className: "" },
+  { id: "payments", label: "Платежи", icon: "plus", className: "nav-create" },
+  { id: "products", label: "Продукты", icon: "grid", className: "" },
+  { id: "info", label: "Инфо", icon: "info", className: "" },
 ] as const;
+
+const promoStories = [
+  { title: "Канал для бизнеса", icon: "chat", prompt: "Какие важные бизнес-новости и налоги на ближайшую неделю?" },
+  { title: "Реферальная программа", icon: "user", prompt: "Как работает реферальная программа?" },
+  { title: "ДМС для бизнеса", icon: "plus", prompt: "Как подключить ДМС для бизнеса?" },
+  { title: "Онлайн-овердрафт", icon: "wallet", prompt: "Проверь, хватает ли кэша или нужен овердрафт" },
+  { title: "Эквайринг для бизнеса", icon: "details", prompt: "Какие условия по эквайрингу?" },
+] as const;
+
+const SIGNING_STATUS_ID = 17010;
 
 const titles = {
   documents: "Документы",
@@ -58,7 +69,22 @@ export function App() {
   const [operationsReload, setOperationsReload] = useState(0);
   const [filter, setFilter] = useState<OperationFilter>("all");
   const [chatOpen, setChatOpen] = useState(false);
+  const [chatPrompt, setChatPrompt] = useState<string | undefined>(undefined);
+  const [chatAutoVoice, setChatAutoVoice] = useState(false);
+  const [insightDismissed, setInsightDismissed] = useState(false);
+  const [theme, setTheme] = useState<"light" | "dark">(() => {
+    try {
+      return localStorage.getItem("rakhunak-theme") === "dark" ? "dark" : "light";
+    } catch {
+      return "light";
+    }
+  });
+  const [slideIndex, setSlideIndex] = useState(0);
+  const [slideDir, setSlideDir] = useState<"next" | "prev">("next");
   const [copyStatus, setCopyStatus] = useState("");
+  const swipeStartX = useRef<number | null>(null);
+  const fabHoldTimer = useRef<number | null>(null);
+  const fabLongPressed = useRef(false);
   const activeRequest = useRef<AbortController>(null);
   const balanceRequest = useRef<AbortController>(null);
   const chatTrigger = useRef<HTMLButtonElement>(null);
@@ -69,6 +95,20 @@ export function App() {
   const token = profile?.value?.token;
   const accounts = profile?.value?.client.accounts ?? [];
   const accountNumber = accounts.find((account) => account === selectedAccount) ?? accounts[0];
+  const accountSlides: (string | undefined)[] = accounts.length ? accounts : [undefined];
+  const totalSlides = accountSlides.length + 1;
+  const activeSlide = Math.min(slideIndex, totalSlides - 1);
+  const isSummarySlide = activeSlide === accountSlides.length;
+  const pendingCount = (documents?.value ?? []).filter((d) => d.status.id === SIGNING_STATUS_ID).length;
+
+  useEffect(() => {
+    document.documentElement.dataset.theme = theme;
+    try {
+      localStorage.setItem("rakhunak-theme", theme);
+    } catch {
+      // Ignore storage errors in restricted environments.
+    }
+  }, [theme]);
 
   useEffect(() => {
     const controller = new AbortController();
@@ -144,11 +184,36 @@ export function App() {
   }
 
   function changeAccount(account: string) {
+    const index = accounts.indexOf(account);
+    if (index >= 0) setSlideIndex(index);
     if (account === accountNumber) return;
     balanceRequest.current?.abort();
     setBalance(null);
     setCopyStatus("");
     setSelectedAccount(account);
+  }
+
+  function goToSlide(nextIndex: number) {
+    const normalized = ((nextIndex % totalSlides) + totalSlides) % totalSlides;
+    if (normalized === activeSlide) return;
+    const forwardDist = (normalized - activeSlide + totalSlides) % totalSlides;
+    const backwardDist = (activeSlide - normalized + totalSlides) % totalSlides;
+    setSlideDir(forwardDist <= backwardDist ? "next" : "prev");
+    setSlideIndex(normalized);
+    const targetAccount = accountSlides[normalized];
+    if (targetAccount && targetAccount !== accountNumber) {
+      balanceRequest.current?.abort();
+      setBalance(null);
+      setCopyStatus("");
+      setSelectedAccount(targetAccount);
+    }
+  }
+
+  function clearFabHold() {
+    if (fabHoldTimer.current !== null) {
+      window.clearTimeout(fabHoldTimer.current);
+      fabHoldTimer.current = null;
+    }
   }
 
   function openScreen(next: Screen) {
@@ -164,8 +229,10 @@ export function App() {
     setNavigation(["documents"]);
   }
 
-  function openChat(button: HTMLButtonElement) {
-    chatTrigger.current = button;
+  function openChat(source?: HTMLButtonElement | string, startVoice = false) {
+    if (source instanceof HTMLButtonElement) chatTrigger.current = source;
+    setChatPrompt(typeof source === "string" ? source : undefined);
+    setChatAutoVoice(startVoice);
     setChatOpen(true);
   }
 
@@ -183,23 +250,7 @@ export function App() {
   return (
     <div className="phone">
       <div className="home" inert={chatOpen}>
-        {screen === "home" ? (
-          <header className="topbar">
-            <button type="button" className="client-picker" aria-haspopup="dialog"
-              aria-label={`Выбрать организацию. Сейчас: ${clientName}`}
-              onClick={() => organizationDialog.current?.showModal()}>
-              <span className="avatar"><HomeIcon name="user" /></span>
-              <span className="client-name">{clientName}</span>
-              <HomeIcon name="chevron" />
-            </button>
-            <button className="icon-btn" type="button" aria-label="Настройка счетов" onClick={() => openScreen("accounts")}>
-              <HomeIcon name="settings" />
-            </button>
-            <button className="icon-btn" type="button" aria-label="Уведомления" onClick={() => openScreen("notifications")}>
-              <HomeIcon name="bell" />
-            </button>
-          </header>
-        ) : (
+        {screen !== "home" && (
           <header className="screen-header">
             {navigation.length > 1 && (
               <button type="button" className="icon-btn" aria-label="Назад" onClick={goBack}><HomeIcon name="back" /></button>
@@ -209,137 +260,268 @@ export function App() {
         )}
 
         {screen === "home" ? (
-        <main className="scroll" key="home">
-            <section className="account-card" aria-labelledby="account-heading">
-              <div className="account-heading">
-                <h1 id="account-heading">Расчётный счёт</h1>
-                {accounts.length > 1 ? (
-                  <select
-                    className="account-picker"
-                    aria-label="Выбрать счёт"
-                    value={accountNumber}
-                    onChange={(event) => changeAccount(event.target.value)}
-                  >
-                    {accounts.map((account, index) => (
-                      <option key={account} value={account}>
-                        {index === 0 ? "Основной" : `Счёт ${index + 1}`} · {account.slice(-4)}
-                      </option>
-                    ))}
-                  </select>
-                ) : null}
-              </div>
-
-              <div className="account-details" aria-live="polite">
-                <div className="iban-row">
-                  <p className="iban"><span>IBAN</span> {accountNumber ? formatIban(accountNumber) : "—"}</p>
-                  {accountNumber && (
-                    <button className="copy-iban" type="button" aria-label="Скопировать IBAN" onClick={copyIban}>
-                      <HomeIcon name="copy" />
-                    </button>
-                  )}
-                </div>
-                <div className="balance">
-                  {amount ? (
-                    <>{money.format(Number(amount.balance))} <small>{amount.currency.alphaCode}</small></>
-                  ) : "—"}
-                </div>
-                {!profile || (accountNumber && !balance) ? <p className="account-status">Загрузка счёта…</p> : null}
-                {profile?.value && !accountNumber && <p className="account-status">Счетов нет.</p>}
-                {balance?.error && <p className="account-status">{balance.error}</p>}
-                {profile?.error && <p className="account-status">{profile.error}</p>}
-                {copyStatus && <p className="account-status">{copyStatus}</p>}
-              </div>
-
-              <div className="account-actions">
-                <button type="button" disabled><HomeIcon name="wallet" /> Карты</button>
-                <button type="button" disabled><HomeIcon name="details" /> Реквизиты</button>
-                <button type="button" disabled><HomeIcon name="document" /> Выписка</button>
-                <button type="button" disabled><HomeIcon name="info" /> Ограничения</button>
-              </div>
-            </section>
-
-            {(profile?.error || balance?.error || documents?.error) && (
-              <button
-                className="retry-btn"
-                type="button"
-                onClick={() => {
-                  resetClientData();
-                  setRetry((value) => value + 1);
-                }}
-              >
-                Обновить данные
-              </button>
-            )}
-
-            <div className="quick">
-              <button type="button" onClick={() => openDocuments("На подпись")}><HomeIcon name="pen" /> На подпись</button>
-              <button type="button" disabled={!token} onClick={(event) => openChat(event.currentTarget)}><HomeIcon name="chat" /> Переписка</button>
-            </div>
-
-            <ul className="promo-strip" aria-label="Предложения для бизнеса" tabIndex={0}>
-              <li className="promo-card">
-                Кредитный лимит
-                <HomeIcon name="chart" />
-              </li>
-              <li className="promo-card">
-                Депозиты
-                <HomeIcon name="wallet" />
-              </li>
-              <li className="promo-card">
-                Пакеты услуг
-                <HomeIcon name="briefcase" />
-              </li>
-            </ul>
-
-            <section className="operations" aria-labelledby="operations-heading">
-              <div className="operations-heading">
-                <h2 id="operations-heading">Операции</h2>
-                <span>По всем счетам</span>
-              </div>
-              <div className="tabs" role="group" aria-label="Тип операций">
-                {operationFilters.map(({ id, label }) => (
+          <main className="scroll" key="home">
+            <div className="tab-view">
+              <div className="hero-surface">
+                <header className="topbar">
+                  <span className="avatar"><HomeIcon name="user" /></span>
                   <button
-                    key={id}
-                    className="tab"
                     type="button"
-                    aria-pressed={filter === id}
-                    onClick={() => setFilter(id)}
+                    className="client-picker"
+                    aria-haspopup="dialog"
+                    aria-label={`Выбрать организацию. Сейчас: ${clientName}`}
+                    onClick={() => organizationDialog.current?.showModal()}
                   >
-                    {label}
+                    <span className="client-picker-label">Организация</span>
+                    <span className="client-picker-value">
+                      <span className="client-picker-name">{clientName}</span>
+                      <HomeIcon name="chevron" />
+                    </span>
                   </button>
-                ))}
-              </div>
-              <div className="operations-content" aria-live="polite">
-                {profile?.error || documents?.error ? (
-                  <p className="empty">{documents?.error ?? "Операции недоступны."}</p>
-                ) : !documents ? (
-                  <p className="empty">Загрузка операций…</p>
-                ) : visibleOperations.length ? (
-                  <ul className="operation-list">
-                    {visibleOperations.map((document) => {
-                      const attributes = attrMap(document.attributes);
-                      const operationAmount = attributes.COMMON_COLUMNS_AMOUNT;
+                  <button
+                    className="icon-btn theme-btn"
+                    type="button"
+                    aria-label={theme === "dark" ? "Включить светлую тему" : "Включить тёмную тему"}
+                    title={theme === "dark" ? "Светлая тема" : "Тёмная тема"}
+                    onClick={() => setTheme((cur) => (cur === "dark" ? "light" : "dark"))}
+                  >
+                    <HomeIcon name={theme === "dark" ? "sun" : "moon"} />
+                  </button>
+                  <button className="icon-btn" type="button" aria-label="Настройка счетов" onClick={() => openScreen("accounts")}>
+                    <HomeIcon name="settings" />
+                  </button>
+                  <button className="icon-btn" type="button" aria-label="Уведомления" onClick={() => openScreen("notifications")}>
+                    <HomeIcon name="bell" />
+                  </button>
+                </header>
+
+                <section
+                  className="account-card"
+                  aria-labelledby="account-heading"
+                  onPointerDown={(event) => {
+                    if (event.button !== 0 && event.pointerType === "mouse") return;
+                    const target = event.target as HTMLElement;
+                    if (target.closest("button, select, input")) return;
+                    swipeStartX.current = event.clientX;
+                  }}
+                  onPointerUp={(event) => {
+                    if (swipeStartX.current === null) return;
+                    const deltaX = event.clientX - swipeStartX.current;
+                    swipeStartX.current = null;
+                    if (Math.abs(deltaX) > 36) goToSlide(activeSlide + (deltaX < 0 ? 1 : -1));
+                  }}
+                  onPointerCancel={() => {
+                    swipeStartX.current = null;
+                  }}
+                >
+                  <div
+                    key={isSummarySlide ? "summary" : (accountNumber ?? `slide-${activeSlide}`)}
+                    className={`account-slide slide-${slideDir}`}
+                  >
+                    {isSummarySlide ? (
+                      <div className="account-summary-box" aria-live="polite">
+                        <h1 id="account-heading" className="account-summary-title">Всего доступно на счетах:</h1>
+                        <ul className="account-summary-list">
+                          {amount ? (
+                            <li>
+                              <strong>{money.format(Number(amount.balance))}</strong>{" "}
+                              <span>{amount.currency.alphaCode}</span>
+                            </li>
+                          ) : (
+                            <li><strong>—</strong> <span>BYN</span></li>
+                          )}
+                          {accounts.slice(1).map((acc) => (
+                            <li key={acc} className="account-summary-sub">
+                              <span>Счёт · {acc.slice(-4)}</span>
+                            </li>
+                          ))}
+                        </ul>
+                        {!profile && <p className="account-status">Загружаем счета…</p>}
+                        {profile?.error && <p className="account-status">{profile.error}</p>}
+                      </div>
+                    ) : (
+                      <>
+                        <div className="account-heading">
+                          <h1 id="account-heading">Расчётный счёт</h1>
+                          {accounts.length > 1 ? (
+                            <select
+                              className="account-picker"
+                              aria-label="Выбрать счёт"
+                              value={accountNumber}
+                              onChange={(event) => changeAccount(event.target.value)}
+                            >
+                              {accounts.map((account, index) => (
+                                <option key={account} value={account}>
+                                  {index === 0 ? "Основной" : `Счёт ${index + 1}`} · {account.slice(-4)}
+                                </option>
+                              ))}
+                            </select>
+                          ) : null}
+                        </div>
+
+                        <div className="account-details" aria-live="polite">
+                          <div className="iban-row">
+                            <p className="iban"><span>IBAN</span> {accountNumber ? formatIban(accountNumber) : "—"}</p>
+                            {accountNumber && (
+                              <button className="copy-iban" type="button" aria-label="Скопировать IBAN" onClick={copyIban}>
+                                <HomeIcon name="copy" />
+                              </button>
+                            )}
+                          </div>
+                          <div className="balance">
+                            {amount ? (
+                              <>{money.format(Number(amount.balance))} <small>{amount.currency.alphaCode}</small></>
+                            ) : "—"}
+                          </div>
+                          {!profile || (accountNumber && !balance) ? <p className="account-status">Загрузка счёта…</p> : null}
+                          {profile?.value && !accountNumber && <p className="account-status">Счетов нет.</p>}
+                          {balance?.error && <p className="account-status">{balance.error}</p>}
+                          {profile?.error && <p className="account-status">{profile.error}</p>}
+                          {copyStatus && <p className="account-status">{copyStatus}</p>}
+                        </div>
+
+                        <div className="account-actions">
+                          <button type="button" onClick={() => openChat("Покажи информацию по картам и лимитам")}>
+                            <HomeIcon name="wallet" /> Карты
+                          </button>
+                          <button
+                            type="button"
+                            onClick={() => {
+                              if (accountNumber) void copyIban();
+                              else openScreen("accounts");
+                            }}
+                          >
+                            <HomeIcon name="details" /> Реквизиты
+                          </button>
+                          <button type="button" onClick={() => openDocuments("Все")}>
+                            <HomeIcon name="document" /> Выписка
+                          </button>
+                          <button type="button" onClick={() => openChat("Есть ли ограничения по счетам?")}>
+                            <HomeIcon name="info" /> Огранич-я
+                          </button>
+                        </div>
+                      </>
+                    )}
+                  </div>
+
+                  <div className="account-dots" role="tablist" aria-label="Счета и сводка">
+                    {Array.from({ length: totalSlides }, (_, index) => {
+                      const active = index === activeSlide;
+                      const label = index === accountSlides.length
+                        ? "Всего доступно на счетах"
+                        : index === 0
+                          ? "Основной счёт"
+                          : `Счёт ${index + 1}`;
                       return (
-                        <li key={document.id} className="operation">
-                          <span className="operation-icon"><HomeIcon name="outgoing" /></span>
-                          <div className="operation-details">
-                            <strong>{attributes.COMMON_COLUMNS_CONTRAGENT || "Платёж"}</strong>
-                            {attributes.PAYMENT_PURPOSE && <p>{attributes.PAYMENT_PURPOSE}</p>}
-                          </div>
-                          <div className="operation-amount">
-                            <strong>{operationAmount ? `−${money.format(Number(operationAmount))} BYN` : "—"}</strong>
-                            <p>{attributes.COMMON_COLUMNS_DOC_DATE}</p>
-                            <p>{document.status.name}</p>
-                          </div>
-                        </li>
+                        <button
+                          key={label}
+                          type="button"
+                          role="tab"
+                          aria-selected={active}
+                          aria-label={label}
+                          className={active ? "dot active" : "dot"}
+                          onClick={() => goToSlide(index)}
+                        />
                       );
                     })}
-                  </ul>
-                ) : (
-                  <p className="empty">{filter === "in" ? "Поступлений нет." : "Операций нет."}</p>
-                )}
+                  </div>
+                </section>
               </div>
-            </section>
+
+              <div className="home-sheet">
+                <div className="quick">
+                  <button type="button" onClick={() => openDocuments("На подпись")}>
+                    <span className="quick-ico"><HomeIcon name="pen" /></span>
+                    <span className="quick-text">
+                      <strong>На подпись</strong>
+                      <span>Новых: {pendingCount}</span>
+                    </span>
+                  </button>
+                  <button type="button" onClick={(event) => openChat(event.currentTarget)}>
+                    <span className="quick-ico"><HomeIcon name="chat" /></span>
+                    <span className="quick-text">
+                      <strong>Переписка</strong>
+                      <span>ИИ-чат</span>
+                    </span>
+                  </button>
+                </div>
+
+                <ul className="promo-strip" aria-label="Предложения для бизнеса" tabIndex={0}>
+                  {promoStories.map(({ title, icon, prompt }) => (
+                    <li className="promo-card" key={title}>
+                      <button type="button" className="promo-inner" onClick={() => openChat(prompt)}>
+                        <span>{title}</span>
+                        <span className="promo-badge"><HomeIcon name={icon} /></span>
+                      </button>
+                    </li>
+                  ))}
+                </ul>
+
+                <section className="operations" aria-labelledby="operations-heading">
+                  <div className="operations-heading">
+                    <div>
+                      <h2 id="operations-heading">Операции по счетам</h2>
+                      <span>По всем счетам</span>
+                    </div>
+                  </div>
+                  <div className="tabs" role="group" aria-label="Тип операций">
+                    {operationFilters.map(({ id, label }) => (
+                      <button
+                        key={id}
+                        className="tab"
+                        type="button"
+                        aria-pressed={filter === id}
+                        onClick={() => setFilter(id)}
+                      >
+                        {label}
+                      </button>
+                    ))}
+                  </div>
+                  <div className="operations-content" aria-live="polite">
+                    {profile?.error || documents?.error ? (
+                      <div className="empty-retry-wrap">
+                        <p className="empty">{documents?.error ?? "Операции недоступны."}</p>
+                        <button
+                          className="inline-retry-btn"
+                          type="button"
+                          onClick={() => {
+                            resetClientData();
+                            setRetry((value) => value + 1);
+                          }}
+                        >
+                          Повторить
+                        </button>
+                      </div>
+                    ) : !documents ? (
+                      <p className="empty">Загрузка операций…</p>
+                    ) : visibleOperations.length ? (
+                      <ul className="operation-list" key={filter}>
+                        {visibleOperations.map((document) => {
+                          const attributes = attrMap(document.attributes);
+                          const operationAmount = attributes.COMMON_COLUMNS_AMOUNT;
+                          return (
+                            <li key={document.id} className="operation">
+                              <span className="operation-icon"><HomeIcon name="outgoing" /></span>
+                              <div className="operation-details">
+                                <strong>{attributes.COMMON_COLUMNS_CONTRAGENT || "Платёж"}</strong>
+                                {attributes.PAYMENT_PURPOSE && <p>{attributes.PAYMENT_PURPOSE}</p>}
+                              </div>
+                              <div className="operation-amount">
+                                <strong>{operationAmount ? `−${money.format(Number(operationAmount))} BYN` : "—"}</strong>
+                                <p>{attributes.COMMON_COLUMNS_DOC_DATE}</p>
+                                <p>{document.status.name}</p>
+                              </div>
+                            </li>
+                          );
+                        })}
+                      </ul>
+                    ) : (
+                      <p className="empty">{filter === "in" ? "Поступлений нет." : "Операций нет."}</p>
+                    )}
+                  </div>
+                </section>
+              </div>
+            </div>
           </main>
         ) : (
           <main className="scroll bank-screen" key={screen}>
@@ -351,7 +533,7 @@ export function App() {
             {screen === "products" && <ProductsView />}
             {screen === "info" && (
               <InfoView onAccounts={() => openScreen("accounts")} onNotifications={() => openScreen("notifications")}
-                onHelp={() => openScreen("help")} onChat={openChat} hasSession={Boolean(token)} />
+                onHelp={() => openScreen("help")} onChat={openChat} hasSession />
             )}
             {screen === "accounts" && (
               <AccountsView accounts={accounts} token={token} activeAccount={accountNumber}
@@ -363,16 +545,76 @@ export function App() {
           </main>
         )}
 
-        {screen === "home" && (
-          <button className="fab" type="button" aria-label="Чат" title="Чат" aria-haspopup="dialog"
-            disabled={!token} onClick={(event) => openChat(event.currentTarget)}>
-            <HomeIcon name="chat" />
+        {screen === "home" && !insightDismissed && !chatOpen && (
+          <div className="proactive-toast" role="status">
+            <button
+              type="button"
+              className="proactive-toast-main"
+              onClick={() => {
+                setInsightDismissed(true);
+                openChat("Покажи календарь кэша");
+              }}
+            >
+              <span className="proactive-toast-copy">
+                <strong>18 дек. остаток упадёт до 1 400 BYN</strong>
+                <span>Открыть календарь кэша</span>
+              </span>
+            </button>
+            <button
+              type="button"
+              className="proactive-toast-close"
+              aria-label="Скрыть подсказку"
+              onClick={() => setInsightDismissed(true)}
+            >
+              <HomeIcon name="close" />
+            </button>
+          </div>
+        )}
+
+        {screen === "home" && !chatOpen && (
+          <button
+            className="fab"
+            type="button"
+            aria-label="ИИ-ассистент"
+            title="ИИ-ассистент (удерживайте для голосового запуска)"
+            aria-haspopup="dialog"
+            onPointerDown={(event) => {
+              if (event.pointerType === "mouse" && event.button !== 0) return;
+              fabLongPressed.current = false;
+              clearFabHold();
+              const button = event.currentTarget;
+              fabHoldTimer.current = window.setTimeout(() => {
+                fabHoldTimer.current = null;
+                fabLongPressed.current = true;
+                setInsightDismissed(true);
+                chatTrigger.current = button;
+                openChat(undefined, true);
+              }, 320);
+            }}
+            onPointerUp={clearFabHold}
+            onPointerLeave={clearFabHold}
+            onPointerCancel={clearFabHold}
+            onContextMenu={(event) => event.preventDefault()}
+            onClick={(event) => {
+              clearFabHold();
+              if (fabLongPressed.current) {
+                fabLongPressed.current = false;
+                return;
+              }
+              setInsightDismissed(true);
+              openChat(event.currentTarget, false);
+            }}
+          >
+            <AiLogo size={32} />
+            {!insightDismissed && (
+              <span className="fab-badge" aria-label="Есть новый инсайт">{pendingCount + 1}</span>
+            )}
           </button>
         )}
 
         <nav className="bottom-nav" aria-label="Основное меню">
-          {tabs.map(({ id, label, icon }) => (
-            <button className="nav-item" type="button" key={id}
+          {tabs.map(({ id, label, icon, className }) => (
+            <button className={`nav-item${className ? ` ${className}` : ""}`} type="button" key={id}
               aria-current={activeTab === id ? "page" : undefined}
               onClick={() => id === "documents" ? openDocuments("Все") : setNavigation([id])}>
               <HomeIcon name={icon} />{label}
@@ -398,11 +640,15 @@ export function App() {
         </dialog>
       </div>
 
-      {chatOpen && token && (
+      {chatOpen && (
         <ChatSheet
           token={token}
+          initialPrompt={chatPrompt}
+          autoStartVoice={chatAutoVoice}
           onClose={() => {
             setChatOpen(false);
+            setChatPrompt(undefined);
+            setChatAutoVoice(false);
             setOperationsReload((value) => value + 1);
             requestAnimationFrame(() => chatTrigger.current?.focus());
           }}

@@ -62,10 +62,29 @@ export const agentUiBlockSchema = z.discriminatedUnion("type", [
   }),
   z.object({
     type: z.literal("payment_draft"),
+    id: z.string().optional(),
     documentId: z.number().optional(),
     sourceOperation: z.object({ id: z.number(), date: z.string().optional() }).optional(),
     requisites: z.record(z.string()),
     needsConfirmation: z.boolean(),
+  }),
+  z.object({
+    type: z.literal("payment_diff"),
+    id: z.string().optional(),
+    title: z.string().optional(),
+    documentId: z.number().optional(),
+    sourceOperation: z.object({ id: z.number(), date: z.string().optional() }).optional(),
+    needsConfirmation: z.boolean().default(true),
+    fields: z.array(
+      z.object({
+        key: z.string(),
+        label: z.string(),
+        before: z.string().optional(),
+        after: z.string(),
+        source: z.string(),
+        status: z.enum(["unchanged", "changed", "missing"]).default("unchanged"),
+      }),
+    ),
   }),
   z.object({
     type: z.literal("balance"),
@@ -73,6 +92,7 @@ export const agentUiBlockSchema = z.discriminatedUnion("type", [
   }),
   z.object({
     type: z.literal("forecast"),
+    id: z.string().optional(),
     horizonDays: z.number(),
     projectedBalance: z.string(),
     rationale: z.string(),
@@ -110,6 +130,7 @@ export const agentUiBlockSchema = z.discriminatedUnion("type", [
   }),
   z.object({
     type: z.literal("chart"),
+    id: z.string().optional(),
     title: z.string(),
     kind: z.enum(["bar", "line"]),
     series: z.array(z.object({ label: z.string(), value: z.number() })),
@@ -117,6 +138,7 @@ export const agentUiBlockSchema = z.discriminatedUnion("type", [
   }),
   z.object({
     type: z.literal("calendar_cashflow"),
+    id: z.string().optional(),
     title: z.string().optional(),
     month: z.string(),
     summary: z.string().optional(),
@@ -124,6 +146,7 @@ export const agentUiBlockSchema = z.discriminatedUnion("type", [
   }),
   z.object({
     type: z.literal("rehearsal_controls"),
+    id: z.string().optional(),
     title: z.string().optional(),
     amount: z.string(),
     date: z.string(),
