@@ -47,6 +47,6 @@ export async function classifyIntent(
 export class DeepSeekAiProvider extends OpenAiCompatibleProvider {
   constructor(apiKey: string, publicReferencesOnly = false) {
     const baseUrl = 'https://api.deepseek.com';
-    super(baseUrl, apiKey, 'deepseek-flash', true, createBankFailureWording(baseUrl, apiKey, 'deepseek-flash', true), publicReferencesOnly);
+    super(baseUrl, apiKey, 'deepseek-flash', true, createBankFailureWording(baseUrl, apiKey, 'deepseek-flash', true), publicReferencesOnly, !publicReferencesOnly);
   }
 }

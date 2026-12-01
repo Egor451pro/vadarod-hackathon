@@ -323,6 +323,7 @@ export function ChatSheet({ token, loadingProfile = false, initialPrompt, autoSt
   const [sessionAttempt, setSessionAttempt] = useState(0);
   const [listening, setListening] = useState(false);
   const [liveTranscript, setLiveTranscript] = useState("");
+  const [voiceCaption, setVoiceCaption] = useState("");
   const [lastVoiceRequest, setLastVoiceRequest] = useState("");
   const composerInput = useRef<HTMLInputElement>(null);
   const [speaker, setSpeaker] = useState(readVoicePreference);
@@ -645,7 +646,8 @@ export function ChatSheet({ token, loadingProfile = false, initialPrompt, autoSt
   function speakReply(text: string | null | undefined, fromVoice: boolean, signal?: AbortSignal) {
     if (!fromVoice || !text || signal?.aborted) return;
     const turn = ++conversationTurn.current;
-    const playback = voice.speak(text, speaker);
+    setVoiceCaption("");
+    const playback = voice.speak(text, speaker, setVoiceCaption);
     // Let the refreshed session render before deciding whether the microphone
     // can reopen. Payment confirmation and signing require a separate turn.
     const resume = async () => {
@@ -1266,6 +1268,7 @@ export function ChatSheet({ token, loadingProfile = false, initialPrompt, autoSt
               Исправить распознанный текст
             </button>
           )}
+          {speaking && voiceCaption && <div role="status">Ассистент: {voiceCaption}</div>}
           {listening && (
             <div className="voice-ai-pill" role="status" aria-live="polite">
               <div className="voice-wave" aria-hidden="true">

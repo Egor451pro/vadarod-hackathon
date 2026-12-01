@@ -74,11 +74,12 @@ export async function registerVoiceRoutes(app: FastifyInstance) {
       speaker: z.enum(voiceSpeakers).default(defaultVoiceSpeaker),
     }).safeParse(request.body);
     if (!parsed.success) throw new ApiError('BAD_REQUEST', 'Проверьте текст и выбранный голос');
+    const narration = spokenSummary(parsed.data.text);
     const upstream = await fetch(voiceUrl('/tts'), {
       method: 'POST', headers: { ...headers(), 'Content-Type': 'application/json' },
-      body: JSON.stringify({ speaker: parsed.data.speaker, text: spokenSummary(parsed.data.text) }), signal: AbortSignal.timeout(60000),
+      body: JSON.stringify({ speaker: parsed.data.speaker, text: narration }), signal: AbortSignal.timeout(60000),
     });
     if (!upstream.ok) throw new ApiError('UPSTREAM_ERROR', 'Не удалось озвучить ответ');
-    return reply.type('audio/wav').send(Buffer.from(await upstream.arrayBuffer()));
+    return reply.header('X-Spoken-Text', Buffer.from(narration).toString('base64')).type('audio/wav').send(Buffer.from(await upstream.arrayBuffer()));
   });
 }

@@ -1,6 +1,26 @@
 import assert from 'node:assert/strict';
 import test from 'node:test';
-import { classifyIntent } from './deepseek.js';
+import { classifyIntent, DeepSeekAiProvider } from './deepseek.js';
+import { DemoAiProvider } from './demo.js';
+
+test('calendar definition stays conversational and a model tool call opens the calendar', async t => {
+  const provider = new DeepSeekAiProvider('test');
+  const ctx = { clientId: 1, sessionId: 'test', history: [] };
+  const render = t.mock.method(DemoAiProvider.prototype, 'respond', async () => ({ text: 'Календарь', blocks: [], intent: 'cashflow' }));
+  const responses = [
+    { content: JSON.stringify({ text: 'Это календарь поступлений и расходов.' }) },
+    { tool_calls: [{ function: { name: 'show_view', arguments: JSON.stringify({ view: 'cashflow' }) } }] },
+  ];
+  t.mock.method(globalThis, 'fetch', async (_url: string, init: RequestInit) => {
+    assert.equal(JSON.parse(String(init.body)).tools[0].function.name, 'show_view');
+    return Response.json({ choices: [{ message: responses.shift() }] });
+  });
+  const definition = await provider.respond(ctx, 'Что такое календарь кэша?');
+  assert.equal(definition.text, 'Это календарь поступлений и расходов.');
+  assert.equal(render.mock.callCount(), 0);
+  await provider.respond(ctx, 'Покажи мой календарь');
+  assert.equal(render.mock.calls[0]?.arguments[2], 'cashflow');
+});
 
 test('classifies a request using the DeepSeek response', async () => {
   const mockFetch: typeof fetch = async (_url, options) => {

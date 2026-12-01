@@ -84,6 +84,9 @@ test('previews cumulative audio and only finalizes the completed recording', asy
   tick();
   now += 1000;
   tick();
+  assert.equal(recorder!.state, 'recording');
+  now += 1000;
+  tick();
   responses.at(-1)!(Response.json({ text: 'second turn' }));
   await flush();
   assert.deepEqual(transcripts.at(-1), ['second turn', true]);

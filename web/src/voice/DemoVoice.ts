@@ -12,7 +12,7 @@ export interface VoiceEngine {
   onListeningChange(handler: (listening: boolean) => void): () => void;
   startListening(): Promise<void>;
   stop(): void;
-  speak(text: string, speaker: VoiceSpeaker): Promise<void>;
+  speak(text: string, speaker: VoiceSpeaker, onCaption?: (text: string) => void): Promise<void>;
   interrupt(): void;
   dispose(): void;
 }

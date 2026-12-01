@@ -1,6 +1,6 @@
 import type { VoiceSpeaker } from '@vadarod/shared';
 
-const SILENCE_MS = 950;
+const SILENCE_MS = 2000;
 const MIN_SPEECH_MS = 300;
 const MAX_LISTEN_MS = 15_000;
 const RMS_THRESHOLD = 0.028;
@@ -294,7 +294,7 @@ export class BrowserVoice {
       if (this.transcription === controller) this.transcription = null;
     }
   }
-  async speak(text: string, speaker: VoiceSpeaker) {
+  async speak(text: string, speaker: VoiceSpeaker, onCaption?: (text: string) => void) {
     if (!text.trim() || this.listening) return;
     this.interrupt();
     const controller = new AbortController();
@@ -312,6 +312,8 @@ export class BrowserVoice {
         if (!response.ok) throw new Error();
         const blob = await response.blob();
         if (signal.aborted) return;
+        const caption = response.headers.get("X-Spoken-Text");
+        if (caption && onCaption) onCaption(new TextDecoder().decode(Uint8Array.from(atob(caption), ch => ch.charCodeAt(0))));
         await this.playSpeech(blob, signal);
         if (signal.aborted) return;
     } catch {
