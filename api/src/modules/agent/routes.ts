@@ -1,0 +1,383 @@
+import type { FastifyInstance } from 'fastify';
+import { z } from 'zod';
+import { and, eq, asc } from 'drizzle-orm';
+import { db } from '../../db/client.js';
+import { agentSessions, agentMessages, documents, idempotencyKeys } from '../../db/schema.js';
+import { ApiError } from '../../errors.js';
+import { requireAuth } from '../../auth/jwt.js';
+import { writeAudit } from '../../audit.js';
+import { DemoAiProvider } from '../../ai/demo.js';
+import type { AgentUiBlock } from '@vadarod/shared';
+import { config } from '../../config.js';
+import { createHash } from 'node:crypto';
+
+const aiProvider = new DemoAiProvider();
+
+function idempHash(body: unknown): string {
+  return createHash('sha256').update(JSON.stringify(body)).digest('hex');
+}
+
+export async function registerAgentRoutes(app: FastifyInstance) {
+  const auth = requireAuth;
+
+  // ── POST /agent/sessions ─────────────────────────────────────────────────
+  app.post('/sessions', { preHandler: auth }, async (request, reply) => {
+    const rows = await db
+      .insert(agentSessions)
+      .values({ clientId: request.clientId })
+      .returning();
+
+    await writeAudit({
+      clientId: request.clientId,
+      action: 'agent.session.create',
+      objectType: 'session',
+      objectId: rows[0]!.id,
+      result: 'ok',
+      requestId: request.id,
+    });
+
+    return reply.status(201).send({
+      id: rows[0]!.id,
+      clientId: rows[0]!.clientId,
+      status: rows[0]!.status,
+      messages: [],
+    });
+  });
+
+  // ── GET /agent/sessions/:id ──────────────────────────────────────────────
+  app.get('/sessions/:id', { preHandler: auth }, async (request, reply) => {
+    const { id } = request.params as { id: string };
+    const session = await getSession(id, request.clientId);
+
+    // On-read operator promotion
+    await promoteAcceptedDocs(request.clientId);
+
+    const msgs = await db
+      .select()
+      .from(agentMessages)
+      .where(eq(agentMessages.sessionId, id))
+      .orderBy(asc(agentMessages.createdAt));
+
+    return reply.send({
+      id: session.id,
+      clientId: session.clientId,
+      status: session.status,
+      pendingDocumentId: session.pendingDocumentId,
+      messages: msgs.map(msgToDto),
+    });
+  });
+
+  // ── POST /agent/sessions/:id/messages ────────────────────────────────────
+  app.post(
+    '/sessions/:id/messages',
+    { preHandler: auth },
+    async (request, reply) => {
+      const { id } = request.params as { id: string };
+      const session = await getSession(id, request.clientId);
+
+      const bodySchema = z.object({ text: z.string().min(1) });
+      const parsed = bodySchema.safeParse(request.body);
+      if (!parsed.success) throw new ApiError('BAD_REQUEST', 'Поле text обязательно');
+      const { text } = parsed.data;
+
+      // Save user message
+      await db.insert(agentMessages).values({
+        sessionId: id,
+        role: 'user',
+        text,
+        blocks: [],
+      });
+
+      await writeAudit({
+        clientId: request.clientId,
+        action: 'agent.message.user',
+        objectType: 'session',
+        objectId: id,
+        result: 'ok',
+        requestId: request.id,
+        meta: { text: text.slice(0, 200) },
+      });
+
+      // Build history for context
+      const history = await db
+        .select()
+        .from(agentMessages)
+        .where(eq(agentMessages.sessionId, id))
+        .orderBy(asc(agentMessages.createdAt))
+        .limit(20);
+
+      const aiCtx = {
+        clientId: request.clientId,
+        sessionId: id,
+        history: history.map((m) => ({
+          role: m.role as 'user' | 'assistant' | 'system',
+          text: m.text ?? '',
+        })),
+        pendingDocumentId: session.pendingDocumentId,
+        pendingAction: session.pendingAction,
+      };
+
+      const aiResp = await aiProvider.respond(aiCtx, text);
+
+      // Save assistant message
+      const [assistantMsg] = await db
+        .insert(agentMessages)
+        .values({
+          sessionId: id,
+          role: 'assistant',
+          text: aiResp.text,
+          blocks: aiResp.blocks as unknown[],
+        })
+        .returning();
+
+      // Update session if AI sets pending action
+      if (aiResp.pendingAction || aiResp.pendingDocumentId) {
+        await db.update(agentSessions).set({
+          pendingAction: aiResp.pendingAction ?? session.pendingAction,
+          pendingDocumentId: aiResp.pendingDocumentId ?? session.pendingDocumentId,
+          lastExplain: { steps: aiResp.explainSteps ?? [] } as unknown,
+        }).where(eq(agentSessions.id, id));
+      }
+
+      await writeAudit({
+        clientId: request.clientId,
+        action: 'agent.message.assistant',
+        objectType: 'session',
+        objectId: id,
+        result: 'ok',
+        requestId: request.id,
+        meta: { intent: aiResp.intent },
+      });
+
+      return reply.send(msgToDto(assistantMsg!));
+    },
+  );
+
+  // ── POST /agent/sessions/:id/confirm ────────────────────────────────────
+  app.post(
+    '/sessions/:id/confirm',
+    { preHandler: auth },
+    async (request, reply) => {
+      const { id } = request.params as { id: string };
+      const session = await getSession(id, request.clientId);
+
+      if (!session.pendingAction && !session.pendingDocumentId) {
+        throw new ApiError('BAD_REQUEST', 'Нет ожидающего действия для подтверждения');
+      }
+
+      await db.update(agentSessions)
+        .set({ status: 'awaiting_otp' })
+        .where(eq(agentSessions.id, id));
+
+      const [confirmMsg] = await db.insert(agentMessages).values({
+        sessionId: id,
+        role: 'assistant',
+        text: 'Подтверждение получено. Введите OTP-код (в DEMO_MODE: 000000).',
+        blocks: [{ type: 'otp_prompt', message: 'Введите одноразовый код из SMS' }] as AgentUiBlock[],
+      }).returning();
+
+      await writeAudit({
+        clientId: request.clientId,
+        action: 'agent.confirm',
+        objectType: 'session',
+        objectId: id,
+        result: 'ok',
+        requestId: request.id,
+        meta: { pendingAction: session.pendingAction },
+      });
+
+      return reply.send(msgToDto(confirmMsg!));
+    },
+  );
+
+  // ── POST /agent/sessions/:id/otp ────────────────────────────────────────
+  app.post(
+    '/sessions/:id/otp',
+    { preHandler: auth },
+    async (request, reply) => {
+      const { id } = request.params as { id: string };
+      const session = await getSession(id, request.clientId);
+
+      if (session.status !== 'awaiting_otp') {
+        throw new ApiError(
+          'CONFIRMATION_REQUIRED',
+          'Сначала подтвердите платёж (POST /confirm), затем вводите OTP',
+        );
+      }
+
+      const bodySchema = z.object({ code: z.string() });
+      const parsed = bodySchema.safeParse(request.body);
+      if (!parsed.success) throw new ApiError('BAD_REQUEST', 'Поле code обязательно');
+      const { code } = parsed.data;
+
+      // Validate OTP
+      if (config.DEMO_MODE) {
+        if (code !== '000000') {
+          await writeAudit({
+            clientId: request.clientId,
+            action: 'agent.otp',
+            objectType: 'session',
+            objectId: id,
+            result: 'blocked',
+            requestId: request.id,
+            meta: { reason: 'invalid_otp' },
+          });
+          throw new ApiError('OTP_INVALID', 'Неверный OTP. В DEMO_MODE используйте «000000»');
+        }
+      }
+
+      // If there's a pending document, sign it
+      let signResult: string | null = null;
+      if (session.pendingDocumentId) {
+        const docRows = await db
+          .select()
+          .from(documents)
+          .where(
+            and(
+              eq(documents.id, session.pendingDocumentId),
+              eq(documents.clientId, request.clientId),
+            ),
+          );
+
+        if (docRows[0]) {
+          const doc = docRows[0];
+          if (doc.statusId === 17010 || doc.statusId === 0) {
+            const now = new Date();
+            const attrs = (doc.attributes as Array<{ enumName: string; value: string }>) ?? [];
+            const updatedAttrs = attrs.filter((a) => a.enumName !== 'COMMON_COLUMNS_DATE_RECEIVED');
+            updatedAttrs.push({
+              enumName: 'COMMON_COLUMNS_DATE_RECEIVED',
+              value: now.toLocaleString('ru-BY'),
+            });
+
+            await db.update(documents).set({
+              statusId: 17020,
+              statusName: 'Принят банком',
+              statusColor: '#2196F3',
+              statusIcon: 'Received',
+              attributes: updatedAttrs,
+              acceptedAt: now,
+            }).where(eq(documents.id, session.pendingDocumentId));
+
+            signResult = `Документ #${session.pendingDocumentId} принят банком.`;
+          }
+        }
+      }
+
+      // Reset session
+      await db.update(agentSessions).set({
+        status: 'active',
+        pendingDocumentId: null,
+        pendingAction: null,
+      }).where(eq(agentSessions.id, id));
+
+      const [otpMsg] = await db.insert(agentMessages).values({
+        sessionId: id,
+        role: 'assistant',
+        text: signResult ?? 'OTP принят. Платёж отправлен.',
+        blocks: [
+          { type: 'text', text: signResult ?? 'Платёж успешно отправлен.' },
+        ] as AgentUiBlock[],
+      }).returning();
+
+      await writeAudit({
+        clientId: request.clientId,
+        action: 'agent.otp',
+        objectType: 'session',
+        objectId: id,
+        result: 'ok',
+        requestId: request.id,
+        meta: { pendingDocumentId: session.pendingDocumentId },
+      });
+
+      return reply.send(msgToDto(otpMsg!));
+    },
+  );
+
+  // ── GET /agent/sessions/:id/explain ─────────────────────────────────────
+  app.get(
+    '/sessions/:id/explain',
+    { preHandler: auth },
+    async (request, reply) => {
+      const { id } = request.params as { id: string };
+      const session = await getSession(id, request.clientId);
+
+      const explain = session.lastExplain as { steps?: string[] } | null;
+
+      const block: AgentUiBlock = {
+        type: 'explain',
+        steps: explain?.steps ?? ['Нет данных об объяснении для этой сессии'],
+        facts: ['Данные получены из bank mock DB'],
+        assumptions: ['DEMO_MODE активен — реальных транзакций нет'],
+      };
+
+      return reply.send({
+        sessionId: id,
+        explain: block,
+      });
+    },
+  );
+
+  // ── GET /audit ───────────────────────────────────────────────────────────
+  app.get('/audit', { preHandler: auth }, async (request, reply) => {
+    const q = request.query as { limit?: string };
+    const limit = Math.min(Number(q.limit ?? 50), 200);
+
+    const { auditLog } = await import('../../db/schema.js');
+    const { desc } = await import('drizzle-orm');
+
+    const rows = await db
+      .select()
+      .from(auditLog)
+      .where(eq(auditLog.clientId, request.clientId))
+      .orderBy(desc(auditLog.createdAt))
+      .limit(limit);
+
+    return reply.send(rows);
+  });
+}
+
+async function getSession(sessionId: string, clientId: number) {
+  const rows = await db
+    .select()
+    .from(agentSessions)
+    .where(and(eq(agentSessions.id, sessionId), eq(agentSessions.clientId, clientId)));
+
+  if (!rows[0]) throw new ApiError('NOT_FOUND', 'Сессия не найдена');
+  return rows[0];
+}
+
+async function promoteAcceptedDocs(clientId: number) {
+  try {
+    const { lt } = await import('drizzle-orm');
+    const fiveSecondsAgo = new Date(Date.now() - 5000);
+    await db
+      .update(documents)
+      .set({
+        statusId: 17041,
+        statusName: 'Исполнен',
+        statusColor: '#21A19A',
+        statusIcon: 'Success',
+        acceptedAt: null,
+      })
+      .where(
+        and(
+          eq(documents.clientId, clientId),
+          eq(documents.statusId, 17020),
+          lt(documents.acceptedAt, fiveSecondsAgo),
+        ),
+      );
+  } catch {
+    // non-critical
+  }
+}
+
+function msgToDto(msg: typeof agentMessages.$inferSelect) {
+  return {
+    id: msg.id,
+    role: msg.role,
+    text: msg.text,
+    blocks: msg.blocks ?? [],
+    createdAt: msg.createdAt?.toISOString(),
+  };
+}

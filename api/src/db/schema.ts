@@ -1,0 +1,110 @@
+import {
+  pgTable,
+  text,
+  integer,
+  boolean,
+  serial,
+  uuid,
+  jsonb,
+  timestamp,
+  primaryKey,
+} from 'drizzle-orm/pg-core';
+
+export const clients = pgTable('clients', {
+  id: integer('id').primaryKey(),
+  name: text('name').notNull(),
+  unp: text('unp').notNull(),
+  branch: jsonb('branch'),
+  type: jsonb('type'),
+  lawAddress: jsonb('law_address'),
+  contacts: jsonb('contacts'),
+});
+
+export const accounts = pgTable(
+  'accounts',
+  {
+    iban: text('iban').notNull(),
+    clientId: integer('client_id').notNull(),
+    currencyCode: text('currency_code').notNull().default('933'),
+    currencyAlpha: text('currency_alpha').notNull().default('BYN'),
+    balance: text('balance').notNull().default('0'),
+  },
+  (t) => [primaryKey({ columns: [t.clientId, t.iban] })],
+);
+
+export const counterparties = pgTable('counterparties', {
+  rowId: serial('row_id').primaryKey(),
+  id: text('id').notNull(),
+  clientId: integer('client_id').notNull(),
+  name: text('name').notNull(),
+  unp: text('unp').notNull(),
+  account: text('account').notNull(),
+  bank: text('bank').notNull(),
+  bic: text('bic').notNull(),
+});
+
+export const documents = pgTable('documents', {
+  id: integer('id').primaryKey(),
+  clientId: integer('client_id').notNull(),
+  docType: text('doc_type').notNull().default('PAYDOCBY'),
+  statusId: integer('status_id').notNull().default(0),
+  statusName: text('status_name').notNull().default('Черновик'),
+  statusColor: text('status_color').notNull().default(''),
+  statusIcon: text('status_icon').notNull().default(''),
+  attributes: jsonb('attributes').notNull().default([]),
+  isFavorite: boolean('is_favorite').notNull().default(false),
+  serviceType: text('service_type'),
+  customerCreatorId: integer('customer_creator_id'),
+  postClientCreatorId: integer('post_client_creator_id'),
+  acceptedAt: timestamp('accepted_at', { withTimezone: true }),
+});
+
+export const scheduledPayments = pgTable('scheduled_payments', {
+  id: uuid('id').primaryKey().defaultRandom(),
+  clientId: integer('client_id').notNull(),
+  date: text('date').notNull(),
+  amount: text('amount').notNull(),
+  counterpartyName: text('counterparty_name').notNull(),
+  account: text('account').notNull(),
+  purpose: text('purpose').notNull(),
+});
+
+export const idempotencyKeys = pgTable('idempotency_keys', {
+  key: text('key').primaryKey(),
+  clientId: integer('client_id').notNull(),
+  route: text('route').notNull(),
+  requestHash: text('request_hash').notNull(),
+  responseJson: jsonb('response_json'),
+  createdAt: timestamp('created_at', { withTimezone: true }).notNull().defaultNow(),
+});
+
+export const auditLog = pgTable('audit_log', {
+  id: serial('id').primaryKey(),
+  clientId: integer('client_id'),
+  action: text('action').notNull(),
+  objectType: text('object_type'),
+  objectId: text('object_id'),
+  result: text('result'),
+  requestId: text('request_id'),
+  createdAt: timestamp('created_at', { withTimezone: true }).notNull().defaultNow(),
+  meta: jsonb('meta'),
+});
+
+export const agentSessions = pgTable('agent_sessions', {
+  id: uuid('id').primaryKey().defaultRandom(),
+  clientId: integer('client_id').notNull(),
+  status: text('status').notNull().default('active'),
+  pendingDocumentId: integer('pending_document_id'),
+  pendingAction: text('pending_action'),
+  lastExplain: jsonb('last_explain'),
+  createdAt: timestamp('created_at', { withTimezone: true }).notNull().defaultNow(),
+});
+
+export const agentMessages = pgTable('agent_messages', {
+  id: uuid('id').primaryKey().defaultRandom(),
+  sessionId: uuid('session_id').notNull(),
+  role: text('role').notNull(),
+  text: text('text'),
+  blocks: jsonb('blocks').notNull().default([]),
+  createdAt: timestamp('created_at', { withTimezone: true }).notNull().defaultNow(),
+});

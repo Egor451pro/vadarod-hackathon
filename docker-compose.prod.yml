@@ -1,0 +1,53 @@
+services:
+  db:
+    image: ${POSTGRES_IMAGE:-postgres:16}
+    environment:
+      POSTGRES_USER: vadarod
+      POSTGRES_PASSWORD: ${POSTGRES_PASSWORD:-vadarod}
+      POSTGRES_DB: vadarod
+    volumes:
+      - vadarod_pg_prod:/var/lib/postgresql/data
+      - ./docker/initdb:/docker-entrypoint-initdb.d:ro
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U vadarod -d vadarod"]
+      interval: 5s
+      timeout: 5s
+      retries: 20
+    restart: unless-stopped
+
+  api:
+    build:
+      context: .
+      dockerfile: Dockerfile
+    environment:
+      DATABASE_URL: postgres://vadarod:${POSTGRES_PASSWORD:-vadarod}@db:5432/vadarod
+      JWT_SECRET: ${JWT_SECRET}
+      DEMO_MODE: ${DEMO_MODE:-true}
+      AI_PROVIDER: ${AI_PROVIDER:-demo}
+      PORT: "3000"
+      WEB_ORIGIN: ${WEB_ORIGIN:-https://${API_DOMAIN}}
+      API_DOMAIN: ${API_DOMAIN}
+    depends_on:
+      db:
+        condition: service_healthy
+    restart: unless-stopped
+
+  caddy:
+    image: caddy:2
+    ports:
+      - "80:80"
+      - "443:443"
+    environment:
+      API_DOMAIN: ${API_DOMAIN}
+    volumes:
+      - ./Caddyfile:/etc/caddy/Caddyfile:ro
+      - caddy_data:/data
+      - caddy_config:/config
+    depends_on:
+      - api
+    restart: unless-stopped
+
+volumes:
+  vadarod_pg_prod:
+  caddy_data:
+  caddy_config:

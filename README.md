@@ -41,12 +41,12 @@ AI-агент для управления бизнес-банком ИП и ми
 
 | Часть | Состояние |
 |---|---|
-| `packages/shared` | Планируется: DTO, zod-схемы, статусы документов, money, типы шагов агента |
-| `api` (bank mock + agent + audit) | Планируется |
-| `web/` (заглушка «Рахунак» + generative UI chat) | Планируется |
-| Синтетический seed из `Хакатон/` | Планируется |
+| `packages/shared` | Готово: DTO, zod, статусы, money, UI-блоки агента |
+| `api` (bank mock + agent + audit) | Готово: demo-auth, mock `/api/v1`, agent, seed |
+| `web/` (заглушка «Рахунак» + generative UI chat) | Готово: home stub, switcher, FAB, chat |
+| Синтетический seed из `Хакатон/` | Готово (с inconsistency) |
 | Автотесты | Позже, при прохождении чек-листа приёмки |
-| Деплой | Вне MVP; локальный демо-стенд |
+| Деплой VPS | Артефакты готовы (Docker/Caddy); выкладка по SSH с вашим IP/доменом |
 
 ## Контекст и ограничения
 
@@ -365,7 +365,7 @@ Web: phone-shell главной «Рахунак» + FAB чата.
 | `POST /agent/sessions/:id/otp` | клиент | OTP_SMS перед `sign` |
 | `GET /agent/sessions/:id/explain` | клиент | Объяснение последнего результата |
 | `GET /agent/sessions/:id` | клиент | История + статусы шагов |
-| `GET /audit` | демо / оператор | Журнал операций (ограниченная выборка) |
+| `GET /agent/audit` | демо / оператор | Журнал операций (ограниченная выборка) |
 
 Bank mock пути — см. [Bank mock API](#bank-mock-api); монтируются на том же сервере.
 
@@ -427,6 +427,27 @@ Seed идемпотентен (фиксированные id), повторны�
 9. Ошибки mock (пусто, 500, неоднозначный контрагент) дают понятный next step без stacktrace.
 10. Чужой `clientId` не читает документы и баланс.
 
+## Deploy / VPS
+
+Стек: Docker Compose + Caddy (HTTPS по домену). Секреты только на сервере.
+
+Артефакты: `Dockerfile`, `docker-compose.prod.yml`, `Caddyfile`, `scripts/smoke.mjs`.
+
+```bash
+# На VPS (после DNS A-записи домена → IP, порты 80/443)
+git clone <repo> && cd vadarod-hackathon && git checkout test
+cp .env.example .env
+# заполните JWT_SECRET, API_DOMAIN, POSTGRES_PASSWORD, DEMO_MODE, AI_PROVIDER
+
+docker compose -f docker-compose.prod.yml up -d --build
+docker compose -f docker-compose.prod.yml exec api npx tsx src/db/migrate.ts
+docker compose -f docker-compose.prod.yml exec api npx tsx src/db/seed.ts
+
+SMOKE_BASE_URL=https://$API_DOMAIN npm run smoke
+```
+
+Локально без Caddy: `docker compose up -d db`, затем `npm run db:migrate`, `npm run db:seed`, `npm run dev:api`, `npm run dev:web`.
+
 ## Ограничения
 
 - Главная «Рахунак» — визуальная заглушка; навигация кроме FAB и switcher клиента
@@ -437,3 +458,4 @@ Seed идемпотентен (фиксированные id), повторны�
 - Права в коде API, без RLS.
 - Автотесты (в т.ч. safety) появятся при проходе чек-листа, не на старте репозитория.
 - Репозиторий без отдельного имени продукта: модуль внутри демо «Рахунак».
+- Живой SSH-деплой на ваш VPS выполняется после передачи IP, SSH-доступа и домена.
