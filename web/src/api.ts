@@ -1,4 +1,4 @@
-import type { AgentMessage, AgentSession, Client } from "@vadarod/shared";
+import type { AccountBalance, AgentMessage, AgentSession, BankDocument, Client } from "@vadarod/shared";
 
 const jsonHeaders = { "content-type": "application/json" };
 
@@ -11,12 +11,13 @@ async function parse<T>(res: Response): Promise<T> {
   return body as T;
 }
 
-export async function authDemo(clientId: number): Promise<{ token: string; client: Client }> {
+export async function authDemo(clientId: number, signal?: AbortSignal): Promise<{ token: string; client: Client }> {
   return parse(
     await fetch("/auth/demo", {
       method: "POST",
       headers: jsonHeaders,
       body: JSON.stringify({ clientId }),
+      signal,
     }),
   );
 }
@@ -29,9 +30,10 @@ export async function getMe(token: string): Promise<Client> {
   );
 }
 
-export async function getBalance(token: string, accountNumber: string) {
-  return parse<{ accountNumber: string; balance: string; currency: { alphaCode: string } }>(
+export async function getBalance(token: string, accountNumber: string, signal?: AbortSignal) {
+  return parse<AccountBalance>(
     await fetch(`/api/v1/accounts/${encodeURIComponent(accountNumber)}/balance`, {
+      signal,
       headers: {
         authorization: `Bearer ${token}`,
         "x-request-id": crypto.randomUUID(),
@@ -88,16 +90,10 @@ export async function cancelSession(token: string, id: string) {
   );
 }
 
-export async function listDocuments(token: string, clientId: number) {
-  return parse<
-    Array<{
-      id: number;
-      attributes: Array<{ enumName: string; value: string }>;
-      status: { id: number; name: string };
-      isFavorite?: boolean;
-    }>
-  >(
+export async function listDocuments(token: string, clientId: number, signal?: AbortSignal) {
+  return parse<BankDocument[]>(
     await fetch(`/api/v1/clients/${clientId}/documents?limit=50`, {
+      signal,
       headers: {
         authorization: `Bearer ${token}`,
         "x-request-id": crypto.randomUUID(),
