@@ -47,9 +47,90 @@ test('search filters by counterparty and date and offers a retry after an empty 
 
 test('a demo fault stops the selected bank call and gives a recovery action', async () => {
   assert.equal(extractDemoBankFault('Покажи платежи на 500 BYN'), undefined);
-  const query = extractDemoBankFault('/bank-500 Покажи баланс')!;
+  const query = extractDemoBankFault('/bank-500 Найди платежи')!;
   const result = await new DemoAiProvider(bank).respond({ ...ctx, simulateBankError: 500 }, query);
-  assert.match(result.text, /500/);
+  assert.match(result.text, /Не получил историю платежей/i);
   assert.ok(result.blocks.some((block) => block.type === 'actions'));
-  assert.equal(result.pendingDocumentId, undefined);
+  assert.ok(result.blocks.some((block) =>
+    block.type === 'actions' && block.buttons.some((button) => button.label === 'Повторить'),
+  ));
+  assert.equal(result.pendingDocumentId, null);
+});
+
+test('session api500 fault returns empty-history recovery copy', async () => {
+  const result = await new DemoAiProvider(bank).respond(
+    { ...ctx, demoFaults: { api500: true, searchEmpty: false, slow: false } },
+    'Найди платежи Ромашке за ноябрь',
+  );
+  assert.match(result.text, /Не получил историю платежей/i);
+  assert.ok(result.explainSteps?.some((step) => /Остановлено на:/u.test(step)));
+});
+
+test('searchEmpty fault yields empty search without calling documents', async () => {
+  let called = false;
+  const provider = new DemoAiProvider({
+    ...bank,
+    getDocuments: async () => {
+      called = true;
+      return [];
+    },
+  });
+  const result = await provider.respond(
+    { ...ctx, demoFaults: { api500: false, searchEmpty: true, slow: false } },
+    'Найди платежи для ООО АСТРА',
+  );
+  assert.equal(called, false);
+  assert.match(result.text, /не найден/i);
+});
+
+test('repeat mid-chain api500 finds source then fails on draft create', async () => {
+  let created = false;
+  const doc = {
+    id: 42,
+    clientId: 1,
+    docType: 'PAYDOCBY',
+    statusId: 17041,
+    statusName: 'Исполнен',
+    statusColor: '#21A19A',
+    statusIcon: 'Success',
+    isFavorite: false,
+    serviceType: null,
+    customerCreatorId: null,
+    postClientCreatorId: 1,
+    acceptedAt: null,
+    attributes: [
+      { enumName: 'COMMON_COLUMNS_CONTRAGENT', value: 'ООО АСТРА' },
+      { enumName: 'COMMON_COLUMNS_CONTRAGENT_ACCOUNT', value: 'BY02BPSB30121962750139330000' },
+      { enumName: 'COMMON_COLUMNS_CONTRAGENT_IDENTIFICATION_NUMBER', value: '200000101' },
+      { enumName: 'COMMON_COLUMNS_CONTRAGENT_BANK_BIC', value: 'BPSBBY2X' },
+      { enumName: 'CONTRAGENT_BANK_NAME', value: 'Банк' },
+      { enumName: 'COMMON_COLUMNS_CUSTOMER_ACCOUNT', value: 'BY02BPSB30121962750139330010' },
+      { enumName: 'COMMON_COLUMNS_AMOUNT', value: '100.00' },
+      { enumName: 'PAYMENT_PURPOSE', value: 'Товары' },
+      { enumName: 'COMMON_COLUMNS_DOC_DATE', value: '12.11.2026' },
+    ],
+  } as BankDocumentRecord;
+  const provider = new DemoAiProvider({
+    ...bank,
+    getDocuments: async () => [doc],
+    getDocumentById: async () => doc,
+    getCounterparties: async () => [{
+      rowId: 1, id: 'CP-1', clientId: 1, name: 'ООО АСТРА', unp: '200000101',
+      account: 'BY02BPSB30121962750139330000', bank: 'Банк', bic: 'BPSBBY2X',
+    }],
+    createPaymentDraft: async () => {
+      created = true;
+      return { id: 99 };
+    },
+  });
+  const result = await provider.respond(
+    { ...ctx, demoFaults: { api500: true, searchEmpty: false, slow: false } },
+    'Повтори последний платёж',
+  );
+  assert.equal(created, false);
+  assert.match(result.text, /черновик не создан/i);
+  assert.ok(result.explainSteps?.some((step) => /Остановлено на:.*POST/u.test(step)));
+  assert.ok(result.blocks.some((block) =>
+    block.type === 'actions' && block.buttons.some((button) => button.label === 'Повторить'),
+  ));
 });

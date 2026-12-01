@@ -1628,6 +1628,39 @@ select:focus-visible {
   background: var(--composer-fade);
 }
 
+.break-me-panel {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 8px 12px;
+  margin: 0 0 8px;
+  padding: 8px 10px;
+  border: 1px solid rgba(26, 43, 51, 0.08);
+  border-radius: 12px;
+  background: rgba(247, 250, 251, 0.92);
+  font-size: 12px;
+  color: #3a4a52;
+}
+
+.break-me-title {
+  font-weight: 700;
+  letter-spacing: 0.02em;
+  text-transform: uppercase;
+  color: #1a2b33;
+}
+
+.break-me-toggle {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  cursor: pointer;
+  user-select: none;
+}
+
+.break-me-toggle input {
+  accent-color: var(--teal, #16a69a);
+}
+
 .voice-ai-pill {
   display: flex;
   align-items: center;

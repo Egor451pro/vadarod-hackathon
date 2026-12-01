@@ -9,6 +9,7 @@ import { buildCashflowCalendar, extractRehearsalFromText } from '../modules/agen
 import {
   BankUpstreamError,
   createDrizzleBankDataSource,
+  wrapBankDataSource,
   type BankCounterpartyRecord,
   type BankDataSource,
   type BankDocumentAttr,
@@ -90,37 +91,114 @@ function withWhyButton(blocks: AgentUiBlock[]): AgentUiBlock[] {
   ];
 }
 
+function recoveryActions(userMessage: string): AgentUiBlock {
+  const retry = userMessage.trim() || 'Покажи все операции';
+  return {
+    type: 'actions',
+    title: 'Что дальше?',
+    buttons: [
+      {
+        id: `message:${retry}`,
+        label: 'Повторить',
+        style: 'primary',
+        action: { type: 'message', text: retry },
+      },
+      {
+        id: 'message:Покажи баланс',
+        label: 'Последний известный остаток',
+        style: 'secondary',
+        action: { type: 'message', text: 'Покажи баланс' },
+      },
+      {
+        id: 'message:Найди платежи за октябрь 2026',
+        label: 'Изменить период',
+        style: 'secondary',
+        action: { type: 'message', text: 'Найди платежи за октябрь 2026' },
+      },
+    ],
+  };
+}
+
 export class DemoAiProvider implements AiProvider {
   private readonly bank: BankDataSource;
+  private requestBank: BankDataSource | null = null;
 
   constructor(bank?: BankDataSource) {
     this.bank = bank ?? createDrizzleBankDataSource();
   }
 
+  private source(): BankDataSource {
+    return this.requestBank ?? this.bank;
+  }
+
+  private bindBank(ctx: AiContext, intent?: Intent) {
+    const faults = {
+      api500: Boolean(ctx.demoFaults?.api500) || (ctx.simulateBankError ?? 0) >= 500,
+      searchEmpty: Boolean(ctx.demoFaults?.searchEmpty),
+      slow: Boolean(ctx.demoFaults?.slow),
+    };
+    this.requestBank = wrapBankDataSource(this.bank, faults, {
+      allowDocumentReads: intent === 'repeat_payment' || intent === 'create_payment',
+    });
+  }
+
   private async callBank<T>(
-    ctx: AiContext,
-    operation: string,
+    _ctx: AiContext,
+    _operation: string,
     fn: () => Promise<T>,
   ): Promise<T> {
-    if (ctx.simulateBankError && ctx.simulateBankError >= 500) {
-      throw new BankUpstreamError(ctx.simulateBankError, operation);
-    }
     return fn();
   }
 
+  private bankErrorResponse(
+    err: BankUpstreamError,
+    steps: string[],
+    userMessage: string,
+  ): AiResponse {
+    const onCreate = /POST \/api\/v1\/clients\/\{id\}\/documents/i.test(err.operation);
+    steps.push(`Ошибка банковского API (HTTP ${err.statusCode} / UPSTREAM_ERROR) на шаге: ${err.operation}`);
+    steps.push(`Остановлено на: ${err.operation}`);
+    steps.push('Деньги не отправлялись, черновик не создан');
+    const text = onCreate
+      ? `Остановка посреди цепочки: сервер банка ответил ошибкой на шаге создания документа (${err.operation}). ` +
+        `Уже выполненные шаги сохранены в объяснении. Деньги не отправлялись, черновик не создан.`
+      : 'Не получил историю платежей: сервер банка ответил ошибкой. Деньги не отправлялись, черновик не создан.';
+    return {
+      text,
+      blocks: [
+        {
+          type: 'text',
+          text: `Код: UPSTREAM_ERROR (HTTP ${err.statusCode}). Шаг: ${err.operation}.`,
+        },
+        {
+          type: 'explain',
+          steps: [...steps],
+          facts: [`failedStep=${err.operation}`, `httpStatus=${err.statusCode}`, 'paymentSent=false'],
+          assumptions: ['DEMO_MODE: сбой симулирован панелью «Сломай меня» или /bank-500'],
+        },
+        recoveryActions(userMessage),
+      ],
+      intent: 'error',
+      explainSteps: steps,
+      pendingDocumentId: null,
+    };
+  }
+
   async proactiveOpen(ctx: AiContext): Promise<AiResponse> {
+    // Proactive opener ignores jury faults so session create always works.
+    this.bindBank({ ...ctx, demoFaults: null, simulateBankError: undefined });
     const steps: string[] = ['Проактивный осмотр сессии'];
 
     const accs = await this.callBank(ctx, 'GET /api/v1/clients/{id}', () =>
-      this.bank.getAccounts(ctx.clientId),
+      this.source().getAccounts(ctx.clientId),
     );
     const unique = deduplicateAccounts(accs);
     const balance = unique.reduce((s, a) => s + parseFloat(a.balance), 0);
 
     const [scheduled, cps] = await Promise.all([
-      this.bank.getScheduledPayments(ctx.clientId),
+      this.source().getScheduledPayments(ctx.clientId),
       this.callBank(ctx, 'GET /api/v1/clients/{id}/counterparties', () =>
-        this.bank.getCounterparties(ctx.clientId),
+        this.source().getCounterparties(ctx.clientId),
       ),
     ]);
 
@@ -226,13 +304,20 @@ export class DemoAiProvider implements AiProvider {
     const steps: string[] = [];
     const effectiveCtx = ctx;
     const intent = requestedIntent ?? detectIntent(userMessage);
+    const account = /^(?:выбираю сч[её]т\s+)?([a-z]{2}(?:\s*[a-z0-9]){26})[.!]?$/iu
+      .exec(userMessage.trim())?.[1]
+      ?.replace(/\s/g, '')
+      .toUpperCase();
+    const selection = parsePendingRecipientSelection(effectiveCtx.pendingAction, account);
+    const bankIntent: Intent | undefined =
+      selection?.kind === 'repeat'
+        ? 'repeat_payment'
+        : selection?.kind === 'new'
+          ? 'create_payment'
+          : intent;
+    this.bindBank(ctx, bankIntent);
 
     try {
-      const account = /^(?:выбираю сч[её]т\s+)?([a-z]{2}(?:\s*[a-z0-9]){26})[.!]?$/iu
-        .exec(userMessage.trim())?.[1]
-        ?.replace(/\s/g, '')
-        .toUpperCase();
-      const selection = parsePendingRecipientSelection(effectiveCtx.pendingAction, account);
       if (selection?.kind === 'repeat' && account) {
         return await this.handleRepeatPayment(effectiveCtx, userMessage, steps, {
           sourceId: selection.sourceId,
@@ -272,45 +357,7 @@ export class DemoAiProvider implements AiProvider {
       }
     } catch (err) {
       if (err instanceof BankUpstreamError) {
-        steps.push(`Ошибка банковского API (${err.statusCode}) на шаге: ${err.operation}`);
-        steps.push('Операция остановлена, черновики и переводы не создавались');
-        return {
-          text:
-            `Не удалось выполнить запрос: банковский сервис временно вернул ошибку ${err.statusCode} ` +
-            `(${err.operation}). Деньги и черновики не затронуты — попробуйте повторить или выберите другое действие.`,
-          blocks: [
-            {
-              type: 'text',
-              text: `Причина: внешний/банковский эндпоинт ${err.operation} ответил статусом ${err.statusCode}.`,
-            },
-            {
-              type: 'actions',
-              title: 'Что можно сделать дальше',
-              buttons: [
-                {
-                  id: 'message:Покажи баланс',
-                  label: 'Проверить баланс',
-                  style: 'primary',
-                  action: { type: 'message', text: 'Покажи баланс' },
-                },
-                {
-                  id: 'message:Покажи все операции',
-                  label: 'Показать операции',
-                  style: 'secondary',
-                  action: { type: 'message', text: 'Покажи все операции' },
-                },
-                {
-                  id: 'message:Сделай прогноз',
-                  label: 'Финансовый прогноз',
-                  style: 'secondary',
-                  action: { type: 'message', text: 'Сделай прогноз' },
-                },
-              ],
-            },
-          ],
-          intent: 'error',
-          explainSteps: steps,
-        };
+        return this.bankErrorResponse(err, steps, userMessage);
       }
 
       steps.push('Не удалось получить данные для ответа');
@@ -345,7 +392,7 @@ export class DemoAiProvider implements AiProvider {
   private async handleBalance(ctx: AiContext, steps: string[]): Promise<AiResponse> {
     steps.push(`Запрос баланса счетов клиента ${ctx.clientId}`);
     const accs = await this.callBank(ctx, 'GET /api/v1/accounts/{accountNumber}/balance', () =>
-      this.bank.getAccounts(ctx.clientId),
+      this.source().getAccounts(ctx.clientId),
     );
 
     if (!accs.length) {
@@ -359,6 +406,8 @@ export class DemoAiProvider implements AiProvider {
     const unique = deduplicateAccounts(accs);
     steps.push(`Найдено счетов: ${unique.length}`);
     const total = unique.reduce((s, a) => s + parseFloat(a.balance), 0);
+    const asOf = new Date().toISOString();
+    steps.push(`Снимок остатков на ${asOf}`);
 
     const block: AgentUiBlock = {
       type: 'balance',
@@ -383,7 +432,7 @@ export class DemoAiProvider implements AiProvider {
 
     return {
       text:
-        `Сейчас суммарный остаток ${total.toFixed(2)} BYN по ${unique.length} счёт(ам). ` +
+        `Последний известный остаток на ${asOf}: ${total.toFixed(2)} BYN по ${unique.length} счёт(ам). ` +
         'Ниже карточки счетов и мини-диаграмма структуры остатков. Могу дальше разобрать расходы или подготовить повтор платежа.',
       blocks: [block, chart],
       intent: 'balance',
@@ -399,7 +448,7 @@ export class DemoAiProvider implements AiProvider {
     if (/^(?:покажи|список|справочник)\s+контрагент/iu.test(userMessage.trim())) {
       steps.push('Запрос справочника контрагентов');
       const cps = await this.callBank(ctx, 'GET /api/v1/clients/{id}/counterparties', () =>
-        this.bank.getCounterparties(ctx.clientId),
+        this.source().getCounterparties(ctx.clientId),
       );
       if (!cps.length) {
         return {
@@ -424,12 +473,12 @@ export class DemoAiProvider implements AiProvider {
     if (dateRange) steps.push(`Фильтр по периоду: ${dateRange.label}`);
 
     const rows = await this.callBank(ctx, 'GET /api/v1/clients/{id}/documents', () =>
-      this.bank.getDocuments(ctx.clientId, { statusId: 17041, limit: 100 }),
+      this.source().getDocuments(ctx.clientId, { statusId: 17041, limit: 100 }),
     );
 
     if (hint) {
       const cps = await this.callBank(ctx, 'GET /api/v1/clients/{id}/counterparties', () =>
-        this.bank.getCounterparties(ctx.clientId),
+        this.source().getCounterparties(ctx.clientId),
       );
       const cpMatches = cps.filter((c) => matchesCounterparty(c.name, hint));
       const distinctNames = new Set(cpMatches.map((c) => c.name.toLowerCase()));
@@ -604,7 +653,7 @@ export class DemoAiProvider implements AiProvider {
   private async handleExpenses(ctx: AiContext, steps: string[]): Promise<AiResponse> {
     steps.push('Агрегация расходов PAYDOCBY');
     const rows = await this.callBank(ctx, 'GET /api/v1/clients/{id}/documents', () =>
-      this.bank.getDocuments(ctx.clientId, { statusId: 17041, limit: 40 }),
+      this.source().getDocuments(ctx.clientId, { statusId: 17041, limit: 40 }),
     );
 
     if (!rows.length) {
@@ -711,7 +760,7 @@ export class DemoAiProvider implements AiProvider {
 
     if (selection) {
       const cps = await this.callBank(ctx, 'GET /api/v1/clients/{id}/counterparties', () =>
-        this.bank.getCounterparties(ctx.clientId),
+        this.source().getCounterparties(ctx.clientId),
       );
       const recipient = cps.find((c) => c.account === selection.account);
       if (!recipient) {
@@ -827,7 +876,7 @@ export class DemoAiProvider implements AiProvider {
     if (!parsed.recipientHint) {
       steps.push(`Сумма указана (${amount.toFixed(2)} BYN), получатель отсутствует — загружен справочник контрагентов`);
       const cps = await this.callBank(ctx, 'GET /api/v1/clients/{id}/counterparties', () =>
-        this.bank.getCounterparties(ctx.clientId),
+        this.source().getCounterparties(ctx.clientId),
       );
       const blocks: AgentUiBlock[] = [];
       if (cps.length) {
@@ -855,7 +904,7 @@ export class DemoAiProvider implements AiProvider {
     const hint = parsed.recipientHint;
     steps.push(`Поиск получателя «${hint}» в справочнике контрагентов`);
     const cps = await this.callBank(ctx, 'GET /api/v1/clients/{id}/counterparties', () =>
-      this.bank.getCounterparties(ctx.clientId),
+      this.source().getCounterparties(ctx.clientId),
     );
     const matches = cps.filter((c) => matchesCounterparty(c.name, hint));
 
@@ -920,9 +969,9 @@ export class DemoAiProvider implements AiProvider {
   ): Promise<AiResponse> {
     const { recipient, amount, purpose } = params;
     const [client, accs] = await Promise.all([
-      this.callBank(ctx, 'GET /api/v1/clients/{id}', () => this.bank.getClient(ctx.clientId)),
+      this.callBank(ctx, 'GET /api/v1/clients/{id}', () => this.source().getClient(ctx.clientId)),
       this.callBank(ctx, 'GET /api/v1/accounts/{accountNumber}/balance', () =>
-        this.bank.getAccounts(ctx.clientId),
+        this.source().getAccounts(ctx.clientId),
       ),
     ]);
     const uniqueAccs = deduplicateAccounts(accs);
@@ -959,7 +1008,7 @@ export class DemoAiProvider implements AiProvider {
     ];
 
     const created = await this.callBank(ctx, 'POST /api/v1/clients/{id}/documents', () =>
-      this.bank.createPaymentDraft({ clientId: ctx.clientId, attributes: attrs }),
+      this.source().createPaymentDraft({ clientId: ctx.clientId, attributes: attrs }),
     );
     steps.push(`Создан черновик документа #${created.id} (статус 17010)`);
 
@@ -1042,11 +1091,11 @@ export class DemoAiProvider implements AiProvider {
     let source: BankDocumentRecord | undefined;
     if (selection) {
       source = (await this.callBank(ctx, 'GET /api/v1/clients/{id}/documents', () =>
-        this.bank.getDocumentById(ctx.clientId, selection.sourceId),
+        this.source().getDocumentById(ctx.clientId, selection.sourceId),
       )) ?? undefined;
     } else {
       const rows = await this.callBank(ctx, 'GET /api/v1/clients/{id}/documents', () =>
-        this.bank.getDocuments(ctx.clientId, { statusId: 17041, limit: 100 }),
+        this.source().getDocuments(ctx.clientId, { statusId: 17041, limit: 100 }),
       );
       if (hint) {
         source = rows.find((d) =>
@@ -1096,7 +1145,7 @@ export class DemoAiProvider implements AiProvider {
     const cpName = get('COMMON_COLUMNS_CONTRAGENT');
     if (cpName) {
       const cps = await this.callBank(ctx, 'GET /api/v1/clients/{id}/counterparties', () =>
-        this.bank.getCounterparties(ctx.clientId),
+        this.source().getCounterparties(ctx.clientId),
       );
       const matches = cps.filter((c) => matchesCounterparty(c.name, cpName));
       if (selection?.account) {
@@ -1178,7 +1227,7 @@ export class DemoAiProvider implements AiProvider {
     }
 
     const created = await this.callBank(ctx, 'POST /api/v1/clients/{id}/documents', () =>
-      this.bank.createPaymentDraft({ clientId: ctx.clientId, attributes: draftAttrs }),
+      this.source().createPaymentDraft({ clientId: ctx.clientId, attributes: draftAttrs }),
     );
     steps.push(`Создан черновик документа #${created.id} (статус 17010)`);
 
@@ -1232,14 +1281,14 @@ export class DemoAiProvider implements AiProvider {
     steps.push('Расчёт финансового прогноза');
 
     const accs = await this.callBank(ctx, 'GET /api/v1/accounts/{accountNumber}/balance', () =>
-      this.bank.getAccounts(ctx.clientId),
+      this.source().getAccounts(ctx.clientId),
     );
     const unique = deduplicateAccounts(accs);
     const currentBalance = unique.reduce((s, a) => s + parseFloat(a.balance), 0);
     steps.push(`Текущий баланс: ${currentBalance.toFixed(2)} BYN`);
 
     const history = await this.callBank(ctx, 'GET /api/v1/clients/{id}/documents', () =>
-      this.bank.getDocuments(ctx.clientId, { statusId: 17041, limit: 30 }),
+      this.source().getDocuments(ctx.clientId, { statusId: 17041, limit: 30 }),
     );
 
     let historyOutflow = 0;
@@ -1250,7 +1299,7 @@ export class DemoAiProvider implements AiProvider {
     const avgMonthly = history.length ? historyOutflow / Math.max(1, Math.ceil(history.length / 6)) : 0;
     steps.push(`История: ${history.length} платежей, оценка среднего оттока ~${avgMonthly.toFixed(2)} BYN`);
 
-    const scheduled = await this.bank.getScheduledPayments(ctx.clientId);
+    const scheduled = await this.source().getScheduledPayments(ctx.clientId);
     const totalPlanned = scheduled.reduce((s, p) => s + parseFloat(p.amount), 0);
     const projected = currentBalance - totalPlanned;
     steps.push(`Запланированных платежей: ${scheduled.length} на сумму ${totalPlanned.toFixed(2)} BYN`);
@@ -1299,15 +1348,15 @@ export class DemoAiProvider implements AiProvider {
     steps.push('Построение календаря кэша с репетицией');
 
     const accs = await this.callBank(ctx, 'GET /api/v1/accounts/{accountNumber}/balance', () =>
-      this.bank.getAccounts(ctx.clientId),
+      this.source().getAccounts(ctx.clientId),
     );
     const unique = deduplicateAccounts(accs);
     const openingBalance = unique.reduce((s, a) => s + parseFloat(a.balance), 0);
     steps.push(`Стартовый баланс: ${openingBalance.toFixed(2)} BYN`);
 
     const [outflows, inflows] = await Promise.all([
-      this.bank.getScheduledPayments(ctx.clientId),
-      this.bank.getScheduledInflows(ctx.clientId),
+      this.source().getScheduledPayments(ctx.clientId),
+      this.source().getScheduledInflows(ctx.clientId),
     ]);
 
     const events = [
@@ -1400,7 +1449,7 @@ export class DemoAiProvider implements AiProvider {
   private async handleExplain(ctx: AiContext, steps: string[]): Promise<AiResponse> {
     steps.push('Объяснение последнего результата');
     const rows = await this.callBank(ctx, 'GET /api/v1/clients/{id}/documents', () =>
-      this.bank.getDocuments(ctx.clientId, { limit: 1 }),
+      this.source().getDocuments(ctx.clientId, { limit: 1 }),
     );
 
     const lastDoc = rows[0];

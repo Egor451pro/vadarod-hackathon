@@ -175,6 +175,14 @@ export const agentMessageSchema = z.object({
 
 export type AgentMessage = z.infer<typeof agentMessageSchema>;
 
+export const demoFaultsSchema = z.object({
+  api500: z.boolean().default(false),
+  searchEmpty: z.boolean().default(false),
+  slow: z.boolean().default(false),
+});
+
+export type DemoFaults = z.infer<typeof demoFaultsSchema>;
+
 export const agentSessionSchema = z.object({
   id: z.string(),
   clientId: z.number(),
@@ -182,6 +190,8 @@ export const agentSessionSchema = z.object({
   messages: z.array(agentMessageSchema),
   pendingDocumentId: z.number().nullable().optional(),
   pendingRecipientSelection: z.string().optional(),
+  demoFaultsEnabled: z.boolean().optional(),
+  demoFaults: demoFaultsSchema.optional(),
 });
 
 export type AgentSession = z.infer<typeof agentSessionSchema>;

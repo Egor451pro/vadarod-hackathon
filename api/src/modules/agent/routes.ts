@@ -7,13 +7,28 @@ import { ApiError } from '../../errors.js';
 import { requireAuth } from '../../auth/jwt.js';
 import { writeAudit } from '../../audit.js';
 import { createAiProvider } from '../../ai/createProvider.js';
-import { documentStatusIds, type AgentUiBlock } from '@vadarod/shared';
+import { demoFaultsSchema, documentStatusIds, type AgentUiBlock, type DemoFaults } from '@vadarod/shared';
 import { config } from '../../config.js';
 import { extractDemoBankFault } from '../../ai/nlu.js';
 import { createHash } from 'node:crypto';
 import { assertDemoOtp, rejectSignableDocument, signDocumentToAccepted } from '../bank/sign.js';
 
 const aiProvider = createAiProvider(config);
+
+const emptyDemoFaults: DemoFaults = { api500: false, searchEmpty: false, slow: false };
+
+function parseDemoFaults(raw: unknown): DemoFaults {
+  const parsed = demoFaultsSchema.safeParse(raw ?? {});
+  return parsed.success ? parsed.data : { ...emptyDemoFaults };
+}
+
+function sessionDemoFields(session: { demoFaults?: unknown }) {
+  if (!config.DEMO_MODE) return {};
+  return {
+    demoFaultsEnabled: true as const,
+    demoFaults: parseDemoFaults(session.demoFaults),
+  };
+}
 
 function idempHash(body: unknown): string {
   return createHash('sha256').update(JSON.stringify(body)).digest('hex');
@@ -135,6 +150,7 @@ export async function registerAgentRoutes(app: FastifyInstance) {
       pendingRecipientSelection: session.pendingAction?.startsWith('recipient:')
         ? session.pendingAction
         : undefined,
+      ...sessionDemoFields(session),
       messages: [msgToDto(assistantMsg!)],
     });
   });
@@ -188,8 +204,42 @@ export async function registerAgentRoutes(app: FastifyInstance) {
       status: session.status,
       pendingDocumentId: session.pendingDocumentId,
       pendingRecipientSelection: session.pendingAction?.startsWith('recipient:') ? session.pendingAction : undefined,
+      ...sessionDemoFields(session),
       messages,
     });
+  });
+
+  // ── GET/PUT /agent/sessions/:id/demo-faults (DEMO_MODE jury panel) ───────
+  app.get('/sessions/:id/demo-faults', { preHandler: auth }, async (request, reply) => {
+    if (!config.DEMO_MODE) throw new ApiError('NOT_FOUND', 'Не найдено');
+    const { id } = request.params as { id: string };
+    const session = await getSession(id, request.clientId);
+    return reply.send({
+      demoFaultsEnabled: true,
+      demoFaults: parseDemoFaults(session.demoFaults),
+    });
+  });
+
+  app.put('/sessions/:id/demo-faults', { preHandler: auth }, async (request, reply) => {
+    if (!config.DEMO_MODE) throw new ApiError('NOT_FOUND', 'Не найдено');
+    const { id } = request.params as { id: string };
+    await getSession(id, request.clientId);
+    const parsed = demoFaultsSchema.safeParse(request.body ?? {});
+    if (!parsed.success) throw new ApiError('BAD_REQUEST', 'Некорректные флаги demo-faults');
+    const demoFaults = parsed.data;
+    await db.update(agentSessions).set({ demoFaults }).where(
+      and(eq(agentSessions.id, id), eq(agentSessions.clientId, request.clientId)),
+    );
+    await writeAudit({
+      clientId: request.clientId,
+      action: 'agent.demo_faults',
+      objectType: 'session',
+      objectId: id,
+      result: 'ok',
+      requestId: request.id,
+      meta: demoFaults,
+    });
+    return reply.send({ demoFaultsEnabled: true, demoFaults });
   });
 
   // ── POST /agent/sessions/:id/messages ────────────────────────────────────
@@ -287,6 +337,7 @@ export async function registerAgentRoutes(app: FastifyInstance) {
 
       const aiCtx = {
         simulateBankError: faultQuery === undefined ? undefined : 500,
+        demoFaults: config.DEMO_MODE ? parseDemoFaults(session.demoFaults) : null,
         clientId: request.clientId,
         sessionId: id,
         history: history.map((m) => ({
@@ -623,6 +674,7 @@ export async function registerAgentRoutes(app: FastifyInstance) {
         .limit(20);
 
       const aiCtx = {
+        demoFaults: config.DEMO_MODE ? parseDemoFaults(session.demoFaults) : null,
         clientId: request.clientId,
         sessionId: id,
         history: history.map((m) => ({

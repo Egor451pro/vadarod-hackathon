@@ -1,4 +1,4 @@
-import type { AccountBalance, AgentMessage, AgentSession, BankDocument, Client } from "@vadarod/shared";
+import type { AccountBalance, AgentMessage, AgentSession, BankDocument, Client, DemoFaults } from "@vadarod/shared";
 
 const jsonHeaders = { "content-type": "application/json" };
 
@@ -147,6 +147,24 @@ export async function sendUiAction(
       method: "POST",
       headers: { authorization: `Bearer ${token}`, ...jsonHeaders },
       body: JSON.stringify({ actionId, payload }),
+    }),
+  );
+}
+
+export async function getDemoFaults(token: string, id: string) {
+  return parse<{ demoFaultsEnabled: boolean; demoFaults: DemoFaults }>(
+    await fetch(`/agent/sessions/${id}/demo-faults`, {
+      headers: { authorization: `Bearer ${token}` },
+    }),
+  );
+}
+
+export async function putDemoFaults(token: string, id: string, demoFaults: DemoFaults) {
+  return parse<{ demoFaultsEnabled: boolean; demoFaults: DemoFaults }>(
+    await fetch(`/agent/sessions/${id}/demo-faults`, {
+      method: "PUT",
+      headers: { authorization: `Bearer ${token}`, ...jsonHeaders },
+      body: JSON.stringify(demoFaults),
     }),
   );
 }

@@ -14,13 +14,22 @@ export interface AiResponse {
   explainSteps?: string[];
 }
 
+export type DemoFaultFlags = {
+  api500?: boolean;
+  searchEmpty?: boolean;
+  slow?: boolean;
+};
+
 export interface AiContext {
   clientId: number;
   sessionId: string;
   history: AiMessage[];
   pendingDocumentId?: number | null;
   pendingAction?: string | null;
+  /** One-shot /bank-500 slash command. */
   simulateBankError?: number;
+  /** Session-scoped jury panel faults (DEMO_MODE). */
+  demoFaults?: DemoFaultFlags | null;
 }
 
 export interface AiProvider {

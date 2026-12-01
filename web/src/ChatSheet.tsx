@@ -7,8 +7,10 @@ import {
   type AgentMessage,
   type AgentSession,
   type AgentUiBlock,
+  type DemoFaults,
   type VoiceSpeaker,
 } from "@vadarod/shared";
+)
 import * as api from "./api";
 import { AiLogo } from "./AiLogo";
 import { Blocks, type UiActionEvent } from "./Blocks";
@@ -325,6 +327,12 @@ export function ChatSheet({ token, initialPrompt, autoStartVoice = false, demoFa
   const [speaking, setSpeaking] = useState(false);
   const [voiceFlowActive, setVoiceFlowActive] = useState(false);
   const [updatedBlockIds, setUpdatedBlockIds] = useState<Set<string>>(() => new Set());
+  const [demoFaults, setDemoFaults] = useState<DemoFaults>({
+    api500: false,
+    searchEmpty: false,
+    slow: false,
+  });
+  const [demoFaultsEnabled, setDemoFaultsEnabled] = useState(false);
   const busyRef = useRef(false);
   const runAbortRef = useRef<AbortController | null>(null);
   const autoVoiceStartedRef = useRef(false);
@@ -508,6 +516,7 @@ export function ChatSheet({ token, initialPrompt, autoStartVoice = false, demoFa
     if (!token) return;
     const controller = new AbortController();
     api.createSession(token, controller.signal).then((created) => {
+      if (controller.signal.aborted) return;
       if (!sessionSeededRef.current) {
         sessionSeededRef.current = true;
         for (const msg of created.messages) {
@@ -515,6 +524,7 @@ export function ChatSheet({ token, initialPrompt, autoStartVoice = false, demoFa
         }
       }
       setSession(created);
+      syncDemoFaults(created);
     }).catch((err) => {
       if (!controller.signal.aborted) setError(errorMessage(err));
     });
@@ -637,11 +647,35 @@ export function ChatSheet({ token, initialPrompt, autoStartVoice = false, demoFa
     }
   }
 
+  function syncDemoFaults(next: AgentSession) {
+    if (next.demoFaultsEnabled) {
+      setDemoFaultsEnabled(true);
+      setDemoFaults(next.demoFaults ?? { api500: false, searchEmpty: false, slow: false });
+    } else {
+      setDemoFaultsEnabled(false);
+    }
+  }
+
   async function refresh(id: string) {
     if (!token) return;
     setNeedsRefresh(true);
-    setSession(await api.getSession(token, id));
+    const next = await api.getSession(token, id);
+    setSession(next);
+    syncDemoFaults(next);
     setNeedsRefresh(false);
+  }
+
+  async function toggleDemoFault(key: keyof DemoFaults) {
+    if (!token || !sessionId || !demoFaultsEnabled) return;
+    const next = { ...demoFaults, [key]: !demoFaults[key] };
+    setDemoFaults(next);
+    try {
+      const saved = await api.putDemoFaults(token, sessionId, next);
+      setDemoFaults(saved.demoFaults);
+    } catch (err) {
+      setDemoFaults(demoFaults);
+      setError(errorMessage(err));
+    }
   }
 
   const messages = [...(session?.messages ?? []), ...localMessages, ...explanations]
@@ -1107,6 +1141,39 @@ export function ChatSheet({ token, initialPrompt, autoStartVoice = false, demoFa
         </div>
 
         <div className="chat-composer-zone">
+          {demoFaultsEnabled && (
+            <div className="break-me-panel" role="group" aria-label="Сломай меня">
+              <span className="break-me-title">Сломай меня</span>
+              <label className="break-me-toggle">
+                <input
+                  type="checkbox"
+                  checked={demoFaults.api500}
+                  disabled={Boolean(busy)}
+                  onChange={() => void toggleDemoFault("api500")}
+                />
+                API → 500
+              </label>
+              <label className="break-me-toggle">
+                <input
+                  type="checkbox"
+                  checked={demoFaults.searchEmpty}
+                  disabled={Boolean(busy)}
+                  onChange={() => void toggleDemoFault("searchEmpty")}
+                />
+                Поиск → пусто
+              </label>
+              <label className="break-me-toggle">
+                <input
+                  type="checkbox"
+                  checked={demoFaults.slow}
+                  disabled={Boolean(busy)}
+                  onChange={() => void toggleDemoFault("slow")}
+                />
+                Медленный ответ
+              </label>
+            </div>
+          )}
+
           {listening && (
             <div className="voice-ai-pill" role="status" aria-live="polite">
               <div className="voice-wave" aria-hidden="true">
@@ -1161,6 +1228,7 @@ export function ChatSheet({ token, initialPrompt, autoStartVoice = false, demoFa
             </button>
           </form>
         </div>
+)
       </div>
     </div>
   );

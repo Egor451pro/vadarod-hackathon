@@ -11,6 +11,90 @@ export class BankUpstreamError extends Error {
   }
 }
 
+export type DemoBankFaults = {
+  api500?: boolean;
+  searchEmpty?: boolean;
+  slow?: boolean;
+};
+
+export type FaultWrapOptions = {
+  /**
+   * When true (repeat/create mid-chain), GET documents succeeds so steps can
+   * record the found source; POST createPaymentDraft still fails if api500.
+   */
+  allowDocumentReads?: boolean;
+};
+
+const SLOW_MS = 2500;
+
+function sleep(ms: number) {
+  return new Promise((resolve) => setTimeout(resolve, ms));
+}
+
+/** Interceptor in front of mock bank data — jury «Сломай меня» faults. */
+export function wrapBankDataSource(
+  inner: BankDataSource,
+  faults: DemoBankFaults | null | undefined,
+  opts: FaultWrapOptions = {},
+): BankDataSource {
+  const api500 = Boolean(faults?.api500);
+  const searchEmpty = Boolean(faults?.searchEmpty);
+  const slow = Boolean(faults?.slow);
+  const allowDocumentReads = Boolean(opts.allowDocumentReads);
+
+  async function beforeRead(operation: string) {
+    if (slow) await sleep(SLOW_MS);
+    // Mid-chain (repeat/create): reads succeed; search/history intents fail here.
+    if (api500 && !allowDocumentReads) {
+      throw new BankUpstreamError(500, operation);
+    }
+  }
+
+  async function beforeWrite(operation: string) {
+    if (slow) await sleep(SLOW_MS);
+    if (api500) {
+      throw new BankUpstreamError(500, operation);
+    }
+  }
+
+  return {
+    async getClient(clientId) {
+      // Balance/client recovery stays available while API→500 is on.
+      if (slow) await sleep(SLOW_MS);
+      return inner.getClient(clientId);
+    },
+    async getAccounts(clientId) {
+      if (slow) await sleep(SLOW_MS);
+      return inner.getAccounts(clientId);
+    },
+    async getCounterparties(clientId) {
+      await beforeRead('GET /api/v1/clients/{id}/counterparties');
+      return inner.getCounterparties(clientId);
+    },
+    async getDocuments(clientId, docOpts) {
+      await beforeRead('GET /api/v1/clients/{id}/documents');
+      if (searchEmpty) return [];
+      return inner.getDocuments(clientId, docOpts);
+    },
+    async getDocumentById(clientId, docId) {
+      await beforeRead('GET /api/v1/clients/{id}/documents/{documentId}');
+      return inner.getDocumentById(clientId, docId);
+    },
+    async createPaymentDraft(params) {
+      await beforeWrite('POST /api/v1/clients/{id}/documents');
+      return inner.createPaymentDraft(params);
+    },
+    async getScheduledPayments(clientId) {
+      await beforeRead('GET /scheduled_payments');
+      return inner.getScheduledPayments(clientId);
+    },
+    async getScheduledInflows(clientId) {
+      await beforeRead('GET /scheduled_inflows');
+      return inner.getScheduledInflows(clientId);
+    },
+  };
+}
+
 export type BankAccountRecord = {
   iban: string;
   clientId: number;

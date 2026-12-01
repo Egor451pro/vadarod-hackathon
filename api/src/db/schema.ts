@@ -107,6 +107,8 @@ export const agentSessions = pgTable('agent_sessions', {
   pendingDocumentId: integer('pending_document_id'),
   pendingAction: text('pending_action'),
   lastExplain: jsonb('last_explain'),
+  /** DEMO_MODE jury faults: { api500?, searchEmpty?, slow? } */
+  demoFaults: jsonb('demo_faults').notNull().default({}),
   createdAt: timestamp('created_at', { withTimezone: true }).notNull().defaultNow(),
 });
 
