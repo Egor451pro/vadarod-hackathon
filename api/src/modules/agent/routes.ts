@@ -372,11 +372,13 @@ export async function registerAgentRoutes(app: FastifyInstance) {
         })
         .returning();
 
-      await db.update(agentSessions).set({
-        pendingAction: aiResp.pendingAction,
-        pendingDocumentId: aiResp.pendingDocumentId,
-        lastExplain: aiResp.intent === 'explain' ? undefined : lastExplainFromAi(aiResp),
-      }).where(and(eq(agentSessions.id, id), eq(agentSessions.status, 'active')));
+      if (aiResp.intent !== 'explain') {
+        await db.update(agentSessions).set({
+          pendingAction: aiResp.pendingAction,
+          pendingDocumentId: aiResp.pendingDocumentId,
+          lastExplain: lastExplainFromAi(aiResp),
+        }).where(and(eq(agentSessions.id, id), eq(agentSessions.status, 'active')));
+      }
 
       await writeAudit({
         clientId: request.clientId,
@@ -705,11 +707,13 @@ export async function registerAgentRoutes(app: FastifyInstance) {
         })
         .returning();
 
-      await db.update(agentSessions).set({
-        pendingAction: aiResp.pendingAction,
-        pendingDocumentId: aiResp.pendingDocumentId,
-        lastExplain: aiResp.intent === 'explain' ? undefined : lastExplainFromAi(aiResp),
-      }).where(and(eq(agentSessions.id, id), eq(agentSessions.status, 'active')));
+      if (aiResp.intent !== 'explain') {
+        await db.update(agentSessions).set({
+          pendingAction: aiResp.pendingAction,
+          pendingDocumentId: aiResp.pendingDocumentId,
+          lastExplain: lastExplainFromAi(aiResp),
+        }).where(and(eq(agentSessions.id, id), eq(agentSessions.status, 'active')));
+      }
 
       await writeAudit({
         clientId: request.clientId,
