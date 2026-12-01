@@ -1,3 +1,9 @@
+const SILENCE_MS = 1100;
+const MIN_SPEECH_MS = 350;
+const MAX_LISTEN_MS = 15_000;
+const RMS_THRESHOLD = 0.035;
+const VAD_INTERVAL_MS = 80;
+
 export class BrowserVoice {
   private recorder: MediaRecorder | null = null;
   private stream: MediaStream | null = null;
@@ -5,9 +11,13 @@ export class BrowserVoice {
   private audioUrl: string | null = null;
   private generation = 0;
   private speaking = false;
+  private listening = false;
+  private audioContext: AudioContext | null = null;
+  private vadTimer: ReturnType<typeof setInterval> | null = null;
   private transcriptHandlers = new Set<(text: string, meta?: { final?: boolean }) => void>();
   private errorHandlers = new Set<(message: string) => void>();
   private speakingHandlers = new Set<(speaking: boolean) => void>();
+  private listeningHandlers = new Set<(listening: boolean) => void>();
 
   constructor(private token: string) {}
   setToken(token: string) { this.token = token; }
@@ -24,14 +34,84 @@ export class BrowserVoice {
     handler(this.speaking);
     return () => { this.speakingHandlers.delete(handler); };
   }
+  onListeningChange(handler: (listening: boolean) => void) {
+    this.listeningHandlers.add(handler);
+    handler(this.listening);
+    return () => { this.listeningHandlers.delete(handler); };
+  }
   private setSpeaking(next: boolean) {
     if (this.speaking === next) return;
     this.speaking = next;
     for (const handler of this.speakingHandlers) handler(next);
   }
+  private setListening(next: boolean) {
+    if (this.listening === next) return;
+    this.listening = next;
+    for (const handler of this.listeningHandlers) handler(next);
+  }
+  private clearVad() {
+    if (this.vadTimer) {
+      clearInterval(this.vadTimer);
+      this.vadTimer = null;
+    }
+    if (this.audioContext) {
+      void this.audioContext.close().catch(() => undefined);
+      this.audioContext = null;
+    }
+  }
+  private startVad(stream: MediaStream) {
+    this.clearVad();
+    const context = new AudioContext();
+    this.audioContext = context;
+    const source = context.createMediaStreamSource(stream);
+    const analyser = context.createAnalyser();
+    analyser.fftSize = 2048;
+    source.connect(analyser);
+    const data = new Uint8Array(analyser.fftSize);
+    const startedAt = performance.now();
+    let heardSpeech = false;
+    let speechStartedAt = 0;
+    let silenceStartedAt: number | null = null;
+
+    this.vadTimer = setInterval(() => {
+      if (this.recorder?.state !== "recording") {
+        this.clearVad();
+        return;
+      }
+      analyser.getByteTimeDomainData(data);
+      let sum = 0;
+      for (let i = 0; i < data.length; i += 1) {
+        const sample = (data[i]! - 128) / 128;
+        sum += sample * sample;
+      }
+      const rms = Math.sqrt(sum / data.length);
+      const now = performance.now();
+      const elapsed = now - startedAt;
+
+      if (elapsed >= MAX_LISTEN_MS) {
+        this.stop();
+        return;
+      }
+
+      if (rms >= RMS_THRESHOLD) {
+        if (!heardSpeech) {
+          heardSpeech = true;
+          speechStartedAt = now;
+        }
+        silenceStartedAt = null;
+        return;
+      }
+
+      if (!heardSpeech) return;
+      if (now - speechStartedAt < MIN_SPEECH_MS) return;
+      if (silenceStartedAt == null) silenceStartedAt = now;
+      if (now - silenceStartedAt >= SILENCE_MS) this.stop();
+    }, VAD_INTERVAL_MS);
+  }
   async startListening() {
     // Barge-in path: interrupt() stops TTS before a new recording starts.
     this.interrupt();
+    this.stop();
     const stream = await navigator.mediaDevices.getUserMedia({ audio: true });
     this.stream = stream;
     const recorder = new MediaRecorder(stream);
@@ -39,15 +119,21 @@ export class BrowserVoice {
     const chunks: Blob[] = [];
     recorder.ondataavailable = (event) => { if (event.data.size) chunks.push(event.data); };
     recorder.onstop = () => {
+      this.clearVad();
       stream.getTracks().forEach((track) => track.stop());
       if (this.stream === stream) this.stream = null;
-      if (chunks.length) void this.transcribe(new Blob(chunks, { type: recorder.mimeType || 'audio/webm' }));
+      this.setListening(false);
+      if (chunks.length) void this.transcribe(new Blob(chunks, { type: recorder.mimeType || "audio/webm" }));
     };
     recorder.start();
+    this.setListening(true);
+    this.startVad(stream);
   }
   stop() {
-    if (this.recorder?.state === 'recording') this.recorder.stop();
+    this.clearVad();
+    if (this.recorder?.state === "recording") this.recorder.stop();
     this.recorder = null;
+    if (this.listening) this.setListening(false);
   }
   dispose() {
     if (this.recorder) this.recorder.onstop = null;
@@ -58,22 +144,22 @@ export class BrowserVoice {
   }
   private async transcribe(audio: Blob) {
     try {
-      const response = await fetch('/voice/transcribe', {
-        method: 'POST', headers: { authorization: `Bearer ${this.token}`, 'content-type': audio.type }, body: audio,
+      const response = await fetch("/voice/transcribe", {
+        method: "POST", headers: { authorization: `Bearer ${this.token}`, "content-type": audio.type }, body: audio,
       });
       if (!response.ok) throw new Error();
       const data: { text: string } = await response.json();
       this.transcriptHandlers.forEach((handler) => handler(data.text, { final: true }));
     } catch {
-      this.errorHandlers.forEach((handler) => handler('Не удалось распознать запись. Попробуйте ещё раз.'));
+      this.errorHandlers.forEach((handler) => handler("Не удалось распознать запись. Попробуйте ещё раз."));
     }
   }
   async speak(text: string) {
     if (!text.trim()) return;
     const generation = ++this.generation;
     try {
-      const response = await fetch('/voice/tts', {
-        method: 'POST', headers: { authorization: `Bearer ${this.token}`, 'content-type': 'application/json' },
+      const response = await fetch("/voice/tts", {
+        method: "POST", headers: { authorization: `Bearer ${this.token}`, "content-type": "application/json" },
         body: JSON.stringify({ text: text.slice(0, 500) }),
       });
       if (!response.ok) throw new Error();
@@ -95,7 +181,7 @@ export class BrowserVoice {
     } catch {
       if (generation === this.generation) {
         this.setSpeaking(false);
-        this.errorHandlers.forEach((handler) => handler('Не удалось озвучить ответ.'));
+        this.errorHandlers.forEach((handler) => handler("Не удалось озвучить ответ."));
       }
     }
   }

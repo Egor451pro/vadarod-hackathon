@@ -127,10 +127,12 @@ export function ChatSheet({ token, onClose }: Props) {
     });
     const offError = voice.onError(setError);
     const offSpeaking = voice.onSpeakingChange(setSpeaking);
+    const offListening = voice.onListeningChange(setListening);
     return () => {
       offTranscript();
       offError();
       offSpeaking();
+      offListening();
       voice.dispose();
     };
   }, [voice]);
@@ -332,7 +334,6 @@ export function ChatSheet({ token, onClose }: Props) {
   async function onMicToggle() {
     if (listening) {
       voice.stop();
-      setListening(false);
       return;
     }
     // Barge-in: stop TTS immediately, then start a new recording.
@@ -341,7 +342,6 @@ export function ChatSheet({ token, onClose }: Props) {
     try {
       await voice.startListening();
       voiceEnabled.current = true;
-      setListening(true);
     } catch {
       setError('Не удалось включить микрофон. Проверьте разрешение в браузере.');
     }
