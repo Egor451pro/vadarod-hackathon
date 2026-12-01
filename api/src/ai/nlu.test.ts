@@ -22,3 +22,22 @@ test('search combines dates and counterparty without making a payment', () => {
   assert.equal(matchesCounterparty('ООО «АСТРА»', 'Астроном'), false);
   assert.equal(extractDateRange('за февраль 2024')?.to, '2024-02-29');
 });
+
+test('reads common spoken amounts as complete BYN values', () => {
+  const cases = [
+    ['Переведи тысячу рублей ООО Ромашка.', 1000],
+    ['Переведи тысячу двести ООО Ромашка.', 1200],
+    ['Переведи две тысячи триста сорок пять рублей ООО Ромашка.', 2345],
+    ['Переведи ООО Ромашка 5 тысяч BYN.', 5000],
+    ['Переведи пятьдесят рублей ООО Ромашка.', 50],
+    ['Переведи минус тысячу рублей ООО Ромашка.', -1000],
+    ['Переведи тысяч рублей ООО Ромашка.', null],
+    ['Переведи два миллиона три тысячи рублей ООО Ромашка.', null],
+    ['Переведи две тысячи долларов ООО Ромашка.', null],
+  ] as const;
+  for (const [command, amount] of cases) {
+    const parsed = extractPaymentParams(command);
+    assert.equal(parsed.amount, amount, command);
+    assert.equal(parsed.recipientHint, 'ООО Ромашка', command);
+  }
+});

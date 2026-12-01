@@ -2,6 +2,7 @@ import { agentUiBlockSchema, type AgentUiBlock } from '@vadarod/shared';
 import { z } from 'zod';
 import { DemoAiProvider } from './demo.js';
 import type { AiContext, AiProvider, AiResponse } from './interface.js';
+import { detectIntent } from './nlu.js';
 
 const llmReplySchema = z.object({
   text: z.string().min(1),
@@ -28,6 +29,11 @@ export class OpenAiCompatibleProvider implements AiProvider {
   }
 
   async respond(ctx: AiContext, userMessage: string): Promise<AiResponse> {
+    const intent = detectIntent(userMessage);
+    if (intent === 'create_payment' || intent === 'repeat_payment' || ctx.pendingAction?.startsWith('recipient:')) {
+      return this.fallback.respond(ctx, userMessage, intent);
+    }
+
     const endpoint = `${this.baseUrl.replace(/\/+$/, '')}/chat/completions`;
     const systemPrompt = [
       'Ты банковский ИИ-ассистент для малого бизнеса в Беларуси («Рахунак», валюта BYN).',

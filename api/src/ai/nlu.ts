@@ -132,8 +132,59 @@ function stripDatesAndMeta(text: string): string {
   return cleaned;
 }
 
+const SPOKEN_HUNDREDS = ['сто', 'двести', 'триста', 'четыреста', 'пятьсот', 'шестьсот', 'семьсот', 'восемьсот', 'девятьсот'];
+const SPOKEN_TENS = ['двадцать', 'тридцать', 'сорок', 'пятьдесят', 'шестьдесят', 'семьдесят', 'восемьдесят', 'девяносто'];
+const SPOKEN_TEENS = ['десять', 'одиннадцать', 'двенадцать', 'тринадцать', 'четырнадцать', 'пятнадцать', 'шестнадцать', 'семнадцать', 'восемнадцать', 'девятнадцать'];
+const SPOKEN_UNITS = ['один|одна', 'два|две', 'три', 'четыре', 'пять', 'шесть', 'семь', 'восемь', 'девять'];
+
+const alternation = (words: string[]) => `(?:${words.join('|')})`;
+const spokenUnderThousand = [
+  `(?:${alternation(SPOKEN_HUNDREDS)})(?:\\s+(?:${alternation(SPOKEN_TEENS)}|${alternation(SPOKEN_TENS)}(?:\\s+${alternation(SPOKEN_UNITS)})?|${alternation(SPOKEN_UNITS)}))?`,
+  alternation(SPOKEN_TEENS),
+  `${alternation(SPOKEN_TENS)}(?:\\s+${alternation(SPOKEN_UNITS)})?`,
+  alternation(SPOKEN_UNITS),
+].join('|');
+const spokenGroup = `(?:[1-9]\\d{0,2}|${spokenUnderThousand})`;
+const currency = '(?:byn|белорусских\\s+рублей|бел\\.?\\s*руб\\.?|руб(?:ль|ля|лей)?|₽)';
+const spokenThousands = new RegExp(
+  `(?<![\\p{L}\\p{N}.,])(?<negative>минус\\s+|-\\s*)?(?:(?<count>${spokenGroup})\\s+тысяч(?:а|и|у)?|тысяч[ау])(?:\\s+(?<rest>${spokenGroup})(?=\\s+${currency}(?!\\p{L})|[\\s.!?,]*$|\\s+(?:ООО|ОАО|РУП|УП|ИП|ЗАО|ЧУП)(?!\\p{L})))?(?:\\s+${currency})?(?![\\p{L}\\p{N}])`,
+  'iu',
+);
+const spokenRubles = new RegExp(
+  `(?<![\\p{L}\\p{N}.,])(?<negative>минус\\s+|-\\s*)?(?<rest>ноль|${spokenUnderThousand})\\s+${currency}(?!\\p{L})`,
+  'iu',
+);
+const spokenValues = new Map([
+  ...SPOKEN_HUNDREDS.map((word, index) => [word, (index + 1) * 100] as const),
+  ...SPOKEN_TENS.map((word, index) => [word, (index + 2) * 10] as const),
+  ...SPOKEN_TEENS.map((word, index) => [word, index + 10] as const),
+  ...SPOKEN_UNITS.flatMap((forms, index) => forms.split('|').map((word) => [word, index + 1] as const)),
+  ['ноль', 0] as const,
+]);
+
+function spokenValue(group: string): number {
+  if (/^\d+$/.test(group)) return Number(group);
+  return group.toLowerCase().split(/\s+/).reduce((total, word) => total + spokenValues.get(word)!, 0);
+}
+
+function extractSpokenAmount(text: string): { amount: number; raw: string } | undefined {
+  const thousands = spokenThousands.exec(text);
+  const match = thousands ?? spokenRubles.exec(text);
+  if (!match?.groups) return undefined;
+  const { count, rest, negative } = match.groups;
+  const amount = (thousands ? (count ? spokenValue(count) : 1) * 1000 : 0) + (rest ? spokenValue(rest) : 0);
+  return { amount: negative ? -amount : amount, raw: match[0] };
+}
+
 export function extractAmount(text: string): { amount: number | null; raw?: string } {
   const cleaned = stripDatesAndMeta(text).replace(/(\d)[ \u00a0\u202f](?=\d{3}(?!\d))/g, '$1');
+  if (/(?<!\p{L})(?:миллион\p{L}*|миллиард\p{L}*|копеек|копейк\p{L}*|доллар(?:ов|а)?|евро|USD|EUR|RUB)(?!\p{L})/iu.test(cleaned)) {
+    return { amount: null };
+  }
+  if (/\d[.,]\d+\s+тысяч|\d{4,}\s+тысяч/iu.test(cleaned)) return { amount: null };
+  const spoken = extractSpokenAmount(cleaned);
+  if (spoken) return spoken;
+  if (/(?<!\p{L})тысяч(?:и)?(?!\p{L})/iu.test(cleaned)) return { amount: null };
   const minusWord = cleaned.match(/(?<!\p{L})минус\s+(\d+(?:[.,]\d+)?)/iu);
   if (minusWord) {
     const val = -parseFloat(minusWord[1]!.replace(',', '.'));
@@ -205,8 +256,10 @@ export function extractPaymentParams(text: string): ParsedPaymentRequest {
     purpose = purpose.replace(/\b(?:byn|руб\w*)\b/giu, '').trim();
   }
   const withoutPurpose = purposeMatch ? text.slice(0, purposeMatch.index).trim() : text;
+  const spoken = extractSpokenAmount(stripDatesAndMeta(withoutPurpose));
   const { amount, raw } = extractAmount(withoutPurpose);
-  const recipientHint = extractCounterpartyHint(withoutPurpose);
+  const recipientText = spoken ? withoutPurpose.replace(spoken.raw, ' ') : withoutPurpose;
+  const recipientHint = extractCounterpartyHint(recipientText.replace(/(?<!\p{L})тысяч(?:и)?\s+руб(?:ль|ля|лей)?(?!\p{L})/giu, ' '));
 
   return {
     amount,

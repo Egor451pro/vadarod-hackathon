@@ -1,6 +1,6 @@
 import { useEffect, useRef, useState } from "react";
 import type { AccountBalance, BankDocument } from "@vadarod/shared";
-import { attrMap } from "@vadarod/shared";
+import { attrMap, documentStatusIds } from "@vadarod/shared";
 import * as api from "./api";
 import { DEMO_CLIENTS } from "./clients";
 import { ChatSheet } from "./ChatSheet";
@@ -43,14 +43,12 @@ const promoStories = [
   { title: "Эквайринг для бизнеса", icon: "details", prompt: "Какие условия по эквайрингу?" },
 ] as const;
 
-const SIGNING_STATUS_ID = 17010;
-
 const titles = {
   documents: "Документы",
   payments: "Платежи",
   products: "Продукты и услуги",
-  info: "О банке",
-  accounts: "Настройка счетов",
+  info: "Инфо",
+  accounts: "Выбор счёта",
   notifications: "Уведомления",
   help: "Работа со счетами",
 } as const;
@@ -99,7 +97,9 @@ export function App() {
   const totalSlides = accountSlides.length + 1;
   const activeSlide = Math.min(slideIndex, totalSlides - 1);
   const isSummarySlide = activeSlide === accountSlides.length;
-  const pendingCount = (documents?.value ?? []).filter((d) => d.status.id === SIGNING_STATUS_ID).length;
+  const pendingCount = documents?.value?.filter(({ status }) =>
+    status.id === documentStatusIds.readyToSign || status.id === documentStatusIds.awaitingSecondSign,
+  ).length ?? 0;
 
   useEffect(() => {
     document.documentElement.dataset.theme = theme;
@@ -180,6 +180,7 @@ export function App() {
     resetClientData();
     setClientId(id);
     setSelectedAccount(undefined);
+    setSlideIndex(0);
     setFilter("all");
   }
 
@@ -249,7 +250,7 @@ export function App() {
 
   return (
     <div className="phone">
-      <div className="home" inert={chatOpen}>
+      <div className={screen === "home" ? "home" : "home has-screen-header"} inert={chatOpen}>
         {screen !== "home" && (
           <header className="screen-header">
             {navigation.length > 1 && (
@@ -344,18 +345,15 @@ export function App() {
                         <div className="account-heading">
                           <h1 id="account-heading">Расчётный счёт</h1>
                           {accounts.length > 1 ? (
-                            <select
+                            <button
+                              type="button"
                               className="account-picker"
-                              aria-label="Выбрать счёт"
-                              value={accountNumber}
-                              onChange={(event) => changeAccount(event.target.value)}
+                              aria-label={`Выбрать счёт. Сейчас: •••• ${accountNumber?.slice(-4)}`}
+                              onClick={() => openScreen("accounts")}
                             >
-                              {accounts.map((account, index) => (
-                                <option key={account} value={account}>
-                                  {index === 0 ? "Основной" : `Счёт ${index + 1}`} · {account.slice(-4)}
-                                </option>
-                              ))}
-                            </select>
+                              <span>•••• {accountNumber?.slice(-4)}</span>
+                              <HomeIcon name="chevron" />
+                            </button>
                           ) : null}
                         </div>
 
@@ -527,7 +525,16 @@ export function App() {
           <main className="scroll bank-screen" key={screen}>
             {screen === "documents" && (
               <DocumentsView key={documentFilter} documents={documents?.value}
-                error={documents?.error ?? profile?.error} initialFilter={documentFilter} />
+                error={documents?.error ?? profile?.error} initialFilter={documentFilter}
+                onRetry={() => {
+                  if (profile?.error) {
+                    resetClientData();
+                    setRetry((value) => value + 1);
+                  } else {
+                    setDocuments(null);
+                    setOperationsReload((value) => value + 1);
+                  }
+                }} />
             )}
             {screen === "payments" && <PaymentsView />}
             {screen === "products" && <ProductsView />}
@@ -622,10 +629,18 @@ export function App() {
           ))}
         </nav>
 
-        <dialog ref={organizationDialog} className="organization-dialog" aria-labelledby="organization-heading">
+        <dialog ref={organizationDialog} className="organization-dialog" aria-labelledby="organization-heading"
+          onClick={(event) => {
+            if (event.target !== event.currentTarget) return;
+            const rect = event.currentTarget.getBoundingClientRect();
+            if (event.clientX < rect.left || event.clientX > rect.right || event.clientY < rect.top || event.clientY > rect.bottom) {
+              event.currentTarget.close();
+            }
+          }}>
           <div className="organization-header">
             <h2 id="organization-heading">Выбор организации</h2>
-            <button type="button" className="inline-link" onClick={() => organizationDialog.current?.close()}>Закрыть</button>
+            <button type="button" className="organization-close" aria-label="Закрыть выбор организации"
+              onClick={() => organizationDialog.current?.close()}><HomeIcon name="close" /></button>
           </div>
           <ul className="bank-list">
             {DEMO_CLIENTS.map(({ id, name }) => (

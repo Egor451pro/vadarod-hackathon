@@ -31,6 +31,37 @@ test('clarifies missing payment fields and rejects non-positive amounts before a
   }
 });
 
+test('creates only a draft from a spoken amount and leaves a clipped amount unresolved', async () => {
+  const payer = { iban: 'BY02BPSB30121962750139330010', clientId: 1, currencyCode: '933', currencyAlpha: 'BYN', balance: '5000' };
+  const recipient = {
+    rowId: 1, id: 'romashka', clientId: 1, name: 'ООО Ромашка', unp: '191234567',
+    account: 'BY18BPSB30124455667788990011', bank: 'Банк', bic: 'BPSBBY2X',
+  };
+  let draftCount = 0;
+  const provider = new DemoAiProvider({
+    ...bank,
+    getClient: async () => ({ id: 1, name: 'Плательщик', unp: '191234568' }),
+    getAccounts: async () => [payer],
+    getCounterparties: async () => [recipient],
+    createPaymentDraft: async ({ attributes }) => {
+      assert.equal(attributes.find(({ enumName }) => enumName === 'COMMON_COLUMNS_AMOUNT')?.value, '1200.00');
+      assert.equal(attributes.find(({ enumName }) => enumName === 'COMMON_COLUMNS_CONTRAGENT_ACCOUNT')?.value, recipient.account);
+      draftCount += 1;
+      return { id: 21 };
+    },
+  });
+
+  const incomplete = await provider.respond(ctx, 'Переведи тысяч рублей ООО Ромашка.');
+  assert.match(incomplete.text, /не удалось определить сумму/i);
+  assert.equal(draftCount, 0);
+
+  const response = await provider.respond(ctx, 'Переведи тысячу двести рублей ООО Ромашка.');
+  assert.equal(draftCount, 1);
+  assert.equal(response.pendingDocumentId, 21);
+  assert.ok(response.blocks.some((block) => block.type === 'payment_draft' && block.needsConfirmation));
+  assert.ok(!response.blocks.some((block) => block.type === 'otp_prompt'));
+});
+
 test('search filters by counterparty and date and offers a retry after an empty result', async () => {
   const getDocuments = async () => [
     { id: 1, attributes: [{ enumName: 'COMMON_COLUMNS_CONTRAGENT', value: 'ООО АСТРА' }, { enumName: 'COMMON_COLUMNS_DOC_DATE', value: '12.11.2026' }] },

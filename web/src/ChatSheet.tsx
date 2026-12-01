@@ -10,7 +10,6 @@ import {
   type DemoFaults,
   type VoiceSpeaker,
 } from "@vadarod/shared";
-)
 import * as api from "./api";
 import { AiLogo } from "./AiLogo";
 import { Blocks, type UiActionEvent } from "./Blocks";
@@ -255,7 +254,7 @@ function buildLocalAssistantReply(query: string): { text: string; blocks: AgentU
       ],
     };
   }
-  if (lower.includes("повтор") || lower.includes("платёж") || lower.includes("платеж") || lower.includes("оплат") || lower.includes("перевод")) {
+  if (lower.includes("повтор")) {
     return {
       isDraft: true,
       text: "Подготовил черновик на основе последнего платежа ООО «Гамма». Проверьте реквизиты и подтвердите операцию.",
@@ -276,6 +275,9 @@ function buildLocalAssistantReply(query: string): { text: string; blocks: AgentU
         },
       ],
     };
+  }
+  if (/плат[её]ж|оплат|перевод|переведи|перевести/u.test(lower)) {
+    return { text: "Не удалось связаться с банком. Для нового черновика откройте чат ещё раз после восстановления связи.", blocks: [] };
   }
   if (lower.includes("календар") || lower.includes("кэш") || lower.includes("разрыв")) {
     return {
@@ -323,7 +325,11 @@ export function ChatSheet({ token, initialPrompt, autoStartVoice = false, demoFa
   const [sessionAttempt, setSessionAttempt] = useState(0);
   const [listening, setListening] = useState(false);
   const [liveTranscript, setLiveTranscript] = useState("");
+  const [lastVoiceRequest, setLastVoiceRequest] = useState("");
+  const composerInput = useRef<HTMLInputElement>(null);
   const [speaker, setSpeaker] = useState(readVoicePreference);
+  const [voiceSettingsOpen, setVoiceSettingsOpen] = useState(false);
+  const voiceSettingsTrigger = useRef<HTMLButtonElement>(null);
   const [speaking, setSpeaking] = useState(false);
   const [voiceFlowActive, setVoiceFlowActive] = useState(false);
   const [updatedBlockIds, setUpdatedBlockIds] = useState<Set<string>>(() => new Set());
@@ -506,11 +512,17 @@ export function ChatSheet({ token, initialPrompt, autoStartVoice = false, demoFa
 
   useEffect(() => {
     function closeOnEscape(event: KeyboardEvent) {
-      if (event.key === "Escape" && !event.defaultPrevented && !busyRef.current) onClose();
+      if (event.key !== "Escape" || event.defaultPrevented) return;
+      if (voiceSettingsOpen) {
+        setVoiceSettingsOpen(false);
+        voiceSettingsTrigger.current?.focus();
+      } else if (!busyRef.current) {
+        onClose();
+      }
     }
     document.addEventListener("keydown", closeOnEscape);
     return () => document.removeEventListener("keydown", closeOnEscape);
-  }, [onClose]);
+  }, [onClose, voiceSettingsOpen]);
 
   useEffect(() => {
     if (!token) return;
@@ -723,6 +735,7 @@ export function ChatSheet({ token, initialPrompt, autoStartVoice = false, demoFa
       setText("");
       return;
     }
+    setLastVoiceRequest(options?.fromVoice && online ? trimmed : "");
     setVoiceFlowActive(Boolean(options?.fromVoice));
     if (!token || !sessionId || !canSend || demoFault !== "none") {
       if (blocked || awaitingOtp) return;
@@ -805,11 +818,11 @@ export function ChatSheet({ token, initialPrompt, autoStartVoice = false, demoFa
           {
             id: crypto.randomUUID(),
             role: "assistant",
-            text: "Отправили одноразовый код подтверждения на ваш номер.",
+            text: "Для подписи демонстрационного черновика введите код 000000.",
             blocks: [
               {
                 type: "otp_prompt",
-                message: "Введите 6-значный SMS-код для подписи платежа №9102.",
+                message: "Код демо-подписи",
               },
             ],
             createdAt: new Date().toISOString(),
@@ -828,6 +841,10 @@ export function ChatSheet({ token, initialPrompt, autoStartVoice = false, demoFa
     if (!otpMessage || blocked) return;
     setVoiceFlowActive(false);
     if (!token || !sessionId) {
+      if (code !== "000000") {
+        setError("Неверный код демо-подписи.");
+        return;
+      }
       void run("Отправляем платёж в банк…", async () => {
         await new Promise((resolve) => window.setTimeout(resolve, 600));
         setLocalFlow("idle");
@@ -836,7 +853,7 @@ export function ChatSheet({ token, initialPrompt, autoStartVoice = false, demoFa
           {
             id: crypto.randomUUID(),
             role: "assistant",
-            text: "Платёж подписан и проведён банком.",
+            text: "Демонстрационный платёж подписан.",
             blocks: [
               {
                 type: "document",
@@ -1034,6 +1051,20 @@ export function ChatSheet({ token, initialPrompt, autoStartVoice = false, demoFa
             </div>
           </div>
           <div className="chat-actions">
+            {online && (
+              <button
+                ref={voiceSettingsTrigger}
+                type="button"
+                className="voice-settings-toggle"
+                aria-label={`Голос ассистента. Сейчас: ${voiceLabels[speaker]}`}
+                aria-expanded={voiceSettingsOpen}
+                aria-controls="assistant-voice-settings"
+                onClick={() => setVoiceSettingsOpen((open) => !open)}
+              >
+                <HomeIcon name="speaker" />
+                <span>Голос</span>
+              </button>
+            )}
             <button
               className="sheet-close"
               type="button"
@@ -1046,26 +1077,34 @@ export function ChatSheet({ token, initialPrompt, autoStartVoice = false, demoFa
           </div>
         </header>
 
-        {online && (
-          <details className="voice-settings">
-            <summary>Голос · {voiceLabels[speaker]}</summary>
-            <div className="voice-settings-controls">
-              <select aria-label="Голос ассистента" value={speaker} onChange={(event) => chooseVoice(event.target.value)}>
-                {voiceSpeakers.map((value) => <option key={value} value={value}>{voiceLabels[value]}</option>)}
-              </select>
+        {online && voiceSettingsOpen && (
+          <section className="voice-settings" id="assistant-voice-settings" aria-labelledby="assistant-voice-heading">
+            <div className="voice-settings-header">
+              <h2 id="assistant-voice-heading">Голос ассистента</h2>
               <button
                 type="button"
-                className="secondary"
+                className="voice-preview"
                 disabled={listening}
                 onClick={() => {
                   setError(null);
                   void voice.speak("Здравствуйте! Чем могу помочь?", speaker);
                 }}
               >
+                <HomeIcon name="play" />
                 Прослушать
               </button>
             </div>
-          </details>
+            <fieldset className="voice-options">
+              <legend className="visually-hidden">Выберите голос</legend>
+              {voiceSpeakers.map((value) => (
+                <label key={value} className="voice-option">
+                  <input type="radio" name="assistant-voice" value={value} checked={speaker === value}
+                    onChange={() => chooseVoice(value)} />
+                  <span>{voiceLabels[value]}</span>
+                </label>
+              ))}
+            </fieldset>
+          </section>
         )}
 
         <div className="chat-log" role="log" aria-label="Сообщения">
@@ -1174,6 +1213,15 @@ export function ChatSheet({ token, initialPrompt, autoStartVoice = false, demoFa
             </div>
           )}
 
+          {lastVoiceRequest && !currentDraft && !recipientSelection && canCompose && !listening && !text && (
+            <button type="button" className="retry-transcript" onClick={() => {
+              setText(lastVoiceRequest);
+              composerInput.current?.focus();
+            }}>
+              <HomeIcon name="pen" />
+              Исправить распознанный текст
+            </button>
+          )}
           {listening && (
             <div className="voice-ai-pill" role="status" aria-live="polite">
               <div className="voice-wave" aria-hidden="true">
@@ -1206,6 +1254,7 @@ export function ChatSheet({ token, initialPrompt, autoStartVoice = false, demoFa
               <HomeIcon name={listening ? "stop" : "mic"} />
             </button>
             <input
+              ref={composerInput}
               aria-label="Сообщение для ассистента"
               value={text}
               onChange={(event) => setText(event.target.value)}
@@ -1228,7 +1277,6 @@ export function ChatSheet({ token, initialPrompt, autoStartVoice = false, demoFa
             </button>
           </form>
         </div>
-)
       </div>
     </div>
   );

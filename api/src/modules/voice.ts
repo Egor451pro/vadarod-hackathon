@@ -8,7 +8,8 @@ import { ApiError } from '../errors.js';
 /** Whisper-style vocabulary bias for banking demo phrases (ru). */
 const STT_PROMPT =
   'Банковский ассистент Рахунак. Фразы: да, нет, отмена, подтвердить, покажи баланс, ' +
-  'покажи расходы, календарь кэша, повтори платёж, сделай прогноз, почему, OTP.';
+  'покажи расходы, календарь кэша, повтори платёж, переведи белорусские рубли, ' +
+  'подготовь платёжное поручение, получатель, сумма, BYN, ООО, УНП, IBAN, сделай прогноз, почему, OTP.';
 
 function audioFilename(contentType: string | undefined): string {
   const type = (contentType ?? 'audio/webm').toLowerCase();

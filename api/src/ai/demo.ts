@@ -853,7 +853,7 @@ export class DemoAiProvider implements AiProvider {
     if (parsed.recipientHint && parsed.amount === null) {
       steps.push(`Получатель указан («${parsed.recipientHint}»), сумма отсутствует — запрошено уточнение`);
       return {
-        text: `Укажите сумму платежа в BYN для получателя «${parsed.recipientHint}» — без суммы я не смогу подготовить черновик.`,
+        text: `Не удалось определить сумму платежа для «${parsed.recipientHint}». Повторите команду целиком, например: «Переведи 1000 BYN получателю ${parsed.recipientHint}».`,
         blocks: [
           {
             type: 'actions',
@@ -1025,7 +1025,7 @@ export class DemoAiProvider implements AiProvider {
     };
 
     return {
-      text: 'Черновик платежа подготовлен. Проверьте реквизиты и подтвердите отправку кнопкой или словом «Да» — без confirm+OTP деньги не уйдут.',
+      text: 'Черновик платежа подготовлен. Проверьте реквизиты и перейдите к подписанию. Для отправки потребуется код подписи.',
       blocks: [
         {
           type: 'payment_draft',
@@ -1035,14 +1035,14 @@ export class DemoAiProvider implements AiProvider {
         },
         {
           type: 'confirm_prompt',
-          message: 'Подтвердите отправку платежа',
+          message: 'Проверьте реквизиты перед подписанием',
           pendingAction: `create:${created.id}`,
         },
         {
           type: 'actions',
           title: 'Подтверждение',
           buttons: [
-            { id: 'confirm', label: 'Да, отправить', style: 'primary', action: { type: 'confirm' } },
+            { id: 'confirm', label: 'Перейти к подписанию', style: 'primary', action: { type: 'confirm' } },
             { id: 'cancel', label: 'Отмена', style: 'danger', action: { type: 'cancel' } },
           ],
         },

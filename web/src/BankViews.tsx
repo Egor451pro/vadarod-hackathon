@@ -16,10 +16,11 @@ export function formatIban(iban: string) {
 const documentFilters = ["Все", "На подпись", "Исполненные"] as const;
 type DocumentFilter = typeof documentFilters[number];
 
-export function DocumentsView({ documents, error, initialFilter }: {
+export function DocumentsView({ documents, error, initialFilter, onRetry }: {
   documents?: BankDocument[];
   error?: string;
   initialFilter: DocumentFilter;
+  onRetry: () => void;
 }) {
   const [filter, setFilter] = useState(initialFilter);
   const items = documents?.filter(({ status }) => {
@@ -44,9 +45,9 @@ export function DocumentsView({ documents, error, initialFilter }: {
             const fields = attrMap(document.attributes);
             const amount = fields.COMMON_COLUMNS_AMOUNT;
             return (
-              <li key={document.id} className="bank-row">
-                <HomeIcon name="document" />
-                <div>
+              <li key={document.id} className="bank-row document-row">
+                <span className="bank-row-icon"><HomeIcon name="document" /></span>
+                <div className="document-details">
                   <span>{fields.COMMON_COLUMNS_CONTRAGENT || "Платёжное поручение"}</span>
                   <small>{document.status.name} · {fields.COMMON_COLUMNS_DOC_DATE || "Без даты"}</small>
                 </div>
@@ -55,7 +56,13 @@ export function DocumentsView({ documents, error, initialFilter }: {
             );
           })}
         </ul>
-      ) : <p className="bank-empty">{error ?? (documents ? "Документов нет" : "Загрузка документов…")}</p>}
+      ) : (
+        <div className="bank-empty notice-empty" aria-live="polite">
+          <HomeIcon name="document" />
+          <p>{error ?? (documents ? "В этой категории пока нет документов." : "Загрузка документов…")}</p>
+          {error && <button className="inline-link" type="button" onClick={onRetry}>Повторить</button>}
+        </div>
+      )}
     </>
   );
 }
@@ -109,7 +116,7 @@ export function ProductsView() {
           <h2>{title}</h2>
           <ul className="product-list">
             {items.map(([name, icon]) => (
-              <li key={name}><HomeIcon name={icon} /><span>{name}</span></li>
+              <li key={name}><span className="bank-row-icon"><HomeIcon name={icon} /></span><span>{name}</span></li>
             ))}
           </ul>
         </section>
@@ -129,15 +136,21 @@ export function InfoView({ onAccounts, onNotifications, onHelp, onChat, hasSessi
     <div className="bank-sections">
       <section className="bank-section">
         <h2>Управление</h2>
-        <button className="bank-link" type="button" onClick={onAccounts}><HomeIcon name="settings" />Настройка счетов</button>
-        <button className="bank-link" type="button" onClick={onNotifications}><HomeIcon name="bell" />Уведомления</button>
+        <button className="bank-link info-link" type="button" onClick={onAccounts}>
+          <span className="bank-row-icon"><HomeIcon name="settings" /></span><span>Настройка счетов</span><HomeIcon name="chevronRight" />
+        </button>
+        <button className="bank-link info-link" type="button" onClick={onNotifications}>
+          <span className="bank-row-icon"><HomeIcon name="bell" /></span><span>Уведомления</span><HomeIcon name="chevronRight" />
+        </button>
       </section>
       <section className="bank-section">
         <h2>Помощь</h2>
-        <button className="bank-link" type="button" disabled={!hasSession} onClick={(event) => onChat(event.currentTarget)}>
-          <HomeIcon name="chat" />Написать в чат
+        <button className="bank-link info-link" type="button" disabled={!hasSession} onClick={(event) => onChat(event.currentTarget)}>
+          <span className="bank-row-icon"><HomeIcon name="chat" /></span><span>Написать в чат</span><HomeIcon name="chevronRight" />
         </button>
-        <button className="bank-link" type="button" onClick={onHelp}><HomeIcon name="info" />Как пользоваться</button>
+        <button className="bank-link info-link" type="button" onClick={onHelp}>
+          <span className="bank-row-icon"><HomeIcon name="info" /></span><span>Как пользоваться</span><HomeIcon name="chevronRight" />
+        </button>
       </section>
     </div>
   );
@@ -214,7 +227,7 @@ export function NotificationsView() {
 }
 
 const helpSteps = [
-  ["Выберите счёт", "На главной нажмите на название счёта. Баланс и номер обновятся.", "wallet"],
+  ["Выберите счёт", "На главной нажмите на кнопку с последними цифрами счёта. Баланс и IBAN обновятся после выбора.", "wallet"],
   ["Скопируйте реквизиты", "Нажмите на значок рядом с IBAN, чтобы скопировать номер счёта.", "copy"],
   ["Найдите операцию", "Используйте вкладки под заголовком «Операции».", "document"],
 ] as const;

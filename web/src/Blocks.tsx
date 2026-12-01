@@ -112,11 +112,11 @@ export function Blocks({
               ))}
             </dl>
             {block.needsConfirmation && (
-              <p className="draft-safety">Проверьте реквизиты — без подтверждения платёж не будет отправлен.</p>
+              <p className="draft-safety">Проверьте реквизиты. Для отправки потребуется код подписи.</p>
             )}
             {block.needsConfirmation && !hasConfirmPrompt && !hasActionsConfirm && onConfirm && (
               <div className="chat-actions draft-actions">
-                <button className="primary" type="button" onClick={onConfirm} disabled={disabled}>Подтвердить платёж</button>
+                <button className="primary" type="button" onClick={onConfirm} disabled={disabled}>Перейти к подписанию</button>
                 {onCancel && (
                   <button className="secondary" type="button" onClick={onCancel} disabled={disabled}>Отменить</button>
                 )}
@@ -165,7 +165,7 @@ export function Blocks({
             <p>{block.message}</p>
             {!hasActionsConfirm && (
               <div className="chat-actions">
-                <button className="primary" type="button" onClick={onConfirm} disabled={disabled}>Подтвердить платёж</button>
+                <button className="primary" type="button" onClick={onConfirm} disabled={disabled}>Перейти к подписанию</button>
                 {cancel}
               </div>
             )}
@@ -781,7 +781,7 @@ function PaymentDiffBlock({
       {needsConfirmation && onConfirm && (
         <div className="chat-actions draft-actions">
           <button className="primary" type="button" onClick={onConfirm} disabled={disabled}>
-            Подтвердить платёж
+            Перейти к подписанию
           </button>
           {onCancel && (
             <button className="secondary" type="button" onClick={onCancel} disabled={disabled}>
