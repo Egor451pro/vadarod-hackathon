@@ -732,62 +732,63 @@ export function ChatSheet({ token, initialPrompt, autoStartVoice = false, demoFa
     voice.interrupt();
     setLastVoiceRequest(fromVoice && online ? trimmed : "");
     setVoiceFlowActive(fromVoice);
-    if (!token || !sessionId || !canSend || demoFault !== "none") {
-      const now = new Date().toISOString();
-      const userMsg: AgentMessage = {
-        id: crypto.randomUUID(),
-        role: "user",
-        text: trimmed,
-        blocks: [],
-        createdAt: now,
-      };
-      setLocalMessages((current) => [...current, userMsg]);
-      setText("");
-      void run("Думаю над ответом…", async (signal) => {
-        await new Promise((resolve) => window.setTimeout(resolve, 650));
+    // Online session always hits the API — local stubs are offline-only.
+    if (token && sessionId && canSend) {
+      void run("Анализирую запрос…", async (signal) => {
+        const result = await api.sendMessage(token, sessionId, trimmed);
         if (signal.aborted) return;
-
-        const faultReply = buildFaultReply(demoFault);
-        if (faultReply) {
-          setLocalMessages((current) => [
-            ...current,
-            {
-              id: crypto.randomUUID(),
-              role: "assistant",
-              text: faultReply.text,
-              blocks: faultReply.blocks,
-              createdAt: new Date().toISOString(),
-            },
-          ]);
-          speakReply(faultReply.text, fromVoice, signal);
-          return;
-        }
-
-        const rehearsalAmt = parseRehearsalAmount(trimmed);
-        if (rehearsalAmt !== null && updateCashflowInPlace(rehearsalAmt)) {
-          return;
-        }
-
-        const reply = buildLocalAssistantReply(trimmed);
-        if (reply.isDraft) setLocalFlow("draft");
-        const assistantMsg: AgentMessage = {
-          id: crypto.randomUUID(),
-          role: "assistant",
-          text: reply.text,
-          blocks: reply.blocks,
-          createdAt: new Date().toISOString(),
-        };
-        setLocalMessages((current) => [...current, assistantMsg]);
-        speakReply(assistantMsg.text, fromVoice, signal);
+        setText("");
+        await refresh(sessionId);
+        speakReply(result.text, fromVoice, signal);
       });
       return;
     }
-    void run("Анализирую запрос…", async (signal) => {
-      const result = await api.sendMessage(token, sessionId, trimmed);
+    const now = new Date().toISOString();
+    const userMsg: AgentMessage = {
+      id: crypto.randomUUID(),
+      role: "user",
+      text: trimmed,
+      blocks: [],
+      createdAt: now,
+    };
+    setLocalMessages((current) => [...current, userMsg]);
+    setText("");
+    void run("Думаю над ответом…", async (signal) => {
+      await new Promise((resolve) => window.setTimeout(resolve, 650));
       if (signal.aborted) return;
-      setText("");
-      await refresh(sessionId);
-      speakReply(result.text, fromVoice, signal);
+
+      const faultReply = buildFaultReply(demoFault);
+      if (faultReply) {
+        setLocalMessages((current) => [
+          ...current,
+          {
+            id: crypto.randomUUID(),
+            role: "assistant",
+            text: faultReply.text,
+            blocks: faultReply.blocks,
+            createdAt: new Date().toISOString(),
+          },
+        ]);
+        speakReply(faultReply.text, fromVoice, signal);
+        return;
+      }
+
+      const rehearsalAmt = parseRehearsalAmount(trimmed);
+      if (rehearsalAmt !== null && updateCashflowInPlace(rehearsalAmt)) {
+        return;
+      }
+
+      const reply = buildLocalAssistantReply(trimmed);
+      if (reply.isDraft) setLocalFlow("draft");
+      const assistantMsg: AgentMessage = {
+        id: crypto.randomUUID(),
+        role: "assistant",
+        text: reply.text,
+        blocks: reply.blocks,
+        createdAt: new Date().toISOString(),
+      };
+      setLocalMessages((current) => [...current, assistantMsg]);
+      speakReply(assistantMsg.text, fromVoice, signal);
     });
   }
 

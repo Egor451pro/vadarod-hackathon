@@ -27,6 +27,7 @@ import {
   extractCounterpartyHint,
   extractDateRange,
   extractPaymentParams,
+  extractPercentAdjustment,
   matchesCounterparty,
 } from './nlu.js';
 
@@ -156,7 +157,12 @@ export class DemoAiProvider implements AiProvider {
     return fn();
   }
 
-  private async bankErrorResponse(err: BankUpstreamError, intent: Intent, userMessage: string): Promise<AiResponse> {
+  private async bankErrorResponse(
+    err: BankUpstreamError,
+    intent: Intent,
+    userMessage: string,
+    ctx: AiContext,
+  ): Promise<AiResponse> {
     const stage = bankFailureStage(err.operation);
     const introduction = await bankFailureIntroduction(stage, this.chooseFailureWording);
     const preparingPayment = intent === 'create_payment' || intent === 'repeat_payment';
@@ -173,6 +179,9 @@ export class DemoAiProvider implements AiProvider {
       intent: 'error',
       explainSteps: steps,
       bankFailure: { operation: err.operation, statusCode: err.statusCode },
+      // Keep an already-prepared draft; do not wipe session pending on unrelated faults.
+      pendingDocumentId: ctx.pendingDocumentId,
+      pendingAction: ctx.pendingAction ?? undefined,
     };
   }
 
@@ -350,7 +359,7 @@ export class DemoAiProvider implements AiProvider {
         }
       } catch (err) {
         if (err instanceof BankUpstreamError) {
-          return this.bankErrorResponse(err, bankIntent, userMessage);
+          return this.bankErrorResponse(err, bankIntent, userMessage, effectiveCtx);
         }
 
         steps.push('Не удалось получить данные для ответа');
@@ -1090,7 +1099,11 @@ export class DemoAiProvider implements AiProvider {
     }
 
     steps.push('Поиск последнего платежа для повтора');
-    const hint = selection ? undefined : extractCounterpartyHint(userMessage);
+    const percentEarly = selection ? null : extractPercentAdjustment(userMessage);
+    const asLastTime = /как в прошл|в прошлый раз/iu.test(userMessage);
+    const hint = selection || percentEarly !== null || asLastTime
+      ? undefined
+      : extractCounterpartyHint(userMessage);
 
     let source: BankDocumentRecord | undefined;
     if (selection) {
@@ -1230,6 +1243,33 @@ export class DemoAiProvider implements AiProvider {
       else draftAttrs.push({ enumName, value });
     }
 
+    const sourceAmountRaw = getAttr(attrs, 'COMMON_COLUMNS_AMOUNT');
+    const sourceAmount = parseFloat(sourceAmountRaw.replace(/\s/g, '').replace(',', '.'));
+    const percentAdj = selection ? null : extractPercentAdjustment(userMessage);
+    let amountAfter = sourceAmountRaw;
+    let amountChanged = false;
+    if (percentAdj !== null && Number.isFinite(sourceAmount) && sourceAmount > 0) {
+      const next = Math.round(sourceAmount * (1 + percentAdj / 100) * 100) / 100;
+      amountAfter = next.toFixed(2);
+      amountChanged = amountAfter !== Number(sourceAmount).toFixed(2);
+      const amountField = draftAttrs.find((attr) => attr.enumName === 'COMMON_COLUMNS_AMOUNT');
+      if (amountField) amountField.value = amountAfter;
+      else draftAttrs.push({ enumName: 'COMMON_COLUMNS_AMOUNT', value: amountAfter });
+      steps.push(
+        `Сумма скорректирована на ${percentAdj > 0 ? '+' : ''}${percentAdj}%: ${sourceAmountRaw} → ${amountAfter} BYN`,
+      );
+    } else if (!selection) {
+      const { amount, raw } = extractAmount(userMessage);
+      if (amount !== null && Number.isFinite(amount) && amount > 0) {
+        amountAfter = amount.toFixed(2);
+        amountChanged = amountAfter !== Number(sourceAmount).toFixed(2);
+        const amountField = draftAttrs.find((attr) => attr.enumName === 'COMMON_COLUMNS_AMOUNT');
+        if (amountField) amountField.value = amountAfter;
+        else draftAttrs.push({ enumName: 'COMMON_COLUMNS_AMOUNT', value: amountAfter });
+        steps.push(`Сумма взята из запроса пользователя: ${raw ?? amountAfter} BYN`);
+      }
+    }
+
     const created = await this.callBank(ctx, 'POST /api/v1/clients/{id}/documents', () =>
       this.source().createPaymentDraft({ clientId: ctx.clientId, attributes: draftAttrs }),
     );
@@ -1243,27 +1283,84 @@ export class DemoAiProvider implements AiProvider {
       'УНП получателя': get('COMMON_COLUMNS_CONTRAGENT_IDENTIFICATION_NUMBER'),
       'Счёт получателя': get('COMMON_COLUMNS_CONTRAGENT_ACCOUNT'),
       'Банк получателя (BIC)': get('COMMON_COLUMNS_CONTRAGENT_BANK_BIC'),
-      'Сумма': `${get('COMMON_COLUMNS_AMOUNT')} BYN`,
+      'Сумма': `${amountAfter} BYN`,
       'Назначение платежа': get('PAYMENT_PURPOSE'),
     };
 
     steps.push(`Платёж-источник: doc #${source.id}, контрагент: ${get('COMMON_COLUMNS_CONTRAGENT')}`);
 
-    const block: AgentUiBlock = {
+    const sourceDate = getAttr(attrs, 'COMMON_COLUMNS_DOC_DATE') || undefined;
+    const formatMoney = (value: string) => {
+      const num = parseFloat(value.replace(/\s/g, '').replace(',', '.'));
+      if (!Number.isFinite(num)) return `${value} BYN`;
+      return `${num.toLocaleString('ru-BY', { minimumFractionDigits: 2, maximumFractionDigits: 2 })} BYN`;
+    };
+
+    const diffBlock: AgentUiBlock = {
+      type: 'payment_diff',
+      id: `payment-diff-${created.id}`,
+      title: amountChanged
+        ? 'Повтор платежа с правками'
+        : 'Повтор платежа без изменения суммы',
+      documentId: created.id,
+      sourceOperation: { id: source.id, date: sourceDate },
+      needsConfirmation: true,
+      fields: [
+        {
+          key: 'amount',
+          label: 'Сумма',
+          before: formatMoney(sourceAmountRaw || '0'),
+          after: formatMoney(amountAfter),
+          source: amountChanged
+            ? (percentAdj !== null
+              ? `правка пользователя (${percentAdj > 0 ? '+' : ''}${percentAdj}%)`
+              : 'правка пользователя')
+            : `из платежа №${source.id}`,
+          status: amountChanged ? 'changed' : 'unchanged',
+        },
+        {
+          key: 'counterparty',
+          label: 'Получатель',
+          after: get('COMMON_COLUMNS_CONTRAGENT') || '—',
+          source: `из платежа №${source.id}`,
+          status: 'unchanged',
+        },
+        {
+          key: 'purpose',
+          label: 'Назначение',
+          after: get('PAYMENT_PURPOSE') || '—',
+          source: `из платежа №${source.id}`,
+          status: 'unchanged',
+        },
+        {
+          key: 'account',
+          label: 'Счёт получателя',
+          after: get('COMMON_COLUMNS_CONTRAGENT_ACCOUNT') || '—',
+          source: recipientFields.COMMON_COLUMNS_CONTRAGENT_ACCOUNT
+            ? 'из справочника контрагентов'
+            : `из платежа №${source.id}`,
+          status: 'unchanged',
+        },
+      ],
+    };
+
+    const draftBlock: AgentUiBlock = {
       type: 'payment_draft',
       documentId: created.id,
-      sourceOperation: { id: source.id, date: getAttr(attrs, 'COMMON_COLUMNS_DOC_DATE') || undefined },
+      sourceOperation: { id: source.id, date: sourceDate },
       requisites,
       needsConfirmation: true,
     };
 
     return {
-      text:
-        'Подготовил черновик повторного платежа по найденной операции. ' +
-        'Проверьте сумму и реквизиты на карточке, затем подтвердите кнопкой или скажите «Да» / «Нет». ' +
-        'Без явного confirm и OTP деньги не уйдут.',
+      text: amountChanged
+        ? 'Подготовил повтор платежа с вашими правками по сумме. Изменения на карточке diff, реквизиты — ниже. Подтвердите кнопкой или скажите «Да» / «Нет». Без confirm и OTP деньги не уйдут.'
+        : 'Подготовил черновик повторного платежа по найденной операции. ' +
+          'Проверьте сумму и реквизиты на карточке, затем подтвердите кнопкой или скажите «Да» / «Нет». ' +
+          'Без явного confirm и OTP деньги не уйдут.',
       blocks: [
-        block,
+        diffBlock,
+        draftBlock,
         { type: 'confirm_prompt', message: 'Отправить этот платёж?', pendingAction: `repeat:${source.id}` },
         {
           type: 'actions',
@@ -1383,9 +1480,10 @@ export class DemoAiProvider implements AiProvider {
       inflows[0]?.date.slice(0, 7) ||
       '2026-12';
 
-    let rehearsal = extractRehearsalFromText(userMessage);
+    const defaultRehearsalDate = `${month}-24`;
+    let rehearsal = extractRehearsalFromText(userMessage, defaultRehearsalDate);
     if (!rehearsal && /репетиц|если заплачу|что будет если/.test(userMessage.toLowerCase())) {
-      rehearsal = { amount: 3000, date: `${month}-24`, title: 'Гипотетический платёж' };
+      rehearsal = { amount: 3000, date: defaultRehearsalDate, title: 'Гипотетический платёж' };
     }
 
     const calendar = buildCashflowCalendar({

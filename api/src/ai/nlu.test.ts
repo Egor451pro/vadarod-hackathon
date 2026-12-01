@@ -1,6 +1,14 @@
 import assert from 'node:assert/strict';
 import test from 'node:test';
-import { detectIntent, extractAmount, extractCounterpartyHint, extractDateRange, extractPaymentParams, matchesCounterparty } from './nlu.js';
+import {
+  detectIntent,
+  extractAmount,
+  extractCounterpartyHint,
+  extractDateRange,
+  extractPaymentParams,
+  extractPercentAdjustment,
+  matchesCounterparty,
+} from './nlu.js';
 
 test('asks for missing payment fields and preserves spoken negative amounts', () => {
   assert.equal(detectIntent('Переведи денег'), 'create_payment');
@@ -40,4 +48,17 @@ test('reads common spoken amounts as complete BYN values', () => {
     assert.equal(parsed.amount, amount, command);
     assert.equal(parsed.recipientHint, 'ООО Ромашка', command);
   }
+});
+
+test('jury quick prompts map to forecast, repeat, and cashflow', () => {
+  assert.equal(detectIntent('Прогноз баланса на 14 дней'), 'forecast');
+  assert.equal(detectIntent('Как в прошлый раз, но +10%'), 'repeat_payment');
+  assert.equal(detectIntent('а если 500'), 'cashflow');
+  assert.equal(detectIntent('а если 500?'), 'cashflow');
+  assert.equal(detectIntent('Покажи календарь кэша'), 'cashflow');
+  assert.equal(detectIntent('Сколько денег на счёте'), 'balance');
+  assert.equal(extractPercentAdjustment('Как в прошлый раз, но +10%'), 10);
+  assert.equal(extractPercentAdjustment('на 15% меньше'), -15);
+  assert.equal(extractPercentAdjustment('Повтори последний платёж'), null);
+  assert.equal(extractCounterpartyHint('Как в прошлый раз, но +10%'), undefined);
 });

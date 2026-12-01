@@ -141,11 +141,19 @@ function formatRuDay(ymd: string): string {
   return `${parsed.d} ${months[parsed.m - 1]}`;
 }
 
-export function extractRehearsalFromText(text: string): RehearsalInput | null {
-  const amountMatch = text.match(/(\d+(?:[.,]\d+)?)\s*(?:byn|бел|руб)?/i);
+export function extractRehearsalFromText(
+  text: string,
+  fallbackDate?: string,
+): RehearsalInput | null {
+  const amountMatch =
+    text.match(/(?:^|\s)(?:а\s*)?если\s+(\d+(?:[.,]\d+)?)/iu) ||
+    text.match(/(\d+(?:[.,]\d+)?)\s*(?:byn|бел|руб)?/i);
   const dateMatch = text.match(/(\d{4}-\d{2}-\d{2})/);
-  if (!amountMatch || !dateMatch) return null;
+  const date = dateMatch?.[1] ?? fallbackDate;
+  if (!amountMatch || !date) return null;
   const amount = parseFloat(amountMatch[1]!.replace(',', '.'));
   if (!Number.isFinite(amount) || amount <= 0) return null;
-  return { amount, date: dateMatch[1]! };
+  return dateMatch
+    ? { amount, date }
+    : { amount, date, title: 'Гипотетический платёж' };
 }

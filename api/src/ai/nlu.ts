@@ -46,6 +46,7 @@ const COMMAND_STOPWORDS = new Set([
   'месяц', 'прошлый', 'текущий', 'этот', 'неделю', 'неделя', 'сегодня', 'вчера',
   'хочу', 'можешь', 'нужно', 'надо', 'сделать', 'проверить', 'проверь', 'подскажи',
   'сколько', 'какие', 'где', 'кому-нибудь', 'деньгами',
+  'но', 'прошлый', 'прошлом', 'прошлая', 'раз', 'раза', 'процент', 'процента', 'процентов',
 ]);
 
 export function extractDemoBankFault(text: string): string | undefined {
@@ -55,10 +56,26 @@ export function extractDemoBankFault(text: string): string | undefined {
 
 export function detectIntent(text: string): Intent {
   const t = text.toLowerCase().trim();
-  if (/баланс|остаток|сколько.*(на счет|на счёт|денег|средств)/.test(t)) return 'balance';
-  if (/повтор|оплати как|снова|повторить|ещё раз|еще раз/.test(t)) return 'repeat_payment';
-  if (/календар|репетиц|что будет если|если заплачу|cashflow|кэш|кеш/.test(t)) return 'cashflow';
+
+  // Forecast before balance — «Прогноз баланса…» must not become a balance snapshot.
   if (/прогноз|план.*платеж|предстоит|кассов|разрыв/.test(t)) return 'forecast';
+
+  // Repeat / “as last time” before vague «как» explain/clarify paths.
+  if (
+    /повтор|оплати как|снова|повторить|ещё раз|еще раз|как в прошл|в прошлый раз|\+\s*\d+(?:[.,]\d+)?\s*%/.test(t)
+  ) {
+    return 'repeat_payment';
+  }
+
+  // Cashflow calendar and short rehearsal follow-ups («а если 500»).
+  if (
+    /календар|репетиц|что будет если|если заплачу|cashflow|кэш|кеш/.test(t) ||
+    /^(?:а\s*)?если\s+\d+/u.test(t)
+  ) {
+    return 'cashflow';
+  }
+
+  if (/баланс|остаток|сколько.*(на счет|на счёт|денег|средств)/.test(t)) return 'balance';
   if (/почему|объясни|как так|откуда|источник/.test(t)) return 'explain';
   if (/расход|трат|по контрагент|диаграмм|статистик/.test(t)) return 'expenses';
 
@@ -79,6 +96,26 @@ export function detectIntent(text: string): Intent {
     return 'search_ops';
   }
   return 'clarify';
+}
+
+/** Relative amount tweak for repeat payments: +10%, «на 10% больше». */
+export function extractPercentAdjustment(text: string): number | null {
+  const plus = text.match(/\+\s*(\d+(?:[.,]\d+)?)\s*%/u);
+  if (plus) {
+    const value = parseFloat(plus[1]!.replace(',', '.'));
+    return Number.isFinite(value) ? value : null;
+  }
+  const more = text.match(/на\s+(\d+(?:[.,]\d+)?)\s*%\s*(?:больше|выше)/iu);
+  if (more) {
+    const value = parseFloat(more[1]!.replace(',', '.'));
+    return Number.isFinite(value) ? value : null;
+  }
+  const less = text.match(/на\s+(\d+(?:[.,]\d+)?)\s*%\s*(?:меньше|ниже)/iu);
+  if (less) {
+    const value = parseFloat(less[1]!.replace(',', '.'));
+    return Number.isFinite(value) ? -value : null;
+  }
+  return null;
 }
 
 export function extractDateRange(text: string): DateRange | null {
@@ -207,6 +244,11 @@ export function extractAmount(text: string): { amount: number | null; raw?: stri
 
 export function extractCounterpartyHint(text: string): string | undefined {
   const cleaned = stripDatesAndMeta(text)
+    .replace(/\+\s*\d+(?:[.,]\d+)?\s*%/gu, ' ')
+    .replace(/на\s+\d+(?:[.,]\d+)?\s*%\s*(?:больше|выше|меньше|ниже)/giu, ' ')
+    .replace(/как\s+в\s+прошл[а-яё]*\s*(?:раз[аеу]?)?/giu, ' ')
+    .replace(/в\s+прошл[а-яё]*\s+раз[аеу]?/giu, ' ')
+    .replace(/прошл[а-яё]+/giu, ' ')
     .replace(/(?:^|\s)-?\s*\d+(?:[.,]\d+)?\s*(?:byn|бел\.?\s*руб\.?|руб(?:л[яей]*)?|р\.?)?/giu, ' ')
     .replace(/\s+/g, ' ')
     .trim();

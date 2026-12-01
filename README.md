@@ -44,11 +44,11 @@ AI-агент для управления бизнес-банком ИП и ми
 |---|---|
 | `packages/shared` | Готово: DTO, zod, статусы, money, generative UI-блоки |
 | `api` (bank mock + agent + audit) | Готово: `AiProvider` factory, demo intents, cashflow, proactive, seed |
-| `web/` (заглушка «Рахунак» + generative UI chat) | Готово: FAB «ИИ агент», Blocks, ui-action, VoicePort stub |
+| `web/` (заглушка «Рахунак» + generative UI chat) | Готово: FAB «ИИ агент», Blocks, ui-action, BrowserVoice/DemoVoice |
 | Синтетический seed | Готово (+ `scheduled_inflows`, с inconsistency) |
-| Голос STT/TTS | Контракт `VoicePort`; реализация — другой член команды |
-| HTTP LLM провайдер | Позже через тот же `AiProvider` |
-| Автотесты | Позже, после чек-листа приёмки |
+| Голос STT/TTS | `VoicePort` + `BrowserVoice` (нужен `VOICE_SERVICE_URL`) / `DemoVoice` fallback |
+| HTTP LLM провайдер | `AI_PROVIDER=demo|deepseek|openai` через тот же `AiProvider` |
+| Автотесты | `npm test`: matrix harness + `nlu`/`demo` unit-тесты |
 | Деплой VPS | Артефакты готовы (Docker/Caddy); выкладка по SSH с вашим IP/доменом |
 
 ## Контекст и ограничения
@@ -167,7 +167,7 @@ Bank mock живёт **в том же Fastify** отдельным модуле�
 | Web | React + Vite (phone shell «Рахунак», generative UI chat) |
 | Инфраструктура | Docker Compose (Postgres), `tsx` для запуска TypeScript |
 | AI | адаптер `AI_PROVIDER` (конкретный провайдер — через env, ключ только на сервере) |
-| Автотесты | Позже (Vitest), при прохождении чек-листа |
+| Автотесты | `npm test` — matrix harness + `nlu`/`demo` (Node test runner) |
 
 ## Структура репозитория
 
@@ -546,11 +546,11 @@ Seed идемпотентен (фиксированные id), повторны�
    → статус `Принят банком` → `Исполнен`.
 6. Кнопка **«Почему?»** → факты vs допущения.
 
-Голос на демо: слот mic / VoicePort stub; полный STT/TTS — зона другого члена команды.
+Голос на демо: `BrowserVoice` при наличии токена и `VOICE_SERVICE_URL`; иначе `DemoVoice`.
 
 ## Критерии приёмки
 
-Чек-лист для ручной проверки на демо (автотесты — позже):
+Чек-лист для ручной проверки на демо (`npm test` покрывает matrix + nlu/demo):
 
 1. С главной через FAB **«ИИ агент»** открывается чат агента.
 2. Переключение клиента меняет контекст баланса и доступных данных.

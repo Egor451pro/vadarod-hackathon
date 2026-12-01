@@ -98,6 +98,20 @@ test('session api500 fault returns empty-history recovery copy', async () => {
   assert.ok(result.explainSteps?.some((step) => /историю платежей/u.test(step)));
 });
 
+test('api500 search preserves an already pending draft id', async () => {
+  const result = await new DemoAiProvider(bank).respond(
+    {
+      ...ctx,
+      pendingDocumentId: 9102,
+      pendingAction: 'repeat:42',
+      demoFaults: { api500: true, searchEmpty: false, slow: false },
+    },
+    'Найди платежи Ромашке за ноябрь',
+  );
+  assert.equal(result.pendingDocumentId, 9102);
+  assert.equal(result.pendingAction, 'repeat:42');
+});
+
 test('searchEmpty fault yields empty search without calling documents', async () => {
   let called = false;
   const provider = new DemoAiProvider({
@@ -214,4 +228,57 @@ test('keeps the payment details through short answers and disambiguates by accou
   const missingAmount = await provider.respond(ctx, 'Переведи ООО Ромашка за аренду');
   const amountReply = await provider.respond({ ...ctx, pendingAction: missingAmount.pendingAction }, 'тысячу двести');
   assert.match(amountReply.text, /уточните счёт/i);
+});
+
+test('repeat with +10% scales amount and emits payment_diff', async () => {
+  const doc = {
+    id: 42,
+    clientId: 1,
+    docType: 'PAYDOCBY',
+    statusId: 17041,
+    statusName: 'Исполнен',
+    statusColor: '#21A19A',
+    statusIcon: 'Success',
+    isFavorite: false,
+    serviceType: null,
+    customerCreatorId: null,
+    postClientCreatorId: 1,
+    acceptedAt: null,
+    attributes: [
+      { enumName: 'COMMON_COLUMNS_CONTRAGENT', value: 'ООО АСТРА' },
+      { enumName: 'COMMON_COLUMNS_CONTRAGENT_ACCOUNT', value: 'BY02BPSB30121962750139330000' },
+      { enumName: 'COMMON_COLUMNS_CONTRAGENT_IDENTIFICATION_NUMBER', value: '200000101' },
+      { enumName: 'COMMON_COLUMNS_CONTRAGENT_BANK_BIC', value: 'BPSBBY2X' },
+      { enumName: 'CONTRAGENT_BANK_NAME', value: 'Банк' },
+      { enumName: 'COMMON_COLUMNS_CUSTOMER_ACCOUNT', value: 'BY02BPSB30121962750139330010' },
+      { enumName: 'COMMON_COLUMNS_AMOUNT', value: '100.00' },
+      { enumName: 'PAYMENT_PURPOSE', value: 'Товары' },
+      { enumName: 'COMMON_COLUMNS_DOC_DATE', value: '12.11.2026' },
+    ],
+  } as BankDocumentRecord;
+  let savedAmount = '';
+  const provider = new DemoAiProvider({
+    ...bank,
+    getDocuments: async () => [doc],
+    getDocumentById: async () => doc,
+    getCounterparties: async () => [{
+      rowId: 1, id: 'CP-1', clientId: 1, name: 'ООО АСТРА', unp: '200000101',
+      account: 'BY02BPSB30121962750139330000', bank: 'Банк', bic: 'BPSBBY2X',
+    }],
+    createPaymentDraft: async ({ attributes }) => {
+      savedAmount = attributes.find((attr) => attr.enumName === 'COMMON_COLUMNS_AMOUNT')?.value ?? '';
+      return { id: 99 };
+    },
+  });
+  const result = await provider.respond(ctx, 'Как в прошлый раз, но +10%');
+  assert.equal(savedAmount, '110.00');
+  assert.equal(result.pendingDocumentId, 99);
+  const diff = result.blocks.find((block) => block.type === 'payment_diff');
+  assert.ok(diff);
+  assert.equal(diff?.type, 'payment_diff');
+  if (diff?.type === 'payment_diff') {
+    const amountField = diff.fields.find((field) => field.key === 'amount');
+    assert.equal(amountField?.status, 'changed');
+    assert.match(amountField?.after ?? '', /110/);
+  }
 });
