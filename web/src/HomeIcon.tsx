@@ -1,0 +1,26 @@
+const paths = {
+  user: "M20 21v-2a4 4 0 0 0-4-4H8a4 4 0 0 0-4 4v2 M16 7a4 4 0 1 1-8 0 4 4 0 0 1 8 0Z",
+  chevron: "m7 10 5 5 5-5",
+  settings: "M4 7h16M4 17h16M9 4v6m6 4v6",
+  bell: "M18 8a6 6 0 0 0-12 0c0 7-3 7-3 9h18c0-2-3-2-3-9m-8 12a2 2 0 0 0 4 0",
+  wallet: "M20 8V5H6a3 3 0 0 0 0 6h15v9H6a3 3 0 0 1-3-3V8m18 5h-5a2 2 0 0 0 0 4h5",
+  copy: "M8 16H4V4h12v4M8 8h12v12H8z",
+  details: "M4 6h16v12H4zM4 10h16M7 14h4",
+  document: "M6 3h8l4 4v14H6z M14 3v5h4M9 12h6m-6 4h6",
+  pen: "m4 20 4-1L20 7l-3-3L5 16zm10-13 3 3",
+  chat: "M4 5h16v11H9l-5 4zm4 5h8",
+  outgoing: "M7 17 17 7M7 7h10v10",
+  home: "m3 10 9-7 9 7M5 9v12h14V9M10 21v-7h4v7",
+  plus: "M12 5v14M5 12h14",
+  grid: "M4 4h6v6H4zM14 4h6v6h-6zM4 14h6v6H4zM14 14h6v6h-6z",
+  info: "M22 12a10 10 0 1 1-20 0 10 10 0 0 1 20 0ZM12 11v6m0-10h.01",
+};
+
+export function HomeIcon({ name }: { name: keyof typeof paths }) {
+  return (
+    <svg aria-hidden="true" viewBox="0 0 24 24" fill="none" stroke="currentColor"
+      strokeWidth="1.7" strokeLinecap="round" strokeLinejoin="round">
+      <path d={paths[name]} />
+    </svg>
+  );
+}

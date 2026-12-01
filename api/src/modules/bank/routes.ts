@@ -1,0 +1,487 @@
+import type { FastifyInstance } from 'fastify';
+import { z } from 'zod';
+import { and, desc, eq, gte, ilike, lte, or, sql } from 'drizzle-orm';
+import { db } from '../../db/client.js';
+import {
+  clients,
+  accounts,
+  counterparties,
+  documents,
+  idempotencyKeys,
+} from '../../db/schema.js';
+import { ApiError } from '../../errors.js';
+import { requireAuth, requireRequestId } from '../../auth/jwt.js';
+import { writeAudit } from '../../audit.js';
+import { createHash } from 'node:crypto';
+import { config } from '../../config.js';
+
+function idempHash(body: unknown): string {
+  return createHash('sha256').update(JSON.stringify(body)).digest('hex');
+}
+
+function assertOwner(jwtClientId: number, paramId: number): void {
+  if (jwtClientId !== paramId) {
+    // return 404, not 403, to avoid revealing existence
+    throw new ApiError('NOT_FOUND', 'Клиент не найден');
+  }
+}
+
+async function withRequestId(request: Parameters<typeof requireRequestId>[0]) {
+  requireRequestId(request);
+}
+
+export async function registerBankRoutes(app: FastifyInstance) {
+  const auth = requireAuth;
+  const reqId = withRequestId;
+
+  // ── GET /clients/:id ─────────────────────────────────────────────────────
+  app.get(
+    '/clients/:id',
+    { preHandler: [auth, reqId] },
+    async (request, reply) => {
+      const id = Number((request.params as { id: string }).id);
+      assertOwner(request.clientId, id);
+
+      const rows = await db.select().from(clients).where(eq(clients.id, id));
+      if (!rows[0]) throw new ApiError('NOT_FOUND', 'Клиент не найден');
+      const cl = rows[0];
+
+      const accs = await db
+        .select({ iban: accounts.iban })
+        .from(accounts)
+        .where(eq(accounts.clientId, id));
+
+      await writeAudit({
+        clientId: request.clientId,
+        action: 'bank.clients.get',
+        objectType: 'client',
+        objectId: String(id),
+        result: 'ok',
+        requestId: request.id,
+      });
+
+      return reply.send({
+        id: cl.id,
+        name: cl.name,
+        unp: cl.unp,
+        branch: cl.branch,
+        type: cl.type,
+        lawAddress: cl.lawAddress,
+        contacts: cl.contacts,
+        accounts: [...new Set(accs.map((a) => a.iban))],
+      });
+    },
+  );
+
+  // ── GET /clients/:id/counterparties ──────────────────────────────────────
+  app.get(
+    '/clients/:id/counterparties',
+    { preHandler: [auth, reqId] },
+    async (request, reply) => {
+      const id = Number((request.params as { id: string }).id);
+      assertOwner(request.clientId, id);
+
+      const { unp, name } = request.query as { unp?: string; name?: string };
+
+      let q = db
+        .select()
+        .from(counterparties)
+        .where(eq(counterparties.clientId, id));
+
+      // apply filters if present
+      if (unp) {
+        q = db
+          .select()
+          .from(counterparties)
+          .where(and(eq(counterparties.clientId, id), eq(counterparties.unp, unp)));
+      } else if (name) {
+        q = db
+          .select()
+          .from(counterparties)
+          .where(
+            and(
+              eq(counterparties.clientId, id),
+              ilike(counterparties.name, `%${name}%`),
+            ),
+          );
+      }
+
+      const rows = await q;
+
+      return reply.send(
+        rows.map((r) => ({
+          counterparty_id: r.id,
+          name: r.name,
+          unp: r.unp,
+          account: r.account,
+          bank: r.bank,
+          bic: r.bic,
+        })),
+      );
+    },
+  );
+
+  // ── GET /clients/:id/documents ───────────────────────────────────────────
+  app.get(
+    '/clients/:id/documents',
+    { preHandler: [auth, reqId] },
+    async (request, reply) => {
+      const id = Number((request.params as { id: string }).id);
+      assertOwner(request.clientId, id);
+
+      const q = request.query as Record<string, string>;
+      const limit = Math.min(Number(q['limit'] ?? 50), 200);
+      const offset = Number(q['offset'] ?? 0);
+
+      const conditions = [eq(documents.clientId, id)];
+      if (q['docType']) conditions.push(eq(documents.docType, q['docType']));
+      if (q['statusId']) conditions.push(eq(documents.statusId, Number(q['statusId'])));
+      if (q['isFavorite'] !== undefined)
+        conditions.push(eq(documents.isFavorite, q['isFavorite'] === 'true'));
+
+      // Date filters against COMMON_COLUMNS_DOC_DATE attribute (DD.MM.YYYY)
+      // For simple demo we filter by doc_date attr value lexicographically converted
+      const rows = await db
+        .select()
+        .from(documents)
+        .where(and(...conditions))
+        .orderBy(...(q['sort'] === 'id_desc' ? [desc(documents.id)] : []))
+        .limit(limit)
+        .offset(offset);
+
+      // Apply dateFrom/dateTo post-filter on attribute (acceptable for demo scale)
+      let result = rows;
+      if (q['dateFrom'] || q['dateTo']) {
+        result = rows.filter((doc) => {
+          const attrs = doc.attributes as Array<{ enumName: string; value: string }>;
+          const dateAttr = attrs.find((a) => a.enumName === 'COMMON_COLUMNS_DOC_DATE');
+          if (!dateAttr) return true;
+          const [d, m, y] = dateAttr.value.split('.');
+          const isoDate = `${y}-${m}-${d}`;
+          if (q['dateFrom'] && isoDate < q['dateFrom']) return false;
+          if (q['dateTo'] && isoDate > q['dateTo']) return false;
+          return true;
+        });
+      }
+
+      await writeAudit({
+        clientId: request.clientId,
+        action: 'bank.documents.list',
+        objectType: 'documents',
+        objectId: String(id),
+        result: 'ok',
+        requestId: request.id,
+      });
+
+      return reply.send(result.map(docToDto));
+    },
+  );
+
+  // ── POST /clients/:id/documents ──────────────────────────────────────────
+  app.post(
+    '/clients/:id/documents',
+    { preHandler: [auth, reqId] },
+    async (request, reply) => {
+      const id = Number((request.params as { id: string }).id);
+      assertOwner(request.clientId, id);
+
+      const idemKey = request.headers['x-idempotency-key'] as string | undefined;
+      if (!idemKey) throw new ApiError('IDEMPOTENCY_KEY_REQUIRED', 'Требуется X-Idempotency-Key');
+
+      const bodySchema = z.object({
+        docType: z.string().default('PAYDOCBY'),
+        serviceType: z.string().optional(),
+        customerCreatorId: z.number().optional(),
+      });
+      const parsed = bodySchema.safeParse(request.body);
+      if (!parsed.success) throw new ApiError('BAD_REQUEST', 'Некорректные поля документа');
+      const body = parsed.data;
+
+      // Check idempotency
+      const hash = idempHash(body);
+      const existing = await db
+        .select()
+        .from(idempotencyKeys)
+        .where(
+          and(
+            eq(idempotencyKeys.key, idemKey),
+            eq(idempotencyKeys.clientId, id),
+          ),
+        );
+
+      if (existing[0]) {
+        if (existing[0].requestHash !== hash) {
+          throw new ApiError('IDEMPOTENCY_KEY_REUSED', 'Ключ уже использован с другими данными');
+        }
+        return reply.status(201).send(existing[0].responseJson);
+      }
+
+      // Generate new document id
+      const maxId = await db.execute(sql`SELECT COALESCE(MAX(id),20095221)+1 AS nid FROM documents`);
+      const newId = Number((maxId.rows[0] as { nid: string }).nid);
+
+      await db.insert(documents).values({
+        id: newId,
+        clientId: id,
+        docType: body.docType,
+        statusId: 0,
+        statusName: 'Черновик',
+        statusColor: '#888888',
+        statusIcon: 'Draft',
+        attributes: [],
+        isFavorite: false,
+        serviceType: body.serviceType ?? null,
+        customerCreatorId: body.customerCreatorId ?? null,
+        postClientCreatorId: id,
+      });
+
+      const responsePayload = { id: newId };
+
+      await db.insert(idempotencyKeys).values({
+        key: idemKey,
+        clientId: id,
+        route: 'POST /documents',
+        requestHash: hash,
+        responseJson: responsePayload,
+      });
+
+      await writeAudit({
+        clientId: id,
+        action: 'bank.documents.create',
+        objectType: 'document',
+        objectId: String(newId),
+        result: 'ok',
+        requestId: request.id,
+        meta: body,
+      });
+
+      return reply.status(201).send(responsePayload);
+    },
+  );
+
+  // ── PATCH /clients/:id/documents/:documentId ─────────────────────────────
+  app.patch(
+    '/clients/:id/documents/:documentId',
+    { preHandler: [auth, reqId] },
+    async (request, reply) => {
+      const id = Number((request.params as { id: string; documentId: string }).id);
+      const documentId = Number((request.params as { id: string; documentId: string }).documentId);
+      assertOwner(request.clientId, id);
+
+      const rows = await db
+        .select()
+        .from(documents)
+        .where(and(eq(documents.id, documentId), eq(documents.clientId, id)));
+      if (!rows[0]) throw new ApiError('NOT_FOUND', 'Документ не найден');
+
+      const bodySchema = z.object({
+        attributes: z.array(z.object({ enumName: z.string(), value: z.string() })).optional(),
+        statusId: z.number().optional(),
+      });
+      const parsed = bodySchema.safeParse(request.body);
+      if (!parsed.success) throw new ApiError('BAD_REQUEST', 'Некорректные поля PATCH');
+      const body = parsed.data;
+
+      const update: Partial<typeof documents.$inferInsert> = {};
+      if (body.attributes !== undefined) update.attributes = body.attributes;
+      if (body.statusId === 17010) {
+        update.statusId = 17010;
+        update.statusName = 'Готов к подписанию';
+        update.statusColor = '#FFA500';
+        update.statusIcon = 'Pending';
+      }
+
+      if (Object.keys(update).length > 0) {
+        await db.update(documents).set(update).where(eq(documents.id, documentId));
+      }
+
+      const updated = await db
+        .select()
+        .from(documents)
+        .where(eq(documents.id, documentId));
+
+      await writeAudit({
+        clientId: id,
+        action: 'bank.documents.patch',
+        objectType: 'document',
+        objectId: String(documentId),
+        result: 'ok',
+        requestId: request.id,
+      });
+
+      return reply.send(docToDto(updated[0]!));
+    },
+  );
+
+  // ── POST /clients/:id/documents/:documentId/sign ─────────────────────────
+  app.post(
+    '/clients/:id/documents/:documentId/sign',
+    { preHandler: [auth, reqId] },
+    async (request, reply) => {
+      const id = Number((request.params as { id: string; documentId: string }).id);
+      const documentId = Number(
+        (request.params as { id: string; documentId: string }).documentId,
+      );
+      assertOwner(request.clientId, id);
+
+      const idemKey = request.headers['x-idempotency-key'] as string | undefined;
+      if (!idemKey) throw new ApiError('IDEMPOTENCY_KEY_REQUIRED', 'Требуется X-Idempotency-Key');
+
+      // Check idempotency
+      const hash = idempHash({ documentId, action: 'sign' });
+      const existing = await db
+        .select()
+        .from(idempotencyKeys)
+        .where(eq(idempotencyKeys.key, idemKey));
+      if (existing[0]) {
+        if (existing[0].requestHash !== hash) {
+          throw new ApiError('IDEMPOTENCY_KEY_REUSED', 'Ключ уже использован');
+        }
+        return reply.send(existing[0].responseJson);
+      }
+
+      const rows = await db
+        .select()
+        .from(documents)
+        .where(and(eq(documents.id, documentId), eq(documents.clientId, id)));
+      if (!rows[0]) throw new ApiError('NOT_FOUND', 'Документ не найден');
+
+      const doc = rows[0];
+      if (doc.statusId !== 17010 && doc.statusId !== 0) {
+        throw new ApiError('DOCUMENT_WRONG_STATUS', `Документ в статусе ${doc.statusName}, ожидается черновик или «Готов к подписанию»`);
+      }
+
+      const bodySchema = z.object({
+        signType: z.string().default('OTP_SMS'),
+        otp: z.string().optional(),
+        signature: z.string().optional(),
+        /** Explicit user confirmation required (agent or UI must set true). */
+        confirmed: z.boolean().optional(),
+      });
+      const parsed = bodySchema.safeParse(request.body);
+      if (!parsed.success) throw new ApiError('BAD_REQUEST', 'Некорректные поля sign');
+      const body = parsed.data;
+
+      if (body.confirmed !== true) {
+        await writeAudit({
+          clientId: id,
+          action: 'bank.documents.sign',
+          objectType: 'document',
+          objectId: String(documentId),
+          result: 'blocked',
+          requestId: request.id,
+          meta: { reason: 'confirmation_required' },
+        });
+        throw new ApiError(
+          'CONFIRMATION_REQUIRED',
+          'Подписание без явного подтверждения запрещено. Передайте confirmed: true после согласия пользователя.',
+        );
+      }
+
+      // DEMO_MODE: accept "000000" otp or any value that looks like base64
+      if (config.DEMO_MODE) {
+        const otp = body.otp ?? body.signature ?? '';
+        if (otp !== '000000') {
+          const isBase64 = /^[A-Za-z0-9+/]+=*$/.test(otp) && otp.length > 0;
+          if (!isBase64) {
+            await writeAudit({
+              clientId: id, action: 'bank.documents.sign', objectType: 'document',
+              objectId: String(documentId), result: 'blocked', requestId: request.id,
+              meta: { reason: 'invalid_otp' },
+            });
+            throw new ApiError('OTP_INVALID', 'Неверный OTP. В DEMO_MODE используйте «000000»');
+          }
+        }
+      }
+
+      const now = new Date();
+      const dateReceivedStr = `${now.getDate().toString().padStart(2, '0')}.${(now.getMonth() + 1).toString().padStart(2, '0')}.${now.getFullYear()} ${now.toTimeString().slice(0, 8)}`;
+
+      // Merge DATE_RECEIVED into attributes
+      const attrs = (doc.attributes as Array<{ enumName: string; value: string }>) ?? [];
+      const updatedAttrs = attrs.filter((a) => a.enumName !== 'COMMON_COLUMNS_DATE_RECEIVED');
+      updatedAttrs.push({ enumName: 'COMMON_COLUMNS_DATE_RECEIVED', value: dateReceivedStr });
+
+      await db.update(documents).set({
+        statusId: 17020,
+        statusName: 'Принят банком',
+        statusColor: '#2196F3',
+        statusIcon: 'Received',
+        attributes: updatedAttrs,
+        acceptedAt: now,
+      }).where(eq(documents.id, documentId));
+
+      const responsePayload = { id: documentId, status: 'Принят банком', statusId: 17020 };
+
+      await db.insert(idempotencyKeys).values({
+        key: idemKey, clientId: id, route: 'POST /sign',
+        requestHash: hash, responseJson: responsePayload,
+      });
+
+      await writeAudit({
+        clientId: id, action: 'bank.documents.sign', objectType: 'document',
+        objectId: String(documentId), result: 'ok', requestId: request.id,
+      });
+
+      return reply.send(responsePayload);
+    },
+  );
+
+  // ── GET /accounts/:accountNumber/balance ─────────────────────────────────
+  app.get(
+    '/accounts/:accountNumber/balance',
+    { preHandler: [auth, reqId] },
+    async (request, reply) => {
+      const { accountNumber } = request.params as { accountNumber: string };
+
+      const rows = await db
+        .select()
+        .from(accounts)
+        .where(eq(accounts.iban, accountNumber));
+
+      if (!rows.length) {
+        throw new ApiError('ACCOUNT_NOT_FOUND', `Счёт ${accountNumber} не найден`);
+      }
+
+      // Check ownership: JWT client must own the account
+      const owned = rows.find((r) => r.clientId === request.clientId);
+      if (!owned) {
+        await writeAudit({
+          clientId: request.clientId,
+          action: 'bank.accounts.balance',
+          objectType: 'account',
+          objectId: accountNumber,
+          result: 'blocked',
+          requestId: request.id,
+          meta: { reason: 'forbidden' },
+        });
+        throw new ApiError('FORBIDDEN', 'Счёт принадлежит другому клиенту');
+      }
+
+      return reply.send({
+        accountNumber: owned.iban,
+        clientId: owned.clientId,
+        currency: { code: owned.currencyCode, alphaCode: owned.currencyAlpha },
+        balance: owned.balance,
+      });
+    },
+  );
+}
+
+function docToDto(doc: typeof documents.$inferSelect) {
+  return {
+    id: doc.id,
+    docType: doc.docType,
+    attributes: doc.attributes,
+    status: {
+      id: doc.statusId,
+      name: doc.statusName,
+      statusColor: doc.statusColor,
+      iconName: doc.statusIcon,
+    },
+    customerCreatorId: doc.customerCreatorId,
+    postClientCreatorId: doc.postClientCreatorId,
+    serviceType: doc.serviceType,
+    isFavorite: doc.isFavorite,
+  };
+}

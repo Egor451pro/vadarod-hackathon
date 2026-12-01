@@ -1,0 +1,27 @@
+import { z } from 'zod';
+import { loadEnv } from './loadEnv.js';
+
+loadEnv();
+
+const schema = z.object({
+  DATABASE_URL: z.string().min(1, 'DATABASE_URL is required'),
+  JWT_SECRET: z.string().min(1, 'JWT_SECRET is required'),
+  DEMO_MODE: z
+    .string()
+    .default('true')
+    .transform((v) => v === 'true'),
+  AI_PROVIDER: z.string().default('demo'),
+  PORT: z.coerce.number().default(3000),
+  WEB_ORIGIN: z.string().optional(),
+});
+
+const parsed = schema.safeParse(process.env);
+
+if (!parsed.success) {
+  console.error('❌ Invalid environment variables:');
+  console.error(parsed.error.flatten().fieldErrors);
+  process.exit(1);
+}
+
+export const config = parsed.data;
+export type Config = typeof config;

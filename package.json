@@ -1,0 +1,26 @@
+{
+  "name": "vadarod-hackathon",
+  "private": true,
+  "workspaces": [
+    "packages/*",
+    "api",
+    "web"
+  ],
+  "scripts": {
+    "dev:api": "npm run dev -w api",
+    "dev:web": "npm run dev -w web",
+    "db:migrate": "npm run db:migrate -w api",
+    "db:seed": "npm run db:seed -w api",
+    "build": "npm run build -w @vadarod/shared && npm run build -w api && npm run build -w web",
+    "smoke": "node scripts/smoke.mjs",
+    "smoke:local": "node scripts/smoke-local.mjs"
+  },
+  "engines": {
+    "node": ">=20"
+  },
+  "allowScripts": {
+    "esbuild@0.18.20": true,
+    "esbuild@0.19.12": true,
+    "esbuild@0.28.2": true
+  }
+}

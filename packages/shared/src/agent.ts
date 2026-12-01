@@ -1,0 +1,169 @@
+import { z } from "zod";
+import { balanceSchema, counterpartySchema } from "./bank.js";
+import { documentSchema } from "./documents.js";
+
+export const agentActionSchema = z.discriminatedUnion("type", [
+  z.object({ type: z.literal("confirm") }),
+  z.object({ type: z.literal("cancel") }),
+  z.object({ type: z.literal("message"), text: z.string() }),
+  z.object({
+    type: z.literal("ui"),
+    name: z.string(),
+    payload: z.record(z.unknown()).optional(),
+  }),
+]);
+
+export type AgentAction = z.infer<typeof agentActionSchema>;
+
+export const agentUiButtonSchema = z.object({
+  id: z.string(),
+  label: z.string(),
+  style: z.enum(["primary", "secondary", "danger"]).default("secondary"),
+  action: agentActionSchema,
+});
+
+export type AgentUiButton = z.infer<typeof agentUiButtonSchema>;
+
+export const cashflowEventSchema = z.object({
+  type: z.enum(["inflow", "outflow", "rehearsal"]),
+  amount: z.string(),
+  title: z.string(),
+});
+
+export const cashflowDaySchema = z.object({
+  date: z.string(),
+  opening: z.string(),
+  closing: z.string(),
+  risk: z.boolean().optional(),
+  events: z.array(cashflowEventSchema).default([]),
+  expandable: z.boolean().default(true),
+});
+
+export type CashflowDay = z.infer<typeof cashflowDaySchema>;
+
+export const agentUiBlockSchema = z.discriminatedUnion("type", [
+  z.object({
+    type: z.literal("text"),
+    text: z.string(),
+  }),
+  z.object({
+    type: z.literal("operations"),
+    title: z.string().optional(),
+    items: z.array(
+      z.object({
+        id: z.number(),
+        date: z.string().optional(),
+        amount: z.string().optional(),
+        counterparty: z.string().optional(),
+        purpose: z.string().optional(),
+        source: z.string().optional(),
+      }),
+    ),
+  }),
+  z.object({
+    type: z.literal("payment_draft"),
+    documentId: z.number().optional(),
+    sourceOperation: z.object({ id: z.number(), date: z.string().optional() }).optional(),
+    requisites: z.record(z.string()),
+    needsConfirmation: z.boolean(),
+  }),
+  z.object({
+    type: z.literal("balance"),
+    accounts: z.array(balanceSchema),
+  }),
+  z.object({
+    type: z.literal("forecast"),
+    horizonDays: z.number(),
+    projectedBalance: z.string(),
+    rationale: z.string(),
+    facts: z.array(z.string()),
+    assumptions: z.array(z.string()),
+  }),
+  z.object({
+    type: z.literal("confirm_prompt"),
+    message: z.string(),
+    pendingAction: z.string(),
+  }),
+  z.object({
+    type: z.literal("otp_prompt"),
+    message: z.string(),
+  }),
+  z.object({
+    type: z.literal("explain"),
+    steps: z.array(z.string()),
+    facts: z.array(z.string()),
+    assumptions: z.array(z.string()),
+  }),
+  z.object({
+    type: z.literal("counterparties"),
+    items: z.array(counterpartySchema),
+  }),
+  z.object({
+    type: z.literal("document"),
+    document: documentSchema,
+  }),
+  z.object({
+    type: z.literal("actions"),
+    title: z.string().optional(),
+    buttons: z.array(agentUiButtonSchema),
+  }),
+  z.object({
+    type: z.literal("chart"),
+    title: z.string(),
+    kind: z.enum(["bar", "line"]),
+    series: z.array(z.object({ label: z.string(), value: z.number() })),
+    unit: z.string().optional(),
+  }),
+  z.object({
+    type: z.literal("calendar_cashflow"),
+    title: z.string().optional(),
+    month: z.string(),
+    summary: z.string().optional(),
+    days: z.array(cashflowDaySchema),
+  }),
+  z.object({
+    type: z.literal("rehearsal_controls"),
+    title: z.string().optional(),
+    amount: z.string(),
+    date: z.string(),
+    hint: z.string().optional(),
+    minAmount: z.string().optional(),
+    maxAmount: z.string().optional(),
+  }),
+  z.object({
+    type: z.literal("insight"),
+    title: z.string(),
+    severity: z.enum(["info", "warning", "critical"]).default("info"),
+    body: z.string(),
+    tags: z.array(z.string()).optional(),
+  }),
+]);
+
+export type AgentUiBlock = z.infer<typeof agentUiBlockSchema>;
+
+export const agentMessageSchema = z.object({
+  id: z.string(),
+  role: z.enum(["user", "assistant", "system"]),
+  text: z.string().optional(),
+  blocks: z.array(agentUiBlockSchema).default([]),
+  createdAt: z.string(),
+});
+
+export type AgentMessage = z.infer<typeof agentMessageSchema>;
+
+export const agentSessionSchema = z.object({
+  id: z.string(),
+  clientId: z.number(),
+  status: z.enum(["active", "awaiting_confirm", "awaiting_otp", "closed"]),
+  messages: z.array(agentMessageSchema),
+  pendingDocumentId: z.number().nullable().optional(),
+});
+
+export type AgentSession = z.infer<typeof agentSessionSchema>;
+
+export const agentUiActionRequestSchema = z.object({
+  actionId: z.string(),
+  payload: z.record(z.unknown()).optional(),
+});
+
+export type AgentUiActionRequest = z.infer<typeof agentUiActionRequestSchema>;

@@ -1,0 +1,151 @@
+export type CashflowEventInput = {
+  date: string; // YYYY-MM-DD
+  amount: number;
+  title: string;
+  type: 'inflow' | 'outflow' | 'rehearsal';
+};
+
+export type CashflowDayResult = {
+  date: string;
+  opening: string;
+  closing: string;
+  risk?: boolean;
+  events: Array<{ type: 'inflow' | 'outflow' | 'rehearsal'; amount: string; title: string }>;
+  expandable: boolean;
+};
+
+export type CashflowResult = {
+  month: string;
+  days: CashflowDayResult[];
+  summary: string;
+  riskDate?: string;
+  riskClosing?: string;
+};
+
+export type RehearsalInput = {
+  amount: number;
+  date: string;
+  title?: string;
+};
+
+function money(n: number): string {
+  return n.toFixed(2);
+}
+
+function daysInMonth(year: number, monthIndex0: number): number {
+  return new Date(Date.UTC(year, monthIndex0 + 1, 0)).getUTCDate();
+}
+
+function parseYmd(date: string): { y: number; m: number; d: number } | null {
+  const m = /^(\d{4})-(\d{2})-(\d{2})$/.exec(date);
+  if (!m) return null;
+  return { y: Number(m[1]), m: Number(m[2]), d: Number(m[3]) };
+}
+
+/**
+ * Build a month cashflow strip from opening balance + scheduled events.
+ * Marks the day with the minimum closing (and any negative closing) as risk.
+ */
+export function buildCashflowCalendar(params: {
+  openingBalance: number;
+  month: string; // YYYY-MM
+  events: CashflowEventInput[];
+  rehearsal?: RehearsalInput | null;
+}): CashflowResult {
+  const monthParts = /^(\d{4})-(\d{2})$/.exec(params.month);
+  if (!monthParts) {
+    throw new Error(`Invalid month: ${params.month}`);
+  }
+  const year = Number(monthParts[1]);
+  const monthNum = Number(monthParts[2]);
+  const dim = daysInMonth(year, monthNum - 1);
+
+  const events = [...params.events];
+  if (params.rehearsal && params.rehearsal.amount > 0) {
+    events.push({
+      date: params.rehearsal.date,
+      amount: params.rehearsal.amount,
+      title: params.rehearsal.title ?? 'Гипотетический платёж',
+      type: 'rehearsal',
+    });
+  }
+
+  const byDate = new Map<string, CashflowEventInput[]>();
+  for (const event of events) {
+    const parsed = parseYmd(event.date);
+    if (!parsed || parsed.y !== year || parsed.m !== monthNum) continue;
+    const list = byDate.get(event.date) ?? [];
+    list.push(event);
+    byDate.set(event.date, list);
+  }
+
+  const days: CashflowDayResult[] = [];
+  let balance = params.openingBalance;
+  let minClosing = Number.POSITIVE_INFINITY;
+  let minDate: string | undefined;
+
+  for (let day = 1; day <= dim; day++) {
+    const date = `${year}-${String(monthNum).padStart(2, '0')}-${String(day).padStart(2, '0')}`;
+    const opening = balance;
+    const dayEvents = byDate.get(date) ?? [];
+    for (const event of dayEvents) {
+      if (event.type === 'inflow') balance += event.amount;
+      else balance -= event.amount;
+    }
+    const closing = balance;
+    if (closing < minClosing) {
+      minClosing = closing;
+      minDate = date;
+    }
+    days.push({
+      date,
+      opening: money(opening),
+      closing: money(closing),
+      events: dayEvents.map((event) => ({
+        type: event.type,
+        amount: money(event.amount),
+        title: event.title,
+      })),
+      expandable: true,
+    });
+  }
+
+  for (const day of days) {
+    const closing = parseFloat(day.closing);
+    day.risk = day.date === minDate || closing < 0;
+  }
+
+  const riskDay = days.find((d) => d.date === minDate);
+  const riskClosing = riskDay ? riskDay.closing : money(minClosing);
+  const summary = riskDay
+    ? `${formatRuDay(riskDay.date)} останется ${riskClosing} BYN` +
+      (parseFloat(riskClosing) < 0 ? ' (кассовый риск).' : '.')
+    : `Календарь на ${params.month} построен.`;
+
+  return {
+    month: params.month,
+    days,
+    summary,
+    riskDate: minDate,
+    riskClosing,
+  };
+}
+
+function formatRuDay(ymd: string): string {
+  const parsed = parseYmd(ymd);
+  if (!parsed) return ymd;
+  const months = [
+    'января', 'февраля', 'марта', 'апреля', 'мая', 'июня',
+    'июля', 'августа', 'сентября', 'октября', 'ноября', 'декабря',
+  ];
+  return `${parsed.d} ${months[parsed.m - 1]}`;
+}
+
+export function extractRehearsalFromText(text: string): RehearsalInput | null {
+  const amountMatch = text.match(/(\d+(?:[.,]\d+)?)\s*(?:byn|бел|руб)?/i);
+  const dateMatch = text.match(/(\d{4}-\d{2}-\d{2})/);
+  if (!amountMatch || !dateMatch) return null;
+  const amount = parseFloat(amountMatch[1]!.replace(',', '.'));
+  if (!Number.isFinite(amount) || amount <= 0) return null;
+  return { amount, date: dateMatch[1]! };
+}

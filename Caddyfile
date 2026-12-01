@@ -1,0 +1,28 @@
+{$API_DOMAIN} {
+	encode gzip
+
+	handle /health {
+		reverse_proxy api:3000
+	}
+
+	handle /auth/* {
+		reverse_proxy api:3000
+	}
+
+	handle /me {
+		reverse_proxy api:3000
+	}
+
+	handle /agent/* {
+		reverse_proxy api:3000
+	}
+
+
+	handle /api/* {
+		reverse_proxy api:3000
+	}
+
+	handle {
+		reverse_proxy api:3000
+	}
+}
