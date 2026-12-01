@@ -55,12 +55,11 @@ export class DemoAiProvider implements AiProvider {
         default:
           return this.handleClarify(userMessage, steps);
       }
-    } catch (err) {
-      const msg = err instanceof Error ? err.message : String(err);
-      steps.push(`Ошибка: ${msg}`);
+    } catch {
+      steps.push('Не удалось получить данные для ответа');
       return {
         text: `Произошла ошибка при обработке запроса. Пожалуйста, уточните запрос или попробуйте позже.`,
-        blocks: [{ type: 'text', text: msg }],
+        blocks: [],
         explainSteps: steps,
       };
     }
@@ -217,23 +216,21 @@ export class DemoAiProvider implements AiProvider {
       .orderBy(desc(documents.id))
       .limit(20);
 
-    let source = rows[0];
+    let source: (typeof rows)[number] | undefined = rows[0];
     if (hint) {
       const matched = rows.find((d) => {
         const attrs = d.attributes as Array<{ enumName: string; value: string }>;
         const cntr = attrs.find((a) => a.enumName === 'COMMON_COLUMNS_CONTRAGENT')?.value ?? '';
         return cntr.toLowerCase().includes(hint.toLowerCase());
       });
-      if (matched) {
-        source = matched;
-        steps.push(`Найден платёж по контрагенту «${hint}»: doc #${matched.id}`);
-      }
+      source = matched;
+      if (matched) steps.push(`Найден платёж по контрагенту «${hint}»: doc #${matched.id}`);
     }
 
     if (!source) {
       return {
-        text: 'Не нашёл предыдущих платежей для повтора. Уточните контрагента.',
-        blocks: [{ type: 'text', text: 'Нет исполненных платежей.' }],
+        text: hint ? `Не нашёл платежей контрагенту «${hint}» для повтора.` : 'Не нашёл предыдущих платежей для повтора.',
+        blocks: [{ type: 'text', text: 'Проверьте название контрагента или запросите список операций.' }],
         explainSteps: steps,
       };
     }

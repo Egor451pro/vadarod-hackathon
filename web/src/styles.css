@@ -341,8 +341,15 @@ input {
   background: #fff;
 }
 
+.chat-actions {
+  display: flex;
+  gap: 8px;
+  flex-wrap: wrap;
+}
+
 .chat-log {
   flex: 1;
+  min-height: 0;
   overflow: auto;
   padding: 14px;
   display: flex;
@@ -357,6 +364,7 @@ input {
   background: #fff;
   box-shadow: 0 4px 14px rgba(20, 40, 60, 0.06);
   align-self: flex-start;
+  overflow-wrap: anywhere;
 }
 
 .bubble.user {
@@ -372,17 +380,54 @@ input {
   font-size: 13px;
 }
 
-.block table {
-  width: 100%;
-  border-collapse: collapse;
-  font-size: 12px;
+.chat-message {
+  white-space: pre-wrap;
 }
 
-.block td,
-.block th {
-  text-align: left;
-  padding: 4px 0;
-  border-bottom: 1px solid #e2e8ee;
+.block h3 {
+  font-size: 14px;
+  margin: 0 0 6px;
+}
+
+.block p,
+.block ul,
+.block ol {
+  margin: 6px 0;
+}
+
+.chat-operations {
+  padding: 0;
+  list-style: none;
+}
+
+.chat-operations li {
+  padding: 8px 0;
+}
+
+.chat-operations li + li {
+  border-top: 1px solid var(--line);
+}
+
+.chat-amount {
+  display: block;
+  font-variant-numeric: tabular-nums;
+  font-weight: 700;
+}
+
+.chat-requisites {
+  display: grid;
+  gap: 8px;
+  margin: 0 0 8px;
+}
+
+.chat-requisites dd {
+  margin: 2px 0 0;
+}
+
+.chat-otp label {
+  display: grid;
+  gap: 6px;
+  margin-bottom: 8px;
 }
 
 .chat-input {
@@ -393,11 +438,18 @@ input {
   border-top: 1px solid var(--line);
 }
 
-.chat-input input {
+.chat-input input,
+.chat-otp input {
   flex: 1;
+  min-width: 0;
   border: 1px solid var(--line);
   border-radius: 12px;
   padding: 10px 12px;
+}
+
+.sheet button:disabled {
+  cursor: default;
+  opacity: 0.6;
 }
 
 .chat-input button,

@@ -1,166 +1,170 @@
-import type { AgentUiBlock } from "@vadarod/shared";
-import { formatByn } from "@vadarod/shared";
+import { useState } from "react";
+import { formatByn, type AgentUiBlock } from "@vadarod/shared";
 
 type Props = {
   blocks: AgentUiBlock[];
+  disabled?: boolean;
   onConfirm?: () => void;
   onCancel?: () => void;
   onOtp?: (code: string) => void;
 };
 
-export function Blocks({ blocks, onConfirm, onCancel, onOtp }: Props) {
-  return (
-    <>
-      {blocks.map((b, i) => (
-        <div className="block" key={`${b.type}-${i}`}>
-          {b.type === "text" && <div>{b.text}</div>}
+export function Blocks({ blocks, disabled, onConfirm, onCancel, onOtp }: Props) {
+  const hasConfirmPrompt = blocks.some((block) => block.type === "confirm_prompt");
+  const cancel = onCancel && (
+    <button className="secondary" type="button" onClick={onCancel} disabled={disabled}>Отменить платёж</button>
+  );
 
-          {b.type === "operations" && (
-            <>
-              {b.title && <strong>{b.title}</strong>}
-              <table>
-                <tbody>
-                  {b.items.map((it) => (
-                    <tr key={it.id}>
-                      <td>{it.date ?? "—"}</td>
-                      <td>{it.counterparty ?? "—"}</td>
-                      <td>{it.amount ? formatByn(it.amount) : "—"}</td>
-                    </tr>
-                  ))}
-                </tbody>
-              </table>
-            </>
-          )}
-
-          {b.type === "payment_draft" && (
-            <>
-              <strong>Черновик платежа</strong>
-              <ul>
-                {Object.entries(b.requisites).map(([k, v]) => (
-                  <li key={k}>
-                    <span className="muted">{k}: </span>
-                    {v}
+  return blocks.map((block, index) => {
+    const key = `${block.type}-${index}`;
+    switch (block.type) {
+      case "text":
+        return <div className="block" key={key}>{block.text}</div>;
+      case "operations":
+        return (
+          <section className="block" key={key}>
+            <h3>{block.title || "Найденные операции"}</h3>
+            {block.items.length === 0 ? <p>Операции не найдены.</p> : (
+              <ul className="chat-operations">
+                {block.items.map((item) => (
+                  <li key={item.id}>
+                    <strong>{item.counterparty || `Операция #${item.id}`}</strong>
+                    {item.amount && <span className="chat-amount">{formatByn(item.amount)}</span>}
+                    {item.date && <div className="muted">{item.date}</div>}
+                    {item.purpose && <div>{item.purpose}</div>}
+                    {item.source && <small className="muted">Источник — {item.source}</small>}
                   </li>
                 ))}
               </ul>
-              {b.needsConfirmation && (
-                <div style={{ display: "flex", gap: 8, marginTop: 8, flexWrap: "wrap" }}>
-                  {onConfirm && (
-                    <button className="primary" type="button" onClick={onConfirm}>
-                      Подтвердить
-                    </button>
-                  )}
-                  {onCancel && (
-                    <button className="secondary" type="button" onClick={onCancel}>
-                      Отменить
-                    </button>
-                  )}
+            )}
+          </section>
+        );
+      case "payment_draft":
+        return (
+          <section className="block" key={key}>
+            <h3>Черновик платежа</h3>
+            <dl className="chat-requisites">
+              {Object.entries(block.requisites).map(([label, value]) => (
+                <div key={label}>
+                  <dt className="muted">{label}</dt>
+                  <dd>{value || "—"}</dd>
                 </div>
-              )}
-            </>
-          )}
-
-          {b.type === "balance" && (
-            <ul>
-              {b.accounts.map((a) => (
-                <li key={a.accountNumber}>
-                  {a.accountNumber.slice(-8)} — {formatByn(a.balance)} {a.currency.alphaCode}
-                </li>
               ))}
-            </ul>
-          )}
-
-          {b.type === "forecast" && (
-            <>
-              <strong>Прогноз на {b.horizonDays} дн.</strong>
-              <div>{formatByn(b.projectedBalance)}</div>
-              <p>{b.rationale}</p>
-              <div className="muted">Факты: {b.facts.join("; ") || "—"}</div>
-              <div className="muted">Допущения: {b.assumptions.join("; ") || "—"}</div>
-            </>
-          )}
-
-          {b.type === "confirm_prompt" && (
-            <>
-              <div>{b.message}</div>
-              <div style={{ display: "flex", gap: 8, marginTop: 8, flexWrap: "wrap" }}>
-                {onConfirm && (
-                  <button className="primary" type="button" onClick={onConfirm}>
-                    Да, подтверждаю
-                  </button>
-                )}
-                {onCancel && (
-                  <button className="secondary" type="button" onClick={onCancel}>
-                    Отменить
-                  </button>
-                )}
+            </dl>
+            {block.needsConfirmation && !hasConfirmPrompt && onConfirm && (
+              <div className="chat-actions">
+                <button className="primary" type="button" onClick={onConfirm} disabled={disabled}>Подтвердить платёж</button>
+                {cancel}
               </div>
-            </>
-          )}
-
-          {b.type === "otp_prompt" && (
-            <OtpBlock message={b.message} onOtp={onOtp} />
-          )}
-
-          {b.type === "explain" && (
-            <>
-              <strong>Почему так</strong>
-              <ol>
-                {b.steps.map((s) => (
-                  <li key={s}>{s}</li>
-                ))}
-              </ol>
-              <div className="muted">Факты: {b.facts.join("; ")}</div>
-              <div className="muted">Допущения: {b.assumptions.join("; ")}</div>
-            </>
-          )}
-
-          {b.type === "counterparties" && (
-            <ul>
-              {b.items.map((c) => (
-                <li key={`${c.counterparty_id}-${c.account}`}>
-                  {c.name} ({c.unp}) — {c.account}
+            )}
+          </section>
+        );
+      case "balance":
+        return (
+          <section className="block" key={key}>
+            <h3>Баланс счетов</h3>
+            {block.accounts.length === 0 ? <p>Счета не найдены.</p> : (
+              <ul>{block.accounts.map((account) => (
+                <li key={account.accountNumber}>
+                  {account.accountNumber.slice(-8)} — {account.currency.alphaCode === "BYN"
+                    ? formatByn(account.balance) : `${account.balance} ${account.currency.alphaCode}`}
                 </li>
-              ))}
-            </ul>
-          )}
-
-          {b.type === "document" && (
-            <div>
-              Документ #{b.document.id} — {b.document.status.name}
+              ))}</ul>
+            )}
+          </section>
+        );
+      case "forecast":
+        return (
+          <section className="block" key={key}>
+            <h3>Прогноз на {block.horizonDays} дн.</h3>
+            <strong className="chat-amount">{formatByn(block.projectedBalance)}</strong>
+            <p>{block.rationale}</p>
+            <ExplanationDetails facts={block.facts} assumptions={block.assumptions} />
+          </section>
+        );
+      case "confirm_prompt":
+        return onConfirm ? (
+          <section className="block" key={key}>
+            <p>{block.message}</p>
+            <div className="chat-actions">
+              <button className="primary" type="button" onClick={onConfirm} disabled={disabled}>Подтвердить платёж</button>
+              {cancel}
             </div>
-          )}
-        </div>
-      ))}
+          </section>
+        ) : null;
+      case "otp_prompt":
+        return onOtp ? (
+          <OtpBlock key={key} message={block.message} onOtp={onOtp} disabled={disabled} cancel={cancel} />
+        ) : null;
+      case "explain":
+        return (
+          <section className="block" key={key}>
+            <h3>Почему такой результат</h3>
+            {block.steps.length > 0 && <ol>{block.steps.map((step, i) => <li key={i}>{step}</li>)}</ol>}
+            <ExplanationDetails facts={block.facts} assumptions={block.assumptions} />
+          </section>
+        );
+      case "counterparties":
+        return (
+          <section className="block" key={key}>
+            <h3>Уточните счёт получателя</h3>
+            <ul>{block.items.map((item) => (
+              <li key={`${item.counterparty_id}-${item.account}`}>{item.name} ({item.unp}) — {item.account}</li>
+            ))}</ul>
+          </section>
+        );
+      case "document":
+        return (
+          <section className="block" key={key}>
+            <h3>Платёж №{block.document.id}</h3>
+            <strong role="status">{block.document.status.name}</strong>
+          </section>
+        );
+    }
+  });
+}
+
+function ExplanationDetails({ facts, assumptions }: { facts: string[]; assumptions: string[] }) {
+  return (
+    <>
+      <strong>Факты</strong>
+      {facts.length ? <ul>{facts.map((item, index) => <li key={index}>{item}</li>)}</ul> : <p>Нет данных.</p>}
+      <strong>Допущения</strong>
+      {assumptions.length ? <ul>{assumptions.map((item, index) => <li key={index}>{item}</li>)}</ul> : <p>Нет допущений.</p>}
     </>
   );
 }
 
-function OtpBlock({
-  message,
-  onOtp,
-}: {
+function OtpBlock({ message, onOtp, disabled, cancel }: {
   message: string;
-  onOtp?: (code: string) => void;
+  onOtp: (code: string) => void;
+  disabled?: boolean;
+  cancel?: React.ReactNode;
 }) {
+  const [code, setCode] = useState("");
+  const valid = /^\d{6}$/.test(code);
+
   return (
-    <div>
-      <div>{message}</div>
-      {onOtp && (
-        <form
-          onSubmit={(e) => {
-            e.preventDefault();
-            const fd = new FormData(e.currentTarget);
-            onOtp(String(fd.get("code") ?? ""));
-          }}
-          style={{ display: "flex", gap: 8, marginTop: 8 }}
-        >
-          <input name="code" placeholder="000000" defaultValue="000000" />
-          <button className="primary" type="submit">
-            Отправить
-          </button>
-        </form>
-      )}
-    </div>
+    <form className="block chat-otp" onSubmit={(event) => {
+      event.preventDefault();
+      if (valid && !disabled) onOtp(code);
+    }}>
+      <label>
+        <span>{message}</span>
+        <input
+          aria-label="Одноразовый код"
+          autoComplete="one-time-code"
+          inputMode="numeric"
+          maxLength={6}
+          value={code}
+          disabled={disabled}
+          onChange={(event) => setCode(event.target.value)}
+        />
+      </label>
+      <div className="chat-actions">
+        <button className="primary" type="submit" disabled={disabled || !valid}>Отправить код</button>
+        {cancel}
+      </div>
+    </form>
   );
 }

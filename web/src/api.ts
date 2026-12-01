@@ -5,7 +5,9 @@ const jsonHeaders = { "content-type": "application/json" };
 async function parse<T>(res: Response): Promise<T> {
   const body = await res.json().catch(() => ({}));
   if (!res.ok) {
-    const msg = body?.error?.message ?? res.statusText;
+    const msg = res.status >= 500
+      ? "Сервис временно недоступен. Попробуйте ещё раз."
+      : body?.error?.message ?? "Не удалось выполнить запрос.";
     throw new Error(msg);
   }
   return body as T;
@@ -40,20 +42,22 @@ export async function getBalance(token: string, accountNumber: string) {
   );
 }
 
-export async function createSession(token: string): Promise<AgentSession> {
+export async function createSession(token: string, signal?: AbortSignal): Promise<AgentSession> {
   return parse(
     await fetch("/agent/sessions", {
       method: "POST",
       headers: { authorization: `Bearer ${token}`, ...jsonHeaders },
       body: "{}",
+      signal,
     }),
   );
 }
 
-export async function getSession(token: string, id: string): Promise<AgentSession> {
+export async function getSession(token: string, id: string, signal?: AbortSignal): Promise<AgentSession> {
   return parse(
     await fetch(`/agent/sessions/${id}`, {
       headers: { authorization: `Bearer ${token}` },
+      signal,
     }),
   );
 }
@@ -68,7 +72,7 @@ export async function sendMessage(token: string, id: string, text: string): Prom
   );
 }
 
-export async function confirmSession(token: string, id: string) {
+export async function confirmSession(token: string, id: string): Promise<AgentMessage> {
   return parse(
     await fetch(`/agent/sessions/${id}/confirm`, {
       method: "POST",
@@ -78,7 +82,7 @@ export async function confirmSession(token: string, id: string) {
   );
 }
 
-export async function cancelSession(token: string, id: string) {
+export async function cancelSession(token: string, id: string): Promise<AgentMessage> {
   return parse(
     await fetch(`/agent/sessions/${id}/cancel`, {
       method: "POST",
@@ -106,7 +110,7 @@ export async function listDocuments(token: string, clientId: number) {
   );
 }
 
-export async function sendOtp(token: string, id: string, code: string) {
+export async function sendOtp(token: string, id: string, code: string): Promise<AgentMessage> {
   return parse(
     await fetch(`/agent/sessions/${id}/otp`, {
       method: "POST",

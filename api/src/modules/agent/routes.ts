@@ -1,13 +1,13 @@
 import type { FastifyInstance } from 'fastify';
 import { z } from 'zod';
-import { and, eq, asc } from 'drizzle-orm';
+import { and, eq, asc, inArray } from 'drizzle-orm';
 import { db } from '../../db/client.js';
 import { agentSessions, agentMessages, documents, idempotencyKeys } from '../../db/schema.js';
 import { ApiError } from '../../errors.js';
 import { requireAuth } from '../../auth/jwt.js';
 import { writeAudit } from '../../audit.js';
 import { DemoAiProvider } from '../../ai/demo.js';
-import type { AgentUiBlock } from '@vadarod/shared';
+import { documentStatusIds, type AgentUiBlock } from '@vadarod/shared';
 import { config } from '../../config.js';
 import { createHash } from 'node:crypto';
 
@@ -58,12 +58,41 @@ export async function registerAgentRoutes(app: FastifyInstance) {
       .where(eq(agentMessages.sessionId, id))
       .orderBy(asc(agentMessages.createdAt));
 
+    const messages = msgs.map(msgToDto);
+    const paymentBlocks = messages.flatMap(({ blocks }) => blocks.filter((block) => block.type === 'document'))
+      .filter(({ document }) => document.status.id === documentStatusIds.acceptedByBank);
+
+    if (paymentBlocks.length) {
+      const currentDocs = await db.select({
+        id: documents.id,
+        statusId: documents.statusId,
+        statusName: documents.statusName,
+        statusColor: documents.statusColor,
+        statusIcon: documents.statusIcon,
+      }).from(documents).where(and(
+        eq(documents.clientId, request.clientId),
+        inArray(documents.id, paymentBlocks.map(({ document }) => document.id)),
+      ));
+      const docsById = new Map(currentDocs.map((doc) => [doc.id, doc]));
+      for (const { document } of paymentBlocks) {
+        const doc = docsById.get(document.id);
+        if (doc) {
+          document.status = {
+            id: doc.statusId,
+            name: doc.statusName,
+            statusColor: doc.statusColor ?? undefined,
+            iconName: doc.statusIcon ?? undefined,
+          };
+        }
+      }
+    }
+
     return reply.send({
       id: session.id,
       clientId: session.clientId,
       status: session.status,
       pendingDocumentId: session.pendingDocumentId,
-      messages: msgs.map(msgToDto),
+      messages,
     });
   });
 
@@ -131,13 +160,13 @@ export async function registerAgentRoutes(app: FastifyInstance) {
         .returning();
 
       await db.update(agentSessions).set({
-        pendingAction: aiResp.pendingAction ?? session.pendingAction,
-        pendingDocumentId: aiResp.pendingDocumentId ?? session.pendingDocumentId,
+        pendingAction: aiResp.pendingAction,
+        pendingDocumentId: aiResp.pendingDocumentId,
         lastExplain: {
           steps: aiResp.explainSteps ?? [],
           intent: aiResp.intent ?? null,
           text: aiResp.text,
-        } as unknown,
+        },
       }).where(eq(agentSessions.id, id));
 
       await writeAudit({
@@ -333,8 +362,6 @@ export async function registerAgentRoutes(app: FastifyInstance) {
         acceptedAt: now,
       }).where(eq(documents.id, session.pendingDocumentId));
 
-      const signResult = `Документ #${session.pendingDocumentId} принят банком. Статус «Исполнен» появится через несколько секунд.`;
-
       await db.update(agentSessions).set({
         status: 'active',
         pendingDocumentId: null,
@@ -354,9 +381,8 @@ export async function registerAgentRoutes(app: FastifyInstance) {
       const [otpMsg] = await db.insert(agentMessages).values({
         sessionId: id,
         role: 'assistant',
-        text: signResult,
+        text: 'Платёж отправлен. Статус обновится автоматически.',
         blocks: [
-          { type: 'text', text: signResult },
           {
             type: 'document',
             document: {
@@ -482,7 +508,7 @@ function msgToDto(msg: typeof agentMessages.$inferSelect) {
     id: msg.id,
     role: msg.role,
     text: msg.text,
-    blocks: msg.blocks ?? [],
+    blocks: (msg.blocks ?? []) as AgentUiBlock[],
     createdAt: msg.createdAt?.toISOString(),
   };
 }
