@@ -2501,6 +2501,14 @@ select:focus-visible {
   line-height: 1.45;
 }
 
+.runway-method summary {
+  padding-block: 4px;
+  color: var(--teal-deep);
+  font-size: 13px;
+  font-weight: 650;
+  cursor: pointer;
+}
+
 .explain-groups {
   display: grid;
   gap: 8px;

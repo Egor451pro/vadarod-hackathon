@@ -1,6 +1,7 @@
 import assert from 'node:assert/strict';
 import test from 'node:test';
 import { DemoAiProvider } from './demo.js';
+import { calculateRunway, runwayOptions } from './runway.js';
 import type { BankDataSource, BankDocumentRecord } from './bankData.js';
 import { extractDemoBankFault } from './nlu.js';
 
@@ -281,4 +282,74 @@ test('repeat with +10% scales amount and emits payment_diff', async () => {
     assert.equal(amountField?.status, 'changed');
     assert.match(amountField?.after ?? '', /110/);
   }
+});
+
+test('answers the runway question with a date and a separate card, and includes receipts only on request', async (t) => {
+  t.mock.timers.enable({ apis: ['Date'], now: new Date('2026-12-01T10:00:00Z') });
+  const account = 'BY02BPSB30121962750139330010';
+  function document(date: string, amount: string, currency: string) {
+    return { attributes: [
+      { enumName: 'COMMON_COLUMNS_DATE_EXECUTION', value: date + ' 10:00:00' },
+      { enumName: 'COMMON_COLUMNS_AMOUNT', value: amount },
+      { enumName: 'COMMON_COLUMNS_CUSTOMER_CURRENCY_CODE', value: currency },
+      { enumName: 'COMMON_COLUMNS_CONTRAGENT', value: 'ООО Альфа' },
+    ] } as BankDocumentRecord;
+  }
+  const scheduled = { id: '1', clientId: 1, date: '2026-12-03', amount: '900', account, counterpartyName: 'ООО Бета', purpose: '' };
+  let receiptsRead = false;
+  const provider = new DemoAiProvider({
+    ...bank,
+    getAccounts: async () => [
+      { iban: account, clientId: 1, currencyCode: '933', currencyAlpha: 'BYN', balance: '1000.00' },
+      { iban: 'foreign', clientId: 1, currencyCode: '840', currencyAlpha: 'USD', balance: '10000.00' },
+    ],
+    getDocuments: async () => [
+      document('11.11.2026', '3000', '933'),
+      document('15.11.2026', '5000', '840'),
+      document('15.10.2026', '7000', '933'),
+      document('01.12.2026', '8000', '933'),
+    ],
+    getScheduledPayments: async () => [scheduled, { ...scheduled, id: 'old', date: '2026-11-30' }],
+    getScheduledInflows: async () => {
+      receiptsRead = true;
+      return [{ ...scheduled, amount: '1000' }];
+    },
+  });
+  const response = await provider.respond(ctx, 'На сколько мне ватит моих денег с учётом налогов?');
+  assert.equal(response.intent, 'runway');
+  assert.deepEqual(response.blocks.map(({ type }) => type), ['runway']);
+  assert.match(response.text, /Примерно 2 дня.*3 декабря/su);
+  const card = response.blocks.find(block => block.type === 'runway');
+  assert.match(card?.detail ?? '', /100,00 BYN/u);
+  assert.equal(receiptsRead, false);
+
+  const withReceipts = await provider.respond(ctx, 'Хватит ли денег на три дня с учётом поступлений?');
+  assert.equal(receiptsRead, true);
+  assert.match(withReceipts.text, /хватит на 3 дня/u);
+});
+
+test('excludes scheduled overlap from typical spend, caps the horizon, and avoids a precise estimate without history', async (t) => {
+  const today = '2026-12-01';
+  assert.equal(runwayOptions('Хватит до конца месяца?', today).horizonDays, 31);
+  assert.equal(runwayOptions('Хватит на 999 дней?', today).horizonDays, 365);
+  assert.equal(runwayOptions('Хватит на 3 дня, не учитывая ожидаемые поступления?', today).includeInflows, false);
+  const { shortfall, endingBalance } = calculateRunway({
+    today, opening: 1000, horizonDays: 3,
+    history: [{ date: '2026-11-15', amount: 3000, counterparty: 'ООО Альфа' }],
+    outflows: [{ date: '2026-12-03', amount: 900, counterparty: 'Альфа' }],
+    inflows: [],
+  });
+  assert.equal(shortfall, undefined);
+  assert.equal(endingBalance, 100);
+
+  t.mock.timers.enable({ apis: ['Date'], now: new Date(today + 'T09:00:00Z') });
+  const provider = new DemoAiProvider({
+    ...bank,
+    getAccounts: async () => [{ iban: 'BYN', clientId: 1, currencyCode: '933', currencyAlpha: 'BYN', balance: '100' }],
+    getDocuments: async () => [],
+    getScheduledPayments: async () => [],
+  });
+  const result = await provider.respond(ctx, 'Хватит ли денег на неделю?');
+  assert.match(result.text, /для полной оценки нужна история расходов/u);
+  assert.ok(result.blocks.some(block => block.type === 'runway' && block.headline === 'Мало данных о расходах'));
 });

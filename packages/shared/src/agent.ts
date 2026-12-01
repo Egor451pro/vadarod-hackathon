@@ -107,6 +107,14 @@ export const agentUiBlockSchema = z.discriminatedUnion("type", [
     assumptions: z.array(z.string()),
   }),
   z.object({
+    type: z.literal("runway"),
+    horizonDays: z.number().int().positive(),
+    headline: z.string(),
+    detail: z.string(),
+    facts: z.array(z.string()),
+    assumptions: z.array(z.string()),
+  }),
+  z.object({
     type: z.literal("confirm_prompt"),
     message: z.string(),
     pendingAction: z.string(),

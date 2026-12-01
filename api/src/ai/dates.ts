@@ -11,6 +11,14 @@ const time = new Intl.DateTimeFormat('ru-BY', {
   hourCycle: 'h23',
 });
 
+export function formatMinskDate(value: Date): string {
+  return date.format(value).replace(/\s*г\.$/u, ' года');
+}
+
+export function minskIsoDay(value: Date): string {
+  return new Intl.DateTimeFormat('sv-SE', { dateStyle: 'short', timeZone: 'Europe/Minsk' }).format(value);
+}
+
 export function formatMinskDateTime(value: Date): string {
-  return `${date.format(value).replace(/\s*г\.$/u, ' года')} в ${time.format(value)} по Минску`;
+  return `${formatMinskDate(value)} в ${time.format(value)} по Минску`;
 }

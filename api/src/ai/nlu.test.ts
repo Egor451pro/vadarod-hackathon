@@ -62,3 +62,16 @@ test('jury quick prompts map to forecast, repeat, and cashflow', () => {
   assert.equal(extractPercentAdjustment('Повтори последний платёж'), null);
   assert.equal(extractCounterpartyHint('Как в прошлый раз, но +10%'), undefined);
 });
+
+test('routes questions about how long money lasts to runway before balance and expenses', () => {
+  for (const question of [
+    'На сколько мне ватит моих денег?',
+    'Объясни, на сколько хватит текущего остатка',
+    'На сколько дней хватит денег при таких расходах?',
+    'Через сколько закончатся деньги?',
+    'Хватит ли денег на две недели?',
+    'Хватит ли средств до конца месяца?',
+  ]) assert.equal(detectIntent(question), 'runway', question);
+  assert.equal(detectIntent('Сколько денег сейчас на счетах?'), 'balance');
+  assert.equal(detectIntent('Покажи прогноз баланса на 14 дней'), 'forecast');
+});

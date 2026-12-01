@@ -169,6 +169,21 @@ export function Blocks({
             <ExplanationDetails facts={block.facts} assumptions={block.assumptions} />
           </section>
         );
+      case "runway":
+        return (
+          <section className="block block-card forecast-card" key={key} aria-label="На сколько хватит денег">
+            <div className="block-head">
+              <h3>На сколько хватит денег</h3>
+              <span className="block-pill" title="Горизонт расчёта">{block.horizonDays} дн.</span>
+            </div>
+            <strong className="forecast-kpi">{block.headline}</strong>
+            <p className="forecast-rationale">{block.detail}</p>
+            <details className="runway-method">
+              <summary>Как посчитано</summary>
+              <ExplanationDetails facts={block.facts} assumptions={block.assumptions} />
+            </details>
+          </section>
+        );
       case "confirm_prompt":
         return onConfirm ? (
           <section className="block" key={key}>

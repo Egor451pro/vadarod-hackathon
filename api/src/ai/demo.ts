@@ -6,7 +6,8 @@ import { AsyncLocalStorage } from 'node:async_hooks';
 import { randomUUID } from 'node:crypto';
 import type { AiContext, AiProvider, AiResponse } from './interface.js';
 import { formatByn, type AgentUiBlock } from '@vadarod/shared';
-import { formatMinskDateTime } from './dates.js';
+import { formatMinskDate, formatMinskDateTime, minskIsoDay } from './dates.js';
+import { calculateRunway, HISTORY_DAYS, runwayOptions } from './runway.js';
 import { bankFailureIntroduction, bankFailureStage, type BankFailureWording } from './bankFailure.js';
 import { explainFromReferences, getKnowledgeReferences, isKnowledgeQuestion } from './knowledge.js';
 import { findSelectedAccount, getPaymentFollowup, rememberPaymentDetails, requestedRecipientAccount } from './paymentContext.js';
@@ -38,6 +39,7 @@ export type Intent =
   | 'repeat_payment'
   | 'create_payment'
   | 'forecast'
+  | 'runway'
   | 'cashflow'
   | 'explain'
   | 'clarify';
@@ -301,12 +303,12 @@ export class DemoAiProvider implements AiProvider {
   }
 
   async respond(ctx: AiContext, userMessage: string, requestedIntent?: Intent): Promise<AiResponse> {
-    if (!requestedIntent && isKnowledgeQuestion(userMessage, ctx.history)) {
+    const intent = requestedIntent ?? detectIntent(userMessage);
+    if (!requestedIntent && intent !== 'runway' && isKnowledgeQuestion(userMessage, ctx.history)) {
       return explainFromReferences(getKnowledgeReferences(userMessage, ctx.history));
     }
     const steps: string[] = [];
     const effectiveCtx = ctx;
-    const intent = requestedIntent ?? detectIntent(userMessage);
     const account = requestedRecipientAccount(userMessage);
     const followup = getPaymentFollowup(ctx.pendingAction, userMessage);
     const selection = parsePendingRecipientSelection(effectiveCtx.pendingAction, account);
@@ -350,6 +352,8 @@ export class DemoAiProvider implements AiProvider {
             return await this.handleCreatePayment(effectiveCtx, userMessage, steps);
           case 'forecast':
             return await this.handleForecast(effectiveCtx, steps);
+          case 'runway':
+            return await this.handleRunway(effectiveCtx, userMessage);
           case 'cashflow':
             return await this.handleCashflow(effectiveCtx, userMessage, steps);
           case 'explain':
@@ -1375,6 +1379,92 @@ export class DemoAiProvider implements AiProvider {
       pendingDocumentId: created.id,
       intent: 'repeat_payment',
       explainSteps: steps,
+    };
+  }
+
+  private async handleRunway(ctx: AiContext, query: string): Promise<AiResponse> {
+    const today = minskIsoDay(new Date());
+    const { horizonDays, requested, includeInflows } = runwayOptions(query, today);
+    const bank = this.source();
+    const accounts = deduplicateAccounts(await bank.getAccounts(ctx.clientId))
+      .filter(({ currencyAlpha, balance }) => currencyAlpha === 'BYN' && balance.trim() && Number.isFinite(Number(balance)));
+
+    if (!accounts.length) {
+      return { text: 'Не вижу доступного остатка на счетах в BYN, поэтому не могу оценить, на сколько хватит денег.', blocks: [], intent: 'runway' };
+    }
+    const opening = accounts.reduce((total, { balance }) => total + Number(balance), 0);
+    if (opening <= 0 && !includeInflows) {
+      return { text: 'На счетах в BYN сейчас нет положительного общего остатка. Без поступлений денег на расходы уже не хватит.', blocks: [], intent: 'runway' };
+    }
+    const accountNumbers = new Set(accounts.map(({ iban }) => iban));
+    const [documents, scheduled, expected] = await Promise.all([
+      bank.getDocuments(ctx.clientId, { statusId: 17041, limit: 500 }),
+      bank.getScheduledPayments(ctx.clientId),
+      includeInflows ? bank.getScheduledInflows(ctx.clientId) : [],
+    ]);
+    const history = documents.flatMap(({ attributes }) => {
+      const currency = getAttr(attributes, 'COMMON_COLUMNS_CUSTOMER_CURRENCY_CODE');
+      const account = getAttr(attributes, 'COMMON_COLUMNS_CUSTOMER_ACCOUNT');
+      const execution = getAttr(attributes, 'COMMON_COLUMNS_DATE_EXECUTION').slice(0, 10);
+      const date = docDateToIso(execution) ?? docDateToIso(getAttr(attributes, 'COMMON_COLUMNS_DOC_DATE'));
+      const amount = Number(getAttr(attributes, 'COMMON_COLUMNS_AMOUNT').replace(',', '.'));
+      return date && (currency ? currency === '933' : accountNumbers.has(account)) && Number.isFinite(amount)
+        ? [{ date, amount, counterparty: getAttr(attributes, 'COMMON_COLUMNS_CONTRAGENT') }]
+        : [];
+    });
+    const onBynAccounts = (records: typeof scheduled) => records.flatMap(({ date, amount, counterpartyName, account }) =>
+      accountNumbers.has(account) && Number.isFinite(Number(amount))
+        ? [{ date, amount: Number(amount), counterparty: counterpartyName }]
+        : []);
+    const result = calculateRunway({
+      today, opening, horizonDays, history, outflows: onBynAccounts(scheduled), inflows: onBynAccounts(expected),
+    });
+    const daysLabel = (days: number) => {
+      const form = new Intl.PluralRules('ru').select(days);
+      return `${days} ${form === 'one' ? 'день' : form === 'few' ? 'дня' : 'дней'}`;
+    };
+    const { shortfall, endingBalance, historyCount, typicalDaily, scheduledOutflow, scheduledInflow } = result;
+    const canEstimate = historyCount > 0;
+    const headline = shortfall
+      ? shortfall.daysCovered
+        ? `${canEstimate ? 'Примерно' : 'По плану'} ${daysLabel(shortfall.daysCovered)}`
+        : 'Дефицит возможен сегодня'
+      : canEstimate
+        ? requested === horizonDays ? `Хватит на ${daysLabel(horizonDays)}` : `Не меньше ${daysLabel(horizonDays)}`
+        : 'Мало данных о расходах';
+    const riskDate = shortfall && formatMinskDate(new Date(shortfall.date + 'T00:00:00Z'));
+    const detail = shortfall
+      ? `Первый возможный дефицит — ${riskDate}. Не хватит примерно ${formatByn(shortfall.shortage)}.`
+      : canEstimate
+        ? `Расчётный остаток в конце периода — ${formatByn(endingBalance)}.`
+        : 'По запланированным платежам дефицита на этом горизонте не видно, но для полной оценки нужна история расходов.';
+    const assumptions = [
+      `Обычные расходы оценены по исполненным платежам за последние ${HISTORY_DAYS} дней и учтены с завтрашнего дня.`,
+      'Если по контрагенту есть запланированный платёж, на этот месяц используется сумма из плана.',
+      includeInflows ? 'Ожидаемые поступления учтены по датам. Время операций внутри дня не учитывается.' : 'Будущие поступления не включены в расчёт.',
+      ...(requested && requested > horizonDays ? [`Запрошенный период превышает горизонт расчёта в ${daysLabel(horizonDays)}.`] : []),
+    ];
+    const facts = [
+      `Текущий остаток на счетах в BYN — ${formatByn(opening)}.`,
+      canEstimate
+        ? `Средние расходы по истории — ${formatByn(typicalDaily)} в день. Учтено платежей: ${historyCount}.`
+        : `За последние ${HISTORY_DAYS} дней не найдено исполненных платежей в BYN.`,
+      `Запланированные платежи за период — ${formatByn(scheduledOutflow)}.`,
+      ...(includeInflows ? [`Ожидаемые поступления за период — ${formatByn(scheduledInflow)}.`] : []),
+    ];
+
+    const answer = shortfall
+      ? requested !== undefined && requested <= horizonDays
+        ? `По оценке денег не хватит на весь запрошенный период. Возможный дефицит — ${riskDate}.`
+        : `${headline}. Возможный дефицит — ${riskDate}.`
+      : canEstimate
+        ? `По оценке, денег хватит на ${daysLabel(horizonDays)}.`
+        : detail;
+    return {
+      text: `${answer}${includeInflows ? ' С учётом ожидаемых поступлений.' : ' Оценка без будущих поступлений.'}`,
+      blocks: [{ type: 'runway', horizonDays, headline, detail, facts, assumptions }],
+      intent: 'runway',
+      explainSteps: [...facts, ...assumptions],
     };
   }
 

@@ -28,7 +28,7 @@ export class OpenAiCompatibleProvider implements AiProvider {
 
   async respond(ctx: AiContext, userMessage: string): Promise<AiResponse> {
     const intent = detectIntent(userMessage);
-    const knowledgeQuestion = isKnowledgeQuestion(userMessage, ctx.history);
+    const knowledgeQuestion = intent !== 'runway' && isKnowledgeQuestion(userMessage, ctx.history);
     const recipientSelection = ctx.pendingAction?.startsWith('recipient:') && requestedRecipientAccount(userMessage);
     if (ctx.simulateBankError || recipientSelection ||
         (!knowledgeQuestion && (intent !== 'clarify' || getPaymentFollowup(ctx.pendingAction, userMessage)))) {

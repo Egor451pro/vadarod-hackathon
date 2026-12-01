@@ -1,3 +1,4 @@
+import { isRunwayQuestion } from '@vadarod/shared';
 import type { Intent } from './demo.js';
 
 export type DateRange = {
@@ -56,6 +57,8 @@ export function extractDemoBankFault(text: string): string | undefined {
 
 export function detectIntent(text: string): Intent {
   const t = text.toLowerCase().trim();
+
+  if (isRunwayQuestion(t)) return 'runway';
 
   // Forecast before balance — «Прогноз баланса…» must not become a balance snapshot.
   if (/прогноз|план.*платеж|предстоит|кассов|разрыв/.test(t)) return 'forecast';

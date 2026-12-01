@@ -3,6 +3,7 @@ import {
   defaultVoiceSpeaker,
   documentStatusIds,
   isVoiceSpeaker,
+  isRunwayQuestion,
   voiceSpeakers,
   type AgentMessage,
   type AgentSession,
@@ -198,6 +199,9 @@ function buildFaultReply(fault: DemoFault): { text: string; blocks: AgentUiBlock
 }
 
 function buildLocalAssistantReply(query: string): { text: string; blocks: AgentUiBlock[]; isDraft?: boolean } {
+  if (isRunwayQuestion(query)) {
+    return { text: "Не удалось получить данные счетов и расходов. Попробуйте снова, когда восстановится связь с банком.", blocks: [] };
+  }
   const lower = query.toLowerCase();
   if (lower.includes("как в прошлый") || lower.includes("+10%") || lower.includes("но ")) {
     return {
