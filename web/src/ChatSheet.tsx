@@ -190,7 +190,7 @@ export function ChatSheet({ token, onClose }: Props) {
         <div className="chat-log" role="log" aria-label="Сообщения">
           {!session && !error && <div role="status" className="muted">Открываем чат…</div>}
           {session && messages.length === 0 && (
-            <div className="muted">Например, напишите «Найди платежи от Альфа» или «Сделай прогноз».</div>
+            <div className="muted">Открываем проактивный обзор…</div>
           )}
           {messages.map((message) => (
             <div key={message.id} className={`bubble ${message.role === "user" ? "user" : ""}`}>

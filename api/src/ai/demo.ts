@@ -41,6 +41,110 @@ function extractCounterpartyHint(text: string): string | undefined {
 }
 
 export class DemoAiProvider implements AiProvider {
+  async proactiveOpen(ctx: AiContext): Promise<AiResponse> {
+    const steps: string[] = ['Проактивный осмотр сессии'];
+
+    const accs = await db.select().from(accounts).where(eq(accounts.clientId, ctx.clientId));
+    const seen = new Set<string>();
+    const unique = accs.filter((a) => {
+      if (seen.has(a.iban)) return false;
+      seen.add(a.iban);
+      return true;
+    });
+    const balance = unique.reduce((s, a) => s + parseFloat(a.balance), 0);
+
+    const [scheduled, cps] = await Promise.all([
+      db.select().from(scheduledPayments).where(eq(scheduledPayments.clientId, ctx.clientId)),
+      db.select().from(counterparties).where(eq(counterparties.clientId, ctx.clientId)),
+    ]);
+
+    const totalPlanned = scheduled.reduce((s, p) => s + parseFloat(p.amount), 0);
+    const projected = balance - totalPlanned;
+    const upcoming = [...scheduled].sort((a, b) => a.date.localeCompare(b.date))[0];
+    const largeUpcoming = scheduled
+      .filter((p) => parseFloat(p.amount) >= 5000)
+      .sort((a, b) => a.date.localeCompare(b.date))[0];
+
+    const nameCounts = new Map<string, number>();
+    for (const cp of cps) {
+      const key = cp.name.toLowerCase();
+      nameCounts.set(key, (nameCounts.get(key) ?? 0) + 1);
+    }
+    const dupName = [...nameCounts.entries()].find(([, count]) => count > 1)?.[0];
+
+    let severity: 'info' | 'warning' | 'critical' = 'info';
+    let title = 'На связи ассистент';
+    let body = 'Могу показать расходы, календарь кэша или подготовить повтор платежа.';
+    const tags: string[] = [];
+
+    if (projected < 0 || balance <= 0) {
+      severity = 'critical';
+      title = 'Риск остатка';
+      body = `Прогноз после плановых платежей: ${projected.toFixed(2)} BYN при текущем балансе ${balance.toFixed(2)} BYN.`;
+      tags.push('кассовый риск');
+      steps.push('Детект: низкий/отрицательный прогнозный остаток');
+    } else if (largeUpcoming) {
+      severity = 'warning';
+      title = 'Крупный ближайший платёж';
+      body = `${largeUpcoming.date}: ${largeUpcoming.amount} BYN → ${largeUpcoming.counterpartyName}.`;
+      tags.push('scheduled');
+      steps.push('Детект: крупный scheduled payment');
+    } else if (dupName) {
+      severity = 'warning';
+      title = 'Дубли контрагента в справочнике';
+      body = `«${dupName}» встречается несколько раз — при повторе платежа уточним счёт.`;
+      tags.push('справочник');
+      steps.push('Детект: дубли CP');
+    } else if (upcoming) {
+      severity = 'info';
+      title = 'Ближайший плановый платёж';
+      body = `${upcoming.date}: ${upcoming.amount} BYN → ${upcoming.counterpartyName}.`;
+      tags.push('план');
+      steps.push('Детект: ближайший scheduled payment');
+    } else {
+      steps.push('Явных рисков нет — общий greeting');
+    }
+
+    return {
+      text: body,
+      blocks: [
+        {
+          type: 'insight',
+          title,
+          severity,
+          body,
+          tags,
+        },
+        {
+          type: 'actions',
+          title: 'Что сделать?',
+          buttons: [
+            {
+              id: 'message:Покажи календарь кэша',
+              label: 'Показать календарь',
+              style: 'primary',
+              action: { type: 'message', text: 'Покажи календарь кэша' },
+            },
+            {
+              id: 'message:Найди платежи',
+              label: 'Найти платёж',
+              style: 'secondary',
+              action: { type: 'message', text: 'Покажи все операции' },
+            },
+            {
+              id: 'message:Покажи расходы',
+              label: 'Расходы',
+              style: 'secondary',
+              action: { type: 'message', text: 'Покажи расходы' },
+            },
+          ],
+        },
+      ],
+      intent: 'proactive',
+      explainSteps: steps,
+    };
+  }
+
   async respond(ctx: AiContext, userMessage: string): Promise<AiResponse> {
     const intent = detectIntent(userMessage);
     const steps: string[] = [];

@@ -24,4 +24,6 @@ export interface AiContext {
 
 export interface AiProvider {
   respond(ctx: AiContext, userMessage: string): Promise<AiResponse>;
+  /** Erica-style opener: called on session create without waiting for user text. */
+  proactiveOpen(ctx: AiContext): Promise<AiResponse>;
 }

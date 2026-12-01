@@ -27,20 +27,58 @@ export async function registerAgentRoutes(app: FastifyInstance) {
       .values({ clientId: request.clientId })
       .returning();
 
+    const session = rows[0]!;
+
     await writeAudit({
       clientId: request.clientId,
       action: 'agent.session.create',
       objectType: 'session',
-      objectId: rows[0]!.id,
+      objectId: session.id,
       result: 'ok',
       requestId: request.id,
     });
 
+    const proactive = await aiProvider.proactiveOpen({
+      clientId: request.clientId,
+      sessionId: session.id,
+      history: [],
+      pendingDocumentId: null,
+      pendingAction: null,
+    });
+
+    const [assistantMsg] = await db
+      .insert(agentMessages)
+      .values({
+        sessionId: session.id,
+        role: 'assistant',
+        text: proactive.text,
+        blocks: proactive.blocks as unknown[],
+      })
+      .returning();
+
+    await db.update(agentSessions).set({
+      lastExplain: {
+        steps: proactive.explainSteps ?? [],
+        intent: proactive.intent ?? 'proactive',
+        text: proactive.text,
+      },
+    }).where(eq(agentSessions.id, session.id));
+
+    await writeAudit({
+      clientId: request.clientId,
+      action: 'agent.proactive',
+      objectType: 'session',
+      objectId: session.id,
+      result: 'ok',
+      requestId: request.id,
+      meta: { intent: proactive.intent },
+    });
+
     return reply.status(201).send({
-      id: rows[0]!.id,
-      clientId: rows[0]!.clientId,
-      status: rows[0]!.status,
-      messages: [],
+      id: session.id,
+      clientId: session.clientId,
+      status: session.status,
+      messages: [msgToDto(assistantMsg!)],
     });
   });
 
