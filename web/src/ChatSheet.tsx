@@ -15,9 +15,30 @@ function errorMessage(error: unknown) {
   return error instanceof Error ? error.message : "Не удалось выполнить запрос. Попробуйте ещё раз.";
 }
 
+function normalizePhrase(text: string) {
+  return text.trim().toLowerCase().replace(/[.!?…]+$/u, "").trim();
+}
+
 function isPaymentRefusal(text: string) {
   return /^(?:нет|отмена|отмени(?:те)? (?:этот )?плат[её]ж|не отправляй(?:те)?(?: (?:этот )?плат[её]ж)?)[.!?…]*$/iu.test(text);
 }
+
+function isCancelPhrase(text: string) {
+  const t = normalizePhrase(text);
+  return /^(нет|не|отмена|отменить|отклонить|cancel|no)$/u.test(t) || isPaymentRefusal(text);
+}
+
+function isConfirmPhrase(text: string) {
+  return /^(да|подтверждаю|подтвердить|отправляй|отправь|yes|ok|ок)$/u.test(normalizePhrase(text));
+}
+
+type VoiceGate = {
+  canCompose: boolean;
+  awaitingOtp: boolean;
+  canConfirm: boolean;
+  hasDraft: boolean;
+  sessionId: string | undefined;
+};
 
 export function ChatSheet({ token, onClose }: Props) {
   const [session, setSession] = useState<AgentSession | null>(null);
@@ -29,6 +50,22 @@ export function ChatSheet({ token, onClose }: Props) {
   const [sessionAttempt, setSessionAttempt] = useState(0);
   const [listening, setListening] = useState(false);
   const busyRef = useRef(false);
+  const voiceGateRef = useRef<VoiceGate>({
+    canCompose: false,
+    awaitingOtp: false,
+    canConfirm: false,
+    hasDraft: false,
+    sessionId: undefined,
+  });
+  const voiceActionsRef = useRef<{
+    cancelDraft: (refusal?: string) => void;
+    onConfirm: () => void;
+    sendChatText: (value: string) => void;
+  }>({
+    cancelDraft: () => undefined,
+    onConfirm: () => undefined,
+    sendChatText: () => undefined,
+  });
   const closeButton = useRef<HTMLButtonElement>(null);
   const stubTranscriptTimer = useRef<number | undefined>(undefined);
   const end = useRef<HTMLDivElement>(null);
@@ -60,7 +97,32 @@ export function ChatSheet({ token, onClose }: Props) {
       if (meta?.final === false) return;
       const value = transcript.trim();
       if (!value) return;
-      setText(value);
+
+      // Barge-in: drop pending TTS before routing the final transcript.
+      voice.interrupt();
+
+      // Ignore while confirm / OTP / ui-action / message is in flight.
+      if (busyRef.current) return;
+
+      const gate = voiceGateRef.current;
+      if (!gate.canCompose || !gate.sessionId) return;
+
+      // Confirm / OTP: cancel phrases go through the same cancel path as the button.
+      if ((gate.hasDraft || gate.awaitingOtp) && isCancelPhrase(value)) {
+        voiceActionsRef.current.cancelDraft(value);
+        return;
+      }
+
+      // OTP form: non-cancel speech must not become ordinary chat text.
+      if (gate.awaitingOtp) return;
+
+      // Pending draft (pre-OTP): confirm phrases use the same confirm path as the button.
+      if (gate.canConfirm && isConfirmPhrase(value)) {
+        voiceActionsRef.current.onConfirm();
+        return;
+      }
+
+      voiceActionsRef.current.sendChatText(value);
     });
     return () => {
       offTranscript();
@@ -152,40 +214,24 @@ export function ChatSheet({ token, onClose }: Props) {
   const blocked = Boolean(busy || needsRefresh);
   const canCompose = Boolean(session && session.status !== "closed" && !blocked);
   const canSend = canCompose && !awaitingOtp;
+  // Mic stays available on OTP so cancel phrases can still come in via VoicePort.
+  const canListen = canCompose;
   const query = text.trim();
-  const canCancelByText = Boolean(currentDraft && isPaymentRefusal(query));
+  const canCancelByText = Boolean(currentDraft && isCancelPhrase(query));
   const canSubmit = canCompose && Boolean(query) && (!awaitingOtp || canCancelByText);
 
-  function onSend(event: React.FormEvent) {
-    event.preventDefault();
-    if (!sessionId || !canSubmit) return;
-    if (canCancelByText) {
-      cancelDraft(query);
-      return;
-    }
-    stopListening();
-    void run("Ищем ответ…", async () => {
-      await api.sendMessage(token, sessionId, query);
-      setText("");
-      await refresh(sessionId);
-    });
-  }
+  voiceGateRef.current = {
+    canCompose,
+    awaitingOtp,
+    canConfirm: Boolean(confirmMessage),
+    hasDraft: Boolean(currentDraft),
+    sessionId,
+  };
 
-  function onConfirm() {
-    if (!sessionId || !confirmMessage || blocked) return;
-    stopListening();
-    void run("Подтверждаем платёж…", async () => {
-      await api.confirmSession(token, sessionId);
-      await refresh(sessionId);
-    });
-  }
-
-  function onOtp(code: string) {
-    if (!sessionId || !otpMessage || blocked) return;
-    void run("Проверяем код…", async () => {
-      await api.sendOtp(token, sessionId, code);
-      await refresh(sessionId);
-    });
+  function stopListening() {
+    window.clearTimeout(stubTranscriptTimer.current);
+    voice.stop();
+    setListening(false);
   }
 
   function cancelDraft(refusal?: string) {
@@ -203,6 +249,47 @@ export function ChatSheet({ token, onClose }: Props) {
         }]);
         setText("");
       }
+      await refresh(sessionId);
+    });
+  }
+
+  function onConfirm() {
+    if (!sessionId || !confirmMessage || blocked) return;
+    stopListening();
+    void run("Подтверждаем платёж…", async () => {
+      await api.confirmSession(token, sessionId);
+      await refresh(sessionId);
+    });
+  }
+
+  function sendChatText(value: string) {
+    const trimmed = value.trim();
+    if (!sessionId || !canSend || !trimmed) return;
+    stopListening();
+    setText(trimmed);
+    void run("Ищем ответ…", async () => {
+      await api.sendMessage(token, sessionId, trimmed);
+      setText("");
+      await refresh(sessionId);
+    });
+  }
+
+  voiceActionsRef.current = { cancelDraft, onConfirm, sendChatText };
+
+  function onSend(event: React.FormEvent) {
+    event.preventDefault();
+    if (!sessionId || !canSubmit) return;
+    if (canCancelByText) {
+      cancelDraft(query);
+      return;
+    }
+    sendChatText(query);
+  }
+
+  function onOtp(code: string) {
+    if (!sessionId || !otpMessage || blocked) return;
+    void run("Проверяем код…", async () => {
+      await api.sendOtp(token, sessionId, code);
       await refresh(sessionId);
     });
   }
@@ -236,12 +323,6 @@ export function ChatSheet({ token, onClose }: Props) {
     });
   }
 
-  function stopListening() {
-    window.clearTimeout(stubTranscriptTimer.current);
-    voice.stop();
-    setListening(false);
-  }
-
   function onMicToggle() {
     if (listening) {
       stopListening();
@@ -254,7 +335,8 @@ export function ChatSheet({ token, onClose }: Props) {
     const stub = voice as StubVoicePort;
     if (typeof stub.pushTranscript === "function") {
       stubTranscriptTimer.current = window.setTimeout(() => {
-        stub.pushTranscript("Покажи календарь кэша");
+        // On OTP the stub only demonstrates cancel; otherwise a normal chat phrase.
+        stub.pushTranscript(awaitingOtp ? "Нет" : "Покажи календарь кэша");
         stopListening();
       }, 400);
     }
@@ -311,7 +393,7 @@ export function ChatSheet({ token, onClose }: Props) {
             type="button"
             aria-label={listening ? "Остановить микрофон" : "Демо голосового ввода"}
             title="Демо голосового ввода"
-            disabled={!canSend}
+            disabled={!canListen}
             onClick={onMicToggle}
           >
             <HomeIcon name="microphone" />

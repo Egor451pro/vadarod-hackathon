@@ -1,6 +1,8 @@
 /**
  * VoicePort — integration contract for the teammate owning STT/TTS.
  * Chat UI talks only to this port; the chat AiProvider stays separate.
+ * Final transcripts are routed by ChatSheet (cancel / confirm / message) —
+ * STT must not call agent confirm/OTP/ui-action APIs directly.
  */
 
 export type TranscriptHandler = (text: string, meta?: { final?: boolean }) => void;

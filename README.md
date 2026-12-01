@@ -313,17 +313,21 @@ Demo-агент отдаёт generative UI сам: расходы → `chart`+`o
 ### Контракт для голосового модуля
 
 Голосовым взаимодействием занимается другой член команды. Точка встраивания —
-`web/src/voice/VoicePort.ts`:
+`web/src/voice/VoicePort.ts`. Final transcript **не** ходит в agent API напрямую:
+его роутит `ChatSheet` (cancel / confirm / message) через те же busy-guards, что
+кнопки. STT/TTS реализуют только `VoicePort`.
 
 | Метод | Назначение |
 |---|---|
 | `startListening` / `stop` | Старт/стоп STT |
-| `onTranscript` | Текст из STT → поле ввода чата |
+| `onTranscript` | Final → ChatSheet router: cancel / confirm / auto-send message |
 | `speak(text)` | Очередь TTS на новые ответы ассистента |
-| `interrupt` / `onInterrupt` | Barge-in: сброс speak-queue + новый transcript |
+| `interrupt` / `onInterrupt` | Barge-in: сброс TTS queue; final transcript тоже зовёт `interrupt` |
 
-Сейчас `StubVoicePort` (mic echo). Реальный STT/TTS подключается через
-`setVoicePort(...)` без правок логики агента. Chat AI остаётся на `AiProvider`.
+На `awaiting_otp` в чат уходят только cancel-фразы («Нет» и синонимы); остальное
+игнорируется. Пока `busy` (confirm / OTP / ui-action / message) — новые final
+transcripts отбрасываются. Сейчас `StubVoicePort` (mic echo). Реальный STT/TTS —
+через `setVoicePort(...)` без правок логики агента. Chat AI на `AiProvider`.
 
 ### Проактивный старт сессии
 
