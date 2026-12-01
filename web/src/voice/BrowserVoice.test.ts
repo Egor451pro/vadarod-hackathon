@@ -45,7 +45,11 @@ test('previews cumulative audio and only finalizes the completed recording', asy
 
   await voice.startListening();
   recorder!.chunk('first-');
-  assert.deepEqual(await Promise.all(requested), ['first-']);
+  assert.equal(requested.length, 0, 'wait for enough audio before requesting a preview');
+  const audio = 'audio-'.repeat(500);
+  const firstPreview = `first-${audio}`;
+  recorder!.chunk(audio);
+  assert.deepEqual(await Promise.all(requested), [firstPreview]);
   responses[0]!(Response.json({ text: 'preview' }));
   await flush();
   assert.deepEqual(transcripts, [['preview', false]]);
@@ -54,7 +58,7 @@ test('previews cumulative audio and only finalizes the completed recording', asy
   recorder!.chunk('third-');
   assert.equal(requested.length, 2, 'at most one partial request in flight');
   voice.stop();
-  assert.deepEqual(await Promise.all(requested), ['first-', 'first-second-', 'first-second-third-last']);
+  assert.deepEqual(await Promise.all(requested), [firstPreview, `${firstPreview}second-`, `${firstPreview}second-third-last`]);
 
   responses[2]!(Response.json({ text: 'final' }));
   responses[1]!(Response.json({ text: 'stale' }));
