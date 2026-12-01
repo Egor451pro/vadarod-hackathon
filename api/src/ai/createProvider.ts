@@ -2,12 +2,15 @@ import type { Config } from '../config.js';
 import { DemoAiProvider } from './demo.js';
 import type { AiProvider } from './interface.js';
 import { DeepSeekAiProvider } from './deepseek.js';
+import { OpenAiCompatibleProvider } from './openai.js';
 
 /**
- * Factory for chat/agent AI. Real HTTP LLM providers plug in here later
+ * Factory for chat/agent AI. Real HTTP LLM providers plug in here
  * behind the same AiProvider interface; Voice STT/TTS stays outside this path.
  */
-export function createAiProvider(cfg: Pick<Config, 'AI_PROVIDER' | 'DEEPSEEK_API_KEY'>): AiProvider {
+export function createAiProvider(
+  cfg: Pick<Config, 'AI_PROVIDER' | 'DEEPSEEK_API_KEY' | 'AI_BASE_URL' | 'AI_API_KEY' | 'AI_MODEL'>,
+): AiProvider {
   const name = (cfg.AI_PROVIDER || 'demo').toLowerCase().trim();
 
   switch (name) {
@@ -16,6 +19,17 @@ export function createAiProvider(cfg: Pick<Config, 'AI_PROVIDER' | 'DEEPSEEK_API
     case 'deepseek':
       if (!cfg.DEEPSEEK_API_KEY) throw new Error('DEEPSEEK_API_KEY is required for DeepSeek');
       return new DeepSeekAiProvider(cfg.DEEPSEEK_API_KEY);
+    case 'openai':
+    case 'aiai':
+      if (cfg.AI_BASE_URL && cfg.AI_API_KEY) {
+        return new OpenAiCompatibleProvider(
+          cfg.AI_BASE_URL,
+          cfg.AI_API_KEY,
+          cfg.AI_MODEL || 'deepseek-v4-pro',
+        );
+      }
+      console.warn('[ai] AI_BASE_URL or AI_API_KEY missing, falling back to demo provider.');
+      return new DemoAiProvider();
     default:
       console.warn(
         `[ai] Unknown AI_PROVIDER="${cfg.AI_PROVIDER}", falling back to demo. ` +
