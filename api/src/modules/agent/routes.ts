@@ -9,6 +9,7 @@ import { writeAudit } from '../../audit.js';
 import { createAiProvider } from '../../ai/createProvider.js';
 import { documentStatusIds, type AgentUiBlock } from '@vadarod/shared';
 import { config } from '../../config.js';
+import { extractDemoBankFault } from '../../ai/nlu.js';
 import { createHash } from 'node:crypto';
 import { assertDemoOtp, rejectSignableDocument, signDocumentToAccepted } from '../bank/sign.js';
 
@@ -203,6 +204,7 @@ export async function registerAgentRoutes(app: FastifyInstance) {
       const parsed = bodySchema.safeParse(request.body);
       if (!parsed.success) throw new ApiError('BAD_REQUEST', 'Поле text обязательно');
       const { text } = parsed.data;
+      const faultQuery = config.DEMO_MODE ? extractDemoBankFault(text) : undefined;
 
       // Save user message
       await db.insert(agentMessages).values({
@@ -284,6 +286,7 @@ export async function registerAgentRoutes(app: FastifyInstance) {
         .limit(20);
 
       const aiCtx = {
+        simulateBankError: faultQuery === undefined ? undefined : 500,
         clientId: request.clientId,
         sessionId: id,
         history: history.map((m) => ({
@@ -294,7 +297,7 @@ export async function registerAgentRoutes(app: FastifyInstance) {
         pendingAction: session.pendingAction,
       };
 
-      const aiResp = await aiProvider.respond(aiCtx, text);
+      const aiResp = await aiProvider.respond(aiCtx, faultQuery ?? text);
 
       // Save assistant message
       const [assistantMsg] = await db

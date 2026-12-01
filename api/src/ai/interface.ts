@@ -20,6 +20,7 @@ export interface AiContext {
   history: AiMessage[];
   pendingDocumentId?: number | null;
   pendingAction?: string | null;
+  simulateBankError?: number;
 }
 
 export interface AiProvider {

@@ -20,6 +20,8 @@ import {
   signDocumentToAccepted,
   withNextDocumentId,
 } from './sign.js';
+import { config } from '../../config.js';
+import { validatePaymentAttributes } from './payment-validation.js';
 
 function idempHash(body: unknown): string {
   return createHash('sha256').update(JSON.stringify(body)).digest('hex');
@@ -39,6 +41,13 @@ async function withRequestId(request: Parameters<typeof requireRequestId>[0]) {
 export async function registerBankRoutes(app: FastifyInstance) {
   const auth = requireAuth;
   const reqId = withRequestId;
+  async function simulateReadFailure(request: Parameters<typeof requireRequestId>[0]) {
+    if (config.DEMO_MODE && request.headers['x-demo-bank-error'] === '500') {
+      const error = new ApiError('UPSTREAM_ERROR', 'Симуляция ошибки банковского API');
+      error.statusCode = 500;
+      throw error;
+    }
+  }
 
   // ── GET /clients/:id ─────────────────────────────────────────────────────
   app.get(
@@ -130,7 +139,7 @@ export async function registerBankRoutes(app: FastifyInstance) {
   // ── GET /clients/:id/documents ───────────────────────────────────────────
   app.get(
     '/clients/:id/documents',
-    { preHandler: [auth, reqId] },
+    { preHandler: [auth, reqId, simulateReadFailure] },
     async (request, reply) => {
       const id = Number((request.params as { id: string }).id);
       assertOwner(request.clientId, id);
@@ -287,6 +296,10 @@ export async function registerBankRoutes(app: FastifyInstance) {
       const body = parsed.data;
 
       const update: Partial<typeof documents.$inferInsert> = {};
+      if (rows[0].docType === 'PAYDOCBY' && (body.attributes || body.statusId === 17010)) {
+        const attributes = body.attributes ?? (rows[0].attributes as { enumName: string; value: string }[]);
+        validatePaymentAttributes(attributes, body.statusId === 17010 || rows[0].statusId === 17010);
+      }
       if (body.attributes !== undefined) update.attributes = body.attributes;
       if (body.statusId === 17010) {
         // Only draft (0) or already-ready (17010) can become «Готов к подписанию».
@@ -464,7 +477,7 @@ export async function registerBankRoutes(app: FastifyInstance) {
   // ── GET /accounts/:accountNumber/balance ─────────────────────────────────
   app.get(
     '/accounts/:accountNumber/balance',
-    { preHandler: [auth, reqId] },
+    { preHandler: [auth, reqId, simulateReadFailure] },
     async (request, reply) => {
       const { accountNumber } = request.params as { accountNumber: string };
 

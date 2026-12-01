@@ -26,6 +26,7 @@ export function httpStatusForCode(code: ErrorCode): number {
     DOCUMENT_WRONG_STATUS: 409,
     AMBIGUOUS_COUNTERPARTY: 409,
     OTP_INVALID: 422,
+    VALIDATION_ERROR: 422,
     UPSTREAM_ERROR: 502,
     INTERNAL: 500,
   };
@@ -37,6 +38,7 @@ export const RU: Record<ErrorCode, string> = {
   FORBIDDEN: 'Доступ запрещён',
   NOT_FOUND: 'Ресурс не найден',
   BAD_REQUEST: 'Некорректный запрос',
+  VALIDATION_ERROR: 'Ошибка валидации параметров',
   CONFIRMATION_REQUIRED: 'Подтвердите платёж, прежде чем подписывать и отправлять',
   OTP_INVALID: 'Неверный одноразовый код',
   IDEMPOTENCY_KEY_REQUIRED: 'Требуется заголовок X-Idempotency-Key',

@@ -1,7 +1,8 @@
 import type { AiContext, AiMessage, AiProvider, AiResponse } from './interface.js';
 import { DemoAiProvider, type Intent } from './demo.js';
+import { detectIntent } from './nlu.js';
 
-const intents: Intent[] = ['balance', 'search_ops', 'expenses', 'repeat_payment', 'forecast', 'cashflow', 'explain', 'clarify'];
+const intents: Intent[] = ['balance', 'search_ops', 'expenses', 'repeat_payment', 'create_payment', 'forecast', 'cashflow', 'explain', 'clarify'];
 
 export async function classifyIntent(
   apiKey: string,
@@ -20,7 +21,7 @@ export async function classifyIntent(
       max_tokens: 128,
       response_format: { type: 'json_object' },
       messages: [
-        { role: 'system', content: 'Определи намерение банковского запроса. Верни JSON с полем intent. Допустимые значения: balance, search_ops, expenses, repeat_payment, forecast, cashflow, explain, clarify. Не выполняй операции. При неоднозначности выбери clarify.' },
+        { role: 'system', content: 'Определи намерение банковского запроса. Верни JSON с полем intent. Допустимые значения: balance, search_ops, expenses, repeat_payment, create_payment, forecast, cashflow, explain, clarify. Не выполняй операции. При неоднозначности выбери clarify.' },
         ...history.slice(-6).filter((message) => message.role !== 'system').map((message) => ({ role: message.role, content: message.text })),
         { role: 'user', content: text },
       ],
@@ -52,6 +53,10 @@ export class DeepSeekAiProvider implements AiProvider {
   }
 
   async respond(ctx: AiContext, text: string): Promise<AiResponse> {
+    const localIntent = detectIntent(text);
+    if (ctx.simulateBankError === 500 || localIntent === 'create_payment') {
+      return this.demo.respond(ctx, text, localIntent);
+    }
     try {
       const history = ctx.history.slice(0, -1);
       const intent = await classifyIntent(this.apiKey, text, history);

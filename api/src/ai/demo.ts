@@ -1,45 +1,75 @@
 /**
  * Demo AI provider — fully rule-based, no external API calls.
- * Implements all intents required for the hackathon MVP.
+ * Implements all intents, validation, and error/ambiguity handling for the hackathon MVP.
  */
 import { randomUUID } from 'node:crypto';
-import { and, desc, eq } from 'drizzle-orm';
-import { db } from '../db/client.js';
-import { accounts, counterparties, documents, scheduledInflows, scheduledPayments } from '../db/schema.js';
 import type { AiContext, AiProvider, AiResponse } from './interface.js';
 import type { AgentUiBlock } from '@vadarod/shared';
 import { buildCashflowCalendar, extractRehearsalFromText } from '../modules/agent/cashflow.js';
-import { withNextDocumentId } from '../modules/bank/sign.js';
+import {
+  BankUpstreamError,
+  createDrizzleBankDataSource,
+  type BankCounterpartyRecord,
+  type BankDataSource,
+  type BankDocumentAttr,
+  type BankDocumentRecord,
+} from './bankData.js';
+import {
+  detectIntent,
+  docDateToIso,
+  extractAmount,
+  extractCounterpartyHint,
+  extractDateRange,
+  extractPaymentParams,
+  matchesCounterparty,
+} from './nlu.js';
 
 export type Intent =
   | 'balance'
   | 'search_ops'
   | 'expenses'
   | 'repeat_payment'
+  | 'create_payment'
   | 'forecast'
   | 'cashflow'
   | 'explain'
   | 'clarify';
 
-function detectIntent(text: string): Intent {
-  const t = text.toLowerCase();
-  if (/баланс|остаток|сколько.*(на счет|на счёт|денег|средств)/.test(t)) return 'balance';
-  if (/повтор|оплати как|снова|повторить|ещё раз|еще раз/.test(t)) return 'repeat_payment';
-  if (/календар|репетиц|что будет если|если заплачу|cashflow|кэш|кеш/.test(t)) return 'cashflow';
-  if (/прогноз|план.*платеж|предстоит|кассов|разрыв/.test(t)) return 'forecast';
-  if (/почему|объясни|как так|откуда|источник/.test(t)) return 'explain';
-  if (/расход|трат|по контрагент|диаграмм|статистик/.test(t)) return 'expenses';
-  if (
-    /найти|найди|покажи|операц|платеж|платёж|перевод|список|история/.test(t)
-  )
-    return 'search_ops';
-  return 'clarify';
+type CounterpartySelection =
+  | { kind: 'repeat'; sourceId: number; account?: string }
+  | { kind: 'new'; amount: number; purpose?: string; account: string };
+
+function getAttr(attrs: BankDocumentAttr[], key: string): string {
+  return attrs.find((a) => a.enumName === key)?.value ?? '';
 }
 
-function extractCounterpartyHint(text: string): string | undefined {
-  // Try to find a company name after "от", "в", "для", "контрагент", "на"
-  const m = text.match(/(?:контрагент|компани[яи]|от|для|в)\s+([А-Яа-яЁёA-Za-z\s]+)/u);
-  return m?.[1]?.trim().split(/\s+/).slice(0, 3).join(' ');
+function deduplicateAccounts<T extends { iban: string }>(accs: T[]): T[] {
+  const seen = new Set<string>();
+  return accs.filter((a) => {
+    if (seen.has(a.iban)) return false;
+    seen.add(a.iban);
+    return true;
+  });
+}
+
+function parsePendingRecipientSelection(
+  pendingAction: string | null | undefined,
+  account?: string,
+): CounterpartySelection | null {
+  if (!pendingAction) return null;
+  const repeat = /^recipient:(?:repeat:)?(\d+):/.exec(pendingAction);
+  if (repeat) {
+    return { kind: 'repeat', sourceId: Number(repeat[1]), account };
+  }
+  const create = /^recipient:new:([^:]+):([^:]*):/.exec(pendingAction);
+  if (create && account) {
+    const amount = Number(create[1]);
+    const purpose = create[2] ? Buffer.from(create[2], 'base64url').toString('utf8') : undefined;
+    if (Number.isFinite(amount) && amount > 0) {
+      return { kind: 'new', amount, purpose, account };
+    }
+  }
+  return null;
 }
 
 function withWhyButton(blocks: AgentUiBlock[]): AgentUiBlock[] {
@@ -61,21 +91,37 @@ function withWhyButton(blocks: AgentUiBlock[]): AgentUiBlock[] {
 }
 
 export class DemoAiProvider implements AiProvider {
+  private readonly bank: BankDataSource;
+
+  constructor(bank?: BankDataSource) {
+    this.bank = bank ?? createDrizzleBankDataSource();
+  }
+
+  private async callBank<T>(
+    ctx: AiContext,
+    operation: string,
+    fn: () => Promise<T>,
+  ): Promise<T> {
+    if (ctx.simulateBankError && ctx.simulateBankError >= 500) {
+      throw new BankUpstreamError(ctx.simulateBankError, operation);
+    }
+    return fn();
+  }
+
   async proactiveOpen(ctx: AiContext): Promise<AiResponse> {
     const steps: string[] = ['Проактивный осмотр сессии'];
 
-    const accs = await db.select().from(accounts).where(eq(accounts.clientId, ctx.clientId));
-    const seen = new Set<string>();
-    const unique = accs.filter((a) => {
-      if (seen.has(a.iban)) return false;
-      seen.add(a.iban);
-      return true;
-    });
+    const accs = await this.callBank(ctx, 'GET /api/v1/clients/{id}', () =>
+      this.bank.getAccounts(ctx.clientId),
+    );
+    const unique = deduplicateAccounts(accs);
     const balance = unique.reduce((s, a) => s + parseFloat(a.balance), 0);
 
     const [scheduled, cps] = await Promise.all([
-      db.select().from(scheduledPayments).where(eq(scheduledPayments.clientId, ctx.clientId)),
-      db.select().from(counterparties).where(eq(counterparties.clientId, ctx.clientId)),
+      this.bank.getScheduledPayments(ctx.clientId),
+      this.callBank(ctx, 'GET /api/v1/clients/{id}/counterparties', () =>
+        this.bank.getCounterparties(ctx.clientId),
+      ),
     ]);
 
     const totalPlanned = scheduled.reduce((s, p) => s + parseFloat(p.amount), 0);
@@ -177,42 +223,96 @@ export class DemoAiProvider implements AiProvider {
   }
 
   async respond(ctx: AiContext, userMessage: string, requestedIntent?: Intent): Promise<AiResponse> {
-    const intent = requestedIntent ?? detectIntent(userMessage);
     const steps: string[] = [];
+    const effectiveCtx = ctx;
+    const intent = requestedIntent ?? detectIntent(userMessage);
 
     try {
-      const selection = /^recipient:(\d+):/.exec(ctx.pendingAction ?? '');
-      const account = /^(?:выбираю сч[её]т\s+)?([a-z]{2}(?:\s*[a-z0-9]){26})[.!]?$/iu.exec(userMessage.trim())?.[1]
-        ?.replace(/\s/g, '').toUpperCase();
-      if (selection && account) {
-        return await this.handleRepeatPayment(ctx, userMessage, steps, {
-          sourceId: Number(selection[1]),
+      const account = /^(?:выбираю сч[её]т\s+)?([a-z]{2}(?:\s*[a-z0-9]){26})[.!]?$/iu
+        .exec(userMessage.trim())?.[1]
+        ?.replace(/\s/g, '')
+        .toUpperCase();
+      const selection = parsePendingRecipientSelection(effectiveCtx.pendingAction, account);
+      if (selection?.kind === 'repeat' && account) {
+        return await this.handleRepeatPayment(effectiveCtx, userMessage, steps, {
+          sourceId: selection.sourceId,
           account,
         });
       }
+      if (selection?.kind === 'new') {
+        return await this.handleCreatePayment(effectiveCtx, userMessage, steps, selection);
+      }
+
       switch (intent) {
         case 'balance':
-          return await this.handleBalance(ctx, steps);
+          return await this.handleBalance(effectiveCtx, steps);
         case 'search_ops':
-          return await this.handleSearchOps(ctx, userMessage, steps);
+          return await this.handleSearchOps(effectiveCtx, userMessage, steps);
         case 'expenses':
-          return await this.handleExpenses(ctx, steps);
+          return await this.handleExpenses(effectiveCtx, steps);
         case 'repeat_payment': {
           const operation = /^повтори плат[её]ж по операции №(\d+)$/iu.exec(userMessage.trim());
-          return await this.handleRepeatPayment(ctx, userMessage, steps,
+          return await this.handleRepeatPayment(
+            effectiveCtx,
+            userMessage,
+            steps,
             operation ? { sourceId: Number(operation[1]) } : undefined,
           );
         }
+        case 'create_payment':
+          return await this.handleCreatePayment(effectiveCtx, userMessage, steps);
         case 'forecast':
-          return await this.handleForecast(ctx, steps);
+          return await this.handleForecast(effectiveCtx, steps);
         case 'cashflow':
-          return await this.handleCashflow(ctx, userMessage, steps);
+          return await this.handleCashflow(effectiveCtx, userMessage, steps);
         case 'explain':
-          return await this.handleExplain(ctx, steps);
+          return await this.handleExplain(effectiveCtx, steps);
         default:
           return this.handleClarify(userMessage, steps);
       }
-    } catch {
+    } catch (err) {
+      if (err instanceof BankUpstreamError) {
+        steps.push(`Ошибка банковского API (${err.statusCode}) на шаге: ${err.operation}`);
+        steps.push('Операция остановлена, черновики и переводы не создавались');
+        return {
+          text:
+            `Не удалось выполнить запрос: банковский сервис временно вернул ошибку ${err.statusCode} ` +
+            `(${err.operation}). Деньги и черновики не затронуты — попробуйте повторить или выберите другое действие.`,
+          blocks: [
+            {
+              type: 'text',
+              text: `Причина: внешний/банковский эндпоинт ${err.operation} ответил статусом ${err.statusCode}.`,
+            },
+            {
+              type: 'actions',
+              title: 'Что можно сделать дальше',
+              buttons: [
+                {
+                  id: 'message:Покажи баланс',
+                  label: 'Проверить баланс',
+                  style: 'primary',
+                  action: { type: 'message', text: 'Покажи баланс' },
+                },
+                {
+                  id: 'message:Покажи все операции',
+                  label: 'Показать операции',
+                  style: 'secondary',
+                  action: { type: 'message', text: 'Покажи все операции' },
+                },
+                {
+                  id: 'message:Сделай прогноз',
+                  label: 'Финансовый прогноз',
+                  style: 'secondary',
+                  action: { type: 'message', text: 'Сделай прогноз' },
+                },
+              ],
+            },
+          ],
+          intent: 'error',
+          explainSteps: steps,
+        };
+      }
+
       steps.push('Не удалось получить данные для ответа');
       return {
         text: 'Не удалось обработать запрос из‑за ошибки на стороне сервиса. Уточните формулировку или выберите действие ниже — баланс и список операций обычно помогают продолжить.',
@@ -236,6 +336,7 @@ export class DemoAiProvider implements AiProvider {
             ],
           },
         ],
+        intent: 'error',
         explainSteps: steps,
       };
     }
@@ -243,10 +344,9 @@ export class DemoAiProvider implements AiProvider {
 
   private async handleBalance(ctx: AiContext, steps: string[]): Promise<AiResponse> {
     steps.push(`Запрос баланса счетов клиента ${ctx.clientId}`);
-    const accs = await db
-      .select()
-      .from(accounts)
-      .where(eq(accounts.clientId, ctx.clientId));
+    const accs = await this.callBank(ctx, 'GET /api/v1/accounts/{accountNumber}/balance', () =>
+      this.bank.getAccounts(ctx.clientId),
+    );
 
     if (!accs.length) {
       return {
@@ -256,14 +356,7 @@ export class DemoAiProvider implements AiProvider {
       };
     }
 
-    // Deduplicate by IBAN (keep only client's own rows)
-    const seen = new Set<string>();
-    const unique = accs.filter((a) => {
-      if (seen.has(a.iban)) return false;
-      seen.add(a.iban);
-      return true;
-    });
-
+    const unique = deduplicateAccounts(accs);
     steps.push(`Найдено счетов: ${unique.length}`);
     const total = unique.reduce((s, a) => s + parseFloat(a.balance), 0);
 
@@ -303,51 +396,61 @@ export class DemoAiProvider implements AiProvider {
     userMessage: string,
     steps: string[],
   ): Promise<AiResponse> {
-    steps.push('Поиск операций по фильтрам');
-    const hint = extractCounterpartyHint(userMessage);
-    if (hint) steps.push(`Контрагент из запроса: «${hint}»`);
+    if (/^(?:покажи|список|справочник)\s+контрагент/iu.test(userMessage.trim())) {
+      steps.push('Запрос справочника контрагентов');
+      const cps = await this.callBank(ctx, 'GET /api/v1/clients/{id}/counterparties', () =>
+        this.bank.getCounterparties(ctx.clientId),
+      );
+      if (!cps.length) {
+        return {
+          text: 'В справочнике пока нет контрагентов.',
+          blocks: [{ type: 'text', text: 'Контрагенты не найдены.' }],
+          intent: 'search_ops',
+          explainSteps: steps,
+        };
+      }
+      return {
+        text: `В справочнике найдено контрагентов: ${cps.length}.`,
+        blocks: [{ type: 'counterparties', items: mapCounterparties(cps) }],
+        intent: 'search_ops',
+        explainSteps: steps,
+      };
+    }
 
-    const rows = await db
-      .select()
-      .from(documents)
-      .where(and(eq(documents.clientId, ctx.clientId), eq(documents.statusId, 17041)))
-      .orderBy(desc(documents.id))
-      .limit(10);
+    steps.push('Поиск операций через bank mock API');
+    const dateRange = extractDateRange(userMessage);
+    const hint = extractCounterpartyHint(userMessage);
+    if (hint) steps.push(`Фильтр по контрагенту: «${hint}»`);
+    if (dateRange) steps.push(`Фильтр по периоду: ${dateRange.label}`);
+
+    const rows = await this.callBank(ctx, 'GET /api/v1/clients/{id}/documents', () =>
+      this.bank.getDocuments(ctx.clientId, { statusId: 17041, limit: 100 }),
+    );
 
     if (hint) {
-      const cps = await db
-        .select()
-        .from(counterparties)
-        .where(eq(counterparties.clientId, ctx.clientId));
-      const cpMatches = cps.filter((c) => c.name.toLowerCase().includes(hint.toLowerCase()));
-      if (cpMatches.length > 1) {
-        steps.push(`Неоднозначный контрагент «${hint}»: ${cpMatches.length} записей`);
+      const cps = await this.callBank(ctx, 'GET /api/v1/clients/{id}/counterparties', () =>
+        this.bank.getCounterparties(ctx.clientId),
+      );
+      const cpMatches = cps.filter((c) => matchesCounterparty(c.name, hint));
+      const distinctNames = new Set(cpMatches.map((c) => c.name.toLowerCase()));
+      if (distinctNames.size > 1) {
+        steps.push(`Неоднозначный контрагент «${hint}»: найдено ${distinctNames.size} разных организаций`);
         return {
-          text: `Контрагент «${hint}» неоднозначен. Уточните название или счёт.`,
+          text: `Запрос по контрагенту «${hint}» неоднозначен. Уточните название или выберите контрагента из списка.`,
           blocks: [
-            {
-              type: 'counterparties',
-              items: cpMatches.map((c) => ({
-                counterparty_id: c.id,
-                name: c.name,
-                unp: c.unp,
-                account: c.account,
-                bank: c.bank,
-                bic: c.bic,
-              })),
-            },
+            { type: 'counterparties', items: mapCounterparties(cpMatches) },
             {
               type: 'actions',
               title: 'Уточнение',
               buttons: [
                 {
                   id: 'message:Покажи все операции',
-                  label: 'Показать все',
+                  label: 'Показать все операции',
                   style: 'secondary',
                   action: { type: 'message', text: 'Покажи все операции' },
                 },
                 {
-                  id: 'message:Расходы',
+                  id: 'message:Покажи расходы',
                   label: 'Расходы по контрагентам',
                   style: 'primary',
                   action: { type: 'message', text: 'Покажи расходы' },
@@ -363,57 +466,67 @@ export class DemoAiProvider implements AiProvider {
 
     let result = rows;
     if (hint) {
-      result = rows.filter((d) => {
-        const attrs = d.attributes as Array<{ enumName: string; value: string }>;
-        const cntr = attrs.find((a) => a.enumName === 'COMMON_COLUMNS_CONTRAGENT')?.value ?? '';
-        return cntr.toLowerCase().includes(hint.toLowerCase());
+      result = result.filter((d) => matchesCounterparty(getAttr(d.attributes, 'COMMON_COLUMNS_CONTRAGENT'), hint));
+    }
+    if (dateRange) {
+      result = result.filter((d) => {
+        const iso = docDateToIso(getAttr(d.attributes, 'COMMON_COLUMNS_DOC_DATE'));
+        if (!iso) return false;
+        if (dateRange.from && iso < dateRange.from) return false;
+        if (dateRange.to && iso > dateRange.to) return false;
+        return true;
       });
-      if (!result.length) {
-        steps.push(`По контрагенту «${hint}» операций нет`);
-        return {
-          text:
-            `По контрагенту «${hint}» исполненных операций не нашлось. ` +
-            'Можно расширить поиск без фильтра или проверить баланс — иногда платежи ещё в статусе черновика.',
-          blocks: [
-            { type: 'text', text: 'Пустой результат. Выберите следующий шаг.' },
-            {
-              type: 'actions',
-              buttons: [
-                {
-                  id: 'message:Покажи все операции',
-                  label: 'Показать все',
-                  style: 'primary',
-                  action: { type: 'message', text: 'Покажи все операции' },
-                },
-                {
-                  id: 'message:Покажи баланс',
-                  label: 'Баланс',
-                  style: 'secondary',
-                  action: { type: 'message', text: 'Покажи баланс' },
-                },
-              ],
-            },
-          ],
-          intent: 'search_ops',
-          explainSteps: steps,
-        };
-      }
     }
 
     if (!result.length) {
+      const filterDesc = [
+        hint ? `контрагент «${hint}»` : null,
+        dateRange ? `период ${dateRange.label}` : null,
+      ]
+        .filter(Boolean)
+        .join(', ');
+      steps.push(
+        filterDesc
+          ? `По фильтрам (${filterDesc}) исполненных операций не найдено`
+          : 'Исполненных операций не найдено',
+      );
       return {
-        text:
-          'Исполненных операций по выбранным фильтрам пока нет. ' +
-          'Можно снять фильтр и показать все платежи или сразу проверить баланс.',
+        text: filterDesc
+          ? `По параметрам (${filterDesc}) операции не найдены. Попробуйте изменить контрагента, расширить период или посмотреть все операции.`
+          : 'Исполненные операции не найдены.',
         blocks: [
-          { type: 'text', text: 'Пустая выборка исполненных платежей.' },
+          {
+            type: 'text',
+            text: filterDesc
+              ? `Применённые фильтры: ${filterDesc}. Предлагаю сбросить фильтр или выбрать другой период.`
+              : 'Нет исполненных платежей.',
+          },
           {
             type: 'actions',
+            title: 'Изменить параметры поиска',
             buttons: [
               {
-                id: 'message:Покажи баланс',
-                label: 'Показать баланс',
+                id: 'message:Покажи все операции',
+                label: 'Показать все операции',
                 style: 'primary',
+                action: { type: 'message', text: 'Покажи все операции' },
+              },
+              {
+                id: 'message:Покажи операции за ноябрь',
+                label: 'Операции за ноябрь',
+                style: 'secondary',
+                action: { type: 'message', text: 'Покажи операции за ноябрь' },
+              },
+              {
+                id: 'message:Покажи контрагентов',
+                label: 'Список контрагентов',
+                style: 'secondary',
+                action: { type: 'message', text: 'Покажи контрагентов' },
+              },
+              {
+                id: 'message:Покажи баланс',
+                label: 'Баланс',
+                style: 'secondary',
                 action: { type: 'message', text: 'Покажи баланс' },
               },
             ],
@@ -424,20 +537,17 @@ export class DemoAiProvider implements AiProvider {
       };
     }
 
-    steps.push(`Найдено операций: ${result.length}`);
+    const limited = result.slice(0, 10);
+    steps.push(`Найдено операций: ${limited.length}`);
 
-    const items = result.map((d) => {
-      const attrs = d.attributes as Array<{ enumName: string; value: string }>;
-      const get = (k: string) => attrs.find((a) => a.enumName === k)?.value;
-      return {
-        id: d.id,
-        date: get('COMMON_COLUMNS_DOC_DATE'),
-        amount: get('COMMON_COLUMNS_AMOUNT'),
-        counterparty: get('COMMON_COLUMNS_CONTRAGENT'),
-        purpose: get('PAYMENT_PURPOSE'),
-        source: 'bank.mock/documents',
-      };
-    });
+    const items = limited.map((d) => ({
+      id: d.id,
+      date: getAttr(d.attributes, 'COMMON_COLUMNS_DOC_DATE') || undefined,
+      amount: getAttr(d.attributes, 'COMMON_COLUMNS_AMOUNT') || undefined,
+      counterparty: getAttr(d.attributes, 'COMMON_COLUMNS_CONTRAGENT') || undefined,
+      purpose: getAttr(d.attributes, 'PAYMENT_PURPOSE') || undefined,
+      source: 'bank.mock/documents',
+    }));
 
     const byCp = new Map<string, number>();
     for (const item of items) {
@@ -450,7 +560,7 @@ export class DemoAiProvider implements AiProvider {
       .map(([label, value]) => ({ label: label.slice(0, 18), value }));
 
     const blocks: AgentUiBlock[] = [
-      { type: 'operations', title: 'Последние операции', items },
+      { type: 'operations', title: 'Найденные операции', items },
     ];
     if (chartSeries.length) {
       blocks.push({
@@ -461,7 +571,7 @@ export class DemoAiProvider implements AiProvider {
         series: chartSeries,
       });
     }
-    const repeatRequest = `Повтори платёж по операции №${result[0]!.id}`;
+    const repeatRequest = `Повтори платёж по операции №${limited[0]!.id}`;
     blocks.push({
       type: 'actions',
       buttons: [
@@ -493,12 +603,9 @@ export class DemoAiProvider implements AiProvider {
 
   private async handleExpenses(ctx: AiContext, steps: string[]): Promise<AiResponse> {
     steps.push('Агрегация расходов PAYDOCBY');
-    const rows = await db
-      .select()
-      .from(documents)
-      .where(and(eq(documents.clientId, ctx.clientId), eq(documents.statusId, 17041)))
-      .orderBy(desc(documents.id))
-      .limit(40);
+    const rows = await this.callBank(ctx, 'GET /api/v1/clients/{id}/documents', () =>
+      this.bank.getDocuments(ctx.clientId, { statusId: 17041, limit: 40 }),
+    );
 
     if (!rows.length) {
       return {
@@ -523,18 +630,14 @@ export class DemoAiProvider implements AiProvider {
       };
     }
 
-    const items = rows.map((d) => {
-      const attrs = d.attributes as Array<{ enumName: string; value: string }>;
-      const get = (k: string) => attrs.find((a) => a.enumName === k)?.value;
-      return {
-        id: d.id,
-        date: get('COMMON_COLUMNS_DOC_DATE'),
-        amount: get('COMMON_COLUMNS_AMOUNT'),
-        counterparty: get('COMMON_COLUMNS_CONTRAGENT'),
-        purpose: get('PAYMENT_PURPOSE'),
-        source: 'bank.mock/documents',
-      };
-    });
+    const items = rows.map((d) => ({
+      id: d.id,
+      date: getAttr(d.attributes, 'COMMON_COLUMNS_DOC_DATE') || undefined,
+      amount: getAttr(d.attributes, 'COMMON_COLUMNS_AMOUNT') || undefined,
+      counterparty: getAttr(d.attributes, 'COMMON_COLUMNS_CONTRAGENT') || undefined,
+      purpose: getAttr(d.attributes, 'PAYMENT_PURPOSE') || undefined,
+      source: 'bank.mock/documents',
+    }));
 
     const byCp = new Map<string, number>();
     const byDay = new Map<string, number>();
@@ -598,59 +701,404 @@ export class DemoAiProvider implements AiProvider {
     };
   }
 
+  private async handleCreatePayment(
+    ctx: AiContext,
+    userMessage: string,
+    steps: string[],
+    selection?: { amount: number; purpose?: string; account: string },
+  ): Promise<AiResponse> {
+    steps.push('Разбор параметров нового платежа');
+
+    if (selection) {
+      const cps = await this.callBank(ctx, 'GET /api/v1/clients/{id}/counterparties', () =>
+        this.bank.getCounterparties(ctx.clientId),
+      );
+      const recipient = cps.find((c) => c.account === selection.account);
+      if (!recipient) {
+        return {
+          text: 'Этот счёт не входит в список получателя. Выберите один из предложенных счетов.',
+          blocks: [],
+          intent: 'create_payment',
+          explainSteps: steps,
+        };
+      }
+      steps.push(`Выбран счёт получателя ${recipient.name}, оканчивающийся на ${recipient.account.slice(-4)}`);
+      return this.buildNewDraftResponse(ctx, steps, {
+        recipient,
+        amount: selection.amount,
+        purpose: selection.purpose,
+      });
+    }
+
+    const parsed = extractPaymentParams(userMessage);
+
+    if (parsed.amount !== null && (!Number.isFinite(parsed.amount) || parsed.amount <= 0)) {
+      steps.push(`Ошибка валидации: некорректная сумма ${parsed.amountRaw ?? parsed.amount} (требуется > 0)`);
+      return {
+        text: `Сумма платежа должна быть больше нуля (указано: ${parsed.amountRaw ?? parsed.amount}). Укажите положительную сумму в BYN, например: «Переведи ООО Альфа 500 BYN».`,
+        blocks: [
+          {
+            type: 'text',
+            text: 'Черновик платежа не создан: отрицательная или нулевая сумма запрещена правилами банка.',
+          },
+          {
+            type: 'actions',
+            title: 'Как исправить',
+            buttons: [
+              {
+                id: 'message:Повтори последний платёж',
+                label: 'Повторить последний платёж',
+                style: 'primary',
+                action: { type: 'message', text: 'Повтори последний платёж' },
+              },
+              {
+                id: 'message:Покажи контрагентов',
+                label: 'Список контрагентов',
+                style: 'secondary',
+                action: { type: 'message', text: 'Покажи контрагентов' },
+              },
+            ],
+          },
+        ],
+        intent: 'create_payment',
+        explainSteps: steps,
+      };
+    }
+
+    if (!parsed.recipientHint && parsed.amount === null) {
+      steps.push('Запрос неоднозначный: отсутствуют получатель и сумма платежа');
+      steps.push('Задан уточняющий вопрос перед подготовкой черновика');
+      return {
+        text: 'Укажите получателя и сумму платежа (например: «Переведи ООО Альфа 500 BYN за услуги») — без этих данных я не смогу подготовить платёж.',
+        blocks: [
+          {
+            type: 'actions',
+            title: 'Быстрые варианты',
+            buttons: [
+              {
+                id: 'message:Покажи контрагентов',
+                label: 'Выбрать из контрагентов',
+                style: 'primary',
+                action: { type: 'message', text: 'Покажи контрагентов' },
+              },
+              {
+                id: 'message:Повтори последний платёж',
+                label: 'Повторить последний платёж',
+                style: 'secondary',
+                action: { type: 'message', text: 'Повтори последний платёж' },
+              },
+              {
+                id: 'message:Покажи баланс',
+                label: 'Проверить баланс',
+                style: 'secondary',
+                action: { type: 'message', text: 'Покажи баланс' },
+              },
+            ],
+          },
+        ],
+        intent: 'create_payment',
+        explainSteps: steps,
+      };
+    }
+
+    if (parsed.recipientHint && parsed.amount === null) {
+      steps.push(`Получатель указан («${parsed.recipientHint}»), сумма отсутствует — запрошено уточнение`);
+      return {
+        text: `Укажите сумму платежа в BYN для получателя «${parsed.recipientHint}» — без суммы я не смогу подготовить черновик.`,
+        blocks: [
+          {
+            type: 'actions',
+            buttons: [
+              {
+                id: 'message:Покажи все операции',
+                label: 'Найти прошлые платежи',
+                style: 'secondary',
+                action: { type: 'message', text: 'Покажи все операции' },
+              },
+            ],
+          },
+        ],
+        intent: 'create_payment',
+        explainSteps: steps,
+      };
+    }
+
+    const amount = parsed.amount!;
+    if (!parsed.recipientHint) {
+      steps.push(`Сумма указана (${amount.toFixed(2)} BYN), получатель отсутствует — загружен справочник контрагентов`);
+      const cps = await this.callBank(ctx, 'GET /api/v1/clients/{id}/counterparties', () =>
+        this.bank.getCounterparties(ctx.clientId),
+      );
+      const blocks: AgentUiBlock[] = [];
+      if (cps.length) {
+        blocks.push({ type: 'counterparties', items: mapCounterparties(cps) });
+      }
+      blocks.push({
+        type: 'actions',
+        buttons: [
+          {
+            id: 'message:Повтори последний платёж',
+            label: 'Повторить последний платёж',
+            style: 'secondary',
+            action: { type: 'message', text: 'Повтори последний платёж' },
+          },
+        ],
+      });
+      return {
+        text: `Укажите получателя для платежа на ${amount.toFixed(2)} BYN (например: «Переведи ООО Альфа ${amount.toFixed(2)} BYN»).`,
+        blocks,
+        intent: 'create_payment',
+        explainSteps: steps,
+      };
+    }
+
+    const hint = parsed.recipientHint;
+    steps.push(`Поиск получателя «${hint}» в справочнике контрагентов`);
+    const cps = await this.callBank(ctx, 'GET /api/v1/clients/{id}/counterparties', () =>
+      this.bank.getCounterparties(ctx.clientId),
+    );
+    const matches = cps.filter((c) => matchesCounterparty(c.name, hint));
+
+    if (!matches.length) {
+      steps.push(`Контрагент «${hint}» не найден в справочнике клиента`);
+      const blocks: AgentUiBlock[] = [];
+      if (cps.length) {
+        blocks.push({ type: 'counterparties', items: mapCounterparties(cps) });
+      }
+      blocks.push({
+        type: 'actions',
+        buttons: [
+          {
+            id: 'message:Покажи все операции',
+            label: 'Показать операции',
+            style: 'secondary',
+            action: { type: 'message', text: 'Покажи все операции' },
+          },
+        ],
+      });
+      return {
+        text: `Получатель «${hint}» не найден в справочнике контрагентов. Уточните название или выберите контрагента из списка.`,
+        blocks,
+        intent: 'create_payment',
+        explainSteps: steps,
+      };
+    }
+
+    if (matches.length > 1) {
+      steps.push(`Неоднозначный получатель «${hint}»: ${matches.length} записи в справочнике`);
+      const encodedPurpose = parsed.purpose
+        ? Buffer.from(parsed.purpose, 'utf8').toString('base64url')
+        : '';
+      const selectionId = `recipient:new:${amount.toFixed(2)}:${encodedPurpose}:${randomUUID()}`;
+      return {
+        text: `Контрагент «${matches[0]!.name}» неоднозначен (${matches.length} счёта в справочнике). Уточните счёт получателя.`,
+        blocks: [
+          {
+            type: 'counterparties',
+            selectionId,
+            items: mapCounterparties(matches),
+          },
+        ],
+        pendingAction: selectionId,
+        pendingDocumentId: null,
+        intent: 'create_payment',
+        explainSteps: steps,
+      };
+    }
+
+    return this.buildNewDraftResponse(ctx, steps, {
+      recipient: matches[0]!,
+      amount,
+      purpose: parsed.purpose,
+    });
+  }
+
+  private async buildNewDraftResponse(
+    ctx: AiContext,
+    steps: string[],
+    params: { recipient: BankCounterpartyRecord; amount: number; purpose?: string },
+  ): Promise<AiResponse> {
+    const { recipient, amount, purpose } = params;
+    const [client, accs] = await Promise.all([
+      this.callBank(ctx, 'GET /api/v1/clients/{id}', () => this.bank.getClient(ctx.clientId)),
+      this.callBank(ctx, 'GET /api/v1/accounts/{accountNumber}/balance', () =>
+        this.bank.getAccounts(ctx.clientId),
+      ),
+    ]);
+    const uniqueAccs = deduplicateAccounts(accs);
+    const payerAcc = uniqueAccs.find((a) => parseFloat(a.balance) > 0) ?? uniqueAccs[0];
+    if (!payerAcc) {
+      steps.push('У клиента нет открытых счетов для списания');
+      return {
+        text: 'У клиента нет активных расчётных счетов — подготовить черновик платежа невозможно.',
+        blocks: [{ type: 'text', text: 'Откройте или выберите расчётный счёт в системе.' }],
+        intent: 'create_payment',
+        explainSteps: steps,
+      };
+    }
+
+    const today = new Date().toLocaleDateString('ru-BY');
+    const amountStr = amount.toFixed(2);
+    const finalPurpose = purpose || 'Оплата по договору';
+    const attrs: BankDocumentAttr[] = [
+      { enumName: 'PAYMENT_TYPE', value: '1' },
+      { enumName: 'COMMON_COLUMNS_CUSTOMER_UNP', value: client?.unp ?? '' },
+      { enumName: 'COMMON_COLUMNS_CUSTOMER_ACCOUNT', value: payerAcc.iban },
+      { enumName: 'COMMON_COLUMNS_CUSTOMER_CURRENCY_CODE', value: payerAcc.currencyCode },
+      { enumName: 'COMMON_COLUMNS_DOC_DATE', value: today },
+      { enumName: 'COMMON_COLUMNS_CONTRAGENT', value: recipient.name },
+      { enumName: 'COMMON_COLUMNS_CONTRAGENT_IDENTIFICATION_NUMBER', value: recipient.unp },
+      { enumName: 'COMMON_COLUMNS_CONTRAGENT_ACCOUNT', value: recipient.account },
+      { enumName: 'COMMON_COLUMNS_CONTRAGENT_BANK_BIC', value: recipient.bic },
+      { enumName: 'CONTRAGENT_BANK_NAME', value: recipient.bank },
+      { enumName: 'COMMON_COLUMNS_CONTRAGENT_BANK_COUNTRY_CODE', value: '112' },
+      { enumName: 'COMMON_COLUMNS_AMOUNT', value: amountStr },
+      { enumName: 'PAYMENT_PURPOSE', value: finalPurpose },
+      { enumName: 'PAYMENT_URGENCY', value: '21' },
+      { enumName: 'CHARGES_TYPE', value: '1' },
+    ];
+
+    const created = await this.callBank(ctx, 'POST /api/v1/clients/{id}/documents', () =>
+      this.bank.createPaymentDraft({ clientId: ctx.clientId, attributes: attrs }),
+    );
+    steps.push(`Создан черновик документа #${created.id} (статус 17010)`);
+
+    const requisites: Record<string, string> = {
+      'Документ': String(created.id),
+      'Плательщик': client?.name ?? `Клиент ${ctx.clientId}`,
+      'Счёт плательщика': payerAcc.iban,
+      'Получатель': recipient.name,
+      'УНП получателя': recipient.unp,
+      'Счёт получателя': recipient.account,
+      'Банк получателя (BIC)': recipient.bic,
+      'Сумма': `${amountStr} BYN`,
+      'Назначение платежа': finalPurpose,
+    };
+
+    return {
+      text: 'Черновик платежа подготовлен. Проверьте реквизиты и подтвердите отправку кнопкой или словом «Да» — без confirm+OTP деньги не уйдут.',
+      blocks: [
+        {
+          type: 'payment_draft',
+          documentId: created.id,
+          requisites,
+          needsConfirmation: true,
+        },
+        {
+          type: 'confirm_prompt',
+          message: 'Подтвердите отправку платежа',
+          pendingAction: `create:${created.id}`,
+        },
+        {
+          type: 'actions',
+          title: 'Подтверждение',
+          buttons: [
+            { id: 'confirm', label: 'Да, отправить', style: 'primary', action: { type: 'confirm' } },
+            { id: 'cancel', label: 'Отмена', style: 'danger', action: { type: 'cancel' } },
+          ],
+        },
+      ],
+      pendingAction: `create:${created.id}`,
+      pendingDocumentId: created.id,
+      intent: 'create_payment',
+      explainSteps: steps,
+    };
+  }
+
   private async handleRepeatPayment(
     ctx: AiContext,
     userMessage: string,
     steps: string[],
     selection?: { sourceId: number; account?: string },
   ): Promise<AiResponse> {
+    if (!selection) {
+      const { amount, raw } = extractAmount(userMessage);
+      if (amount !== null && (!Number.isFinite(amount) || amount <= 0)) {
+        steps.push(`Ошибка валидации суммы при повторе платежа: ${raw ?? amount}`);
+        return {
+          text: `Сумма платежа должна быть больше нуля (указано: ${raw ?? amount}). Укажите положительную сумму или повторите платёж без изменения суммы.`,
+          blocks: [
+            {
+              type: 'actions',
+              buttons: [
+                {
+                  id: 'message:Повтори последний платёж',
+                  label: 'Повторить с исходной суммой',
+                  style: 'primary',
+                  action: { type: 'message', text: 'Повтори последний платёж' },
+                },
+              ],
+            },
+          ],
+          intent: 'repeat_payment',
+          explainSteps: steps,
+        };
+      }
+    }
+
     steps.push('Поиск последнего платежа для повтора');
-    const hint = extractCounterpartyHint(userMessage);
+    const hint = selection ? undefined : extractCounterpartyHint(userMessage);
 
-    const rows = await db
-      .select()
-      .from(documents)
-      .where(and(
-        eq(documents.clientId, ctx.clientId),
-        eq(documents.statusId, 17041),
-        selection ? eq(documents.id, selection.sourceId) : undefined,
-      ))
-      .orderBy(desc(documents.id))
-      .limit(20);
-
-    let source: (typeof rows)[number] | undefined = rows[0];
-    if (hint && !selection) {
-      const matched = rows.find((d) => {
-        const attrs = d.attributes as Array<{ enumName: string; value: string }>;
-        const cntr = attrs.find((a) => a.enumName === 'COMMON_COLUMNS_CONTRAGENT')?.value ?? '';
-        return cntr.toLowerCase().includes(hint.toLowerCase());
-      });
-      source = matched;
-      if (matched) steps.push(`Найден платёж по контрагенту «${hint}»: doc #${matched.id}`);
+    let source: BankDocumentRecord | undefined;
+    if (selection) {
+      source = (await this.callBank(ctx, 'GET /api/v1/clients/{id}/documents', () =>
+        this.bank.getDocumentById(ctx.clientId, selection.sourceId),
+      )) ?? undefined;
+    } else {
+      const rows = await this.callBank(ctx, 'GET /api/v1/clients/{id}/documents', () =>
+        this.bank.getDocuments(ctx.clientId, { statusId: 17041, limit: 100 }),
+      );
+      if (hint) {
+        source = rows.find((d) =>
+          matchesCounterparty(getAttr(d.attributes, 'COMMON_COLUMNS_CONTRAGENT'), hint),
+        );
+        if (source) steps.push(`Найден платёж по контрагенту «${hint}»: doc #${source.id}`);
+      } else {
+        source = rows[0];
+      }
     }
 
     if (!source) {
+      steps.push(hint ? `Платежей контрагенту «${hint}» не найдено` : 'Предыдущих платежей не найдено');
       return {
         text: hint
-          ? `Не нашёл платежей контрагенту «${hint}» для повтора. Уточните имя или сначала попросите список операций — оттуда можно повторить конкретный платёж.`
-          : 'Не нашёл предыдущих исполненных платежей для повтора. Попросите список операций или расходы, затем выберите платёж для повтора.',
-        blocks: [{ type: 'text', text: 'Проверьте название контрагента или запросите список операций.' }],
+          ? `Не нашёл исполненных платежей контрагенту «${hint}» для повтора.`
+          : 'Не нашёл предыдущих платежей для повтора.',
+        blocks: [
+          { type: 'text', text: 'Проверьте название контрагента или выберите операцию из списка.' },
+          {
+            type: 'actions',
+            buttons: [
+              {
+                id: 'message:Покажи все операции',
+                label: 'Показать все операции',
+                style: 'primary',
+                action: { type: 'message', text: 'Покажи все операции' },
+              },
+              {
+                id: 'message:Покажи контрагентов',
+                label: 'Список контрагентов',
+                style: 'secondary',
+                action: { type: 'message', text: 'Покажи контрагентов' },
+              },
+            ],
+          },
+        ],
+        intent: 'repeat_payment',
         explainSteps: steps,
       };
     }
 
-    const attrs = source.attributes as Array<{ enumName: string; value: string }>;
+    const attrs = source.attributes;
     const recipientFields: Record<string, string> = {};
-    const get = (k: string) => recipientFields[k] ?? attrs.find((a) => a.enumName === k)?.value ?? '';
+    const get = (k: string) => recipientFields[k] ?? getAttr(attrs, k);
 
-    // Ambiguous counterparty directory check (e.g. duplicated CP-007)
     const cpName = get('COMMON_COLUMNS_CONTRAGENT');
     if (cpName) {
-      const cps = await db
-        .select()
-        .from(counterparties)
-        .where(and(eq(counterparties.clientId, ctx.clientId)));
-      const matches = cps.filter((c) => c.name.toLowerCase().includes(cpName.toLowerCase()));
+      const cps = await this.callBank(ctx, 'GET /api/v1/clients/{id}/counterparties', () =>
+        this.bank.getCounterparties(ctx.clientId),
+      );
+      const matches = cps.filter((c) => matchesCounterparty(c.name, cpName));
       if (selection?.account) {
         const recipient = matches.find((item) => item.account === selection.account);
         if (!recipient) {
@@ -659,6 +1107,7 @@ export class DemoAiProvider implements AiProvider {
               'Этот счёт не входит в список получателя из справочника. ' +
               'Выберите один из предложенных счетов ниже — так мы не отправим платёж на чужие реквизиты.',
             blocks: [],
+            intent: 'repeat_payment',
             explainSteps: steps,
           };
         }
@@ -681,18 +1130,12 @@ export class DemoAiProvider implements AiProvider {
             {
               type: 'counterparties',
               selectionId,
-              items: matches.map((c) => ({
-                counterparty_id: c.id,
-                name: c.name,
-                unp: c.unp,
-                account: c.account,
-                bank: c.bank,
-                bic: c.bic,
-              })),
+              items: mapCounterparties(matches),
             },
           ],
           pendingAction: selectionId,
           pendingDocumentId: null,
+          intent: 'repeat_payment',
           explainSteps: steps,
         };
       } else if (matches.length === 1) {
@@ -717,45 +1160,30 @@ export class DemoAiProvider implements AiProvider {
       }
     }
 
-    // Create real draft document ready for confirm → OTP → sign
     const today = new Date().toLocaleDateString('ru-BY');
-    const draftId = await withNextDocumentId(async (id, tx) => {
-      const draftAttrs = attrs.map((a) => {
+    const draftAttrs = attrs
+      .map((a) => {
         if (a.enumName === 'COMMON_COLUMNS_DOC_DATE') return { ...a, value: today };
-        if (a.enumName === 'COMMON_COLUMNS_DOC_NUMBER') return { ...a, value: `R${id}` };
-        if (a.enumName === 'COMMON_COLUMNS_DOC_REFERENCE') return { ...a, value: `DRAFT-${id}` };
         if (a.enumName === 'COMMON_COLUMNS_DATE_RECEIVED' || a.enumName === 'COMMON_COLUMNS_DATE_EXECUTION') {
           return null;
         }
-        return a;
-      }).filter((a): a is { enumName: string; value: string } => a !== null);
+        return { ...a };
+      })
+      .filter((a): a is BankDocumentAttr => a !== null);
 
-      for (const [enumName, value] of Object.entries(recipientFields)) {
-        const field = draftAttrs.find((attr) => attr.enumName === enumName);
-        if (field) field.value = value;
-        else draftAttrs.push({ enumName, value });
-      }
+    for (const [enumName, value] of Object.entries(recipientFields)) {
+      const field = draftAttrs.find((attr) => attr.enumName === enumName);
+      if (field) field.value = value;
+      else draftAttrs.push({ enumName, value });
+    }
 
-      await tx.insert(documents).values({
-        id,
-        clientId: ctx.clientId,
-        docType: 'PAYDOCBY',
-        statusId: 17010,
-        statusName: 'Готов к подписанию',
-        statusColor: '#F5A623',
-        statusIcon: 'Pending',
-        attributes: draftAttrs,
-        isFavorite: false,
-        serviceType: 'MOBILE_CLIENT',
-        customerCreatorId: 30700047,
-        postClientCreatorId: ctx.clientId,
-      });
-      return id;
-    });
-    steps.push(`Создан черновик документа #${draftId} (статус 17010)`);
+    const created = await this.callBank(ctx, 'POST /api/v1/clients/{id}/documents', () =>
+      this.bank.createPaymentDraft({ clientId: ctx.clientId, attributes: draftAttrs }),
+    );
+    steps.push(`Создан черновик документа #${created.id} (статус 17010)`);
 
     const requisites: Record<string, string> = {
-      'Документ': String(draftId),
+      'Документ': String(created.id),
       'Плательщик': `Клиент ${ctx.clientId}`,
       'Счёт плательщика': get('COMMON_COLUMNS_CUSTOMER_ACCOUNT'),
       'Получатель': get('COMMON_COLUMNS_CONTRAGENT'),
@@ -770,8 +1198,8 @@ export class DemoAiProvider implements AiProvider {
 
     const block: AgentUiBlock = {
       type: 'payment_draft',
-      documentId: draftId,
-      sourceOperation: { id: source.id, date: get('COMMON_COLUMNS_DOC_DATE') || undefined },
+      documentId: created.id,
+      sourceOperation: { id: source.id, date: getAttr(attrs, 'COMMON_COLUMNS_DOC_DATE') || undefined },
       requisites,
       needsConfirmation: true,
     };
@@ -788,23 +1216,13 @@ export class DemoAiProvider implements AiProvider {
           type: 'actions',
           title: 'Подтверждение',
           buttons: [
-            {
-              id: 'confirm',
-              label: 'Да, отправить',
-              style: 'primary',
-              action: { type: 'confirm' },
-            },
-            {
-              id: 'cancel',
-              label: 'Отмена',
-              style: 'danger',
-              action: { type: 'cancel' },
-            },
+            { id: 'confirm', label: 'Да, отправить', style: 'primary', action: { type: 'confirm' } },
+            { id: 'cancel', label: 'Отмена', style: 'danger', action: { type: 'cancel' } },
           ],
         },
       ],
       pendingAction: `repeat:${source.id}`,
-      pendingDocumentId: draftId,
+      pendingDocumentId: created.id,
       intent: 'repeat_payment',
       explainSteps: steps,
     };
@@ -813,42 +1231,26 @@ export class DemoAiProvider implements AiProvider {
   private async handleForecast(ctx: AiContext, steps: string[]): Promise<AiResponse> {
     steps.push('Расчёт финансового прогноза');
 
-    const accs = await db
-      .select()
-      .from(accounts)
-      .where(eq(accounts.clientId, ctx.clientId));
-
-    const seen = new Set<string>();
-    const unique = accs.filter((a) => {
-      if (seen.has(a.iban)) return false;
-      seen.add(a.iban);
-      return true;
-    });
-
+    const accs = await this.callBank(ctx, 'GET /api/v1/accounts/{accountNumber}/balance', () =>
+      this.bank.getAccounts(ctx.clientId),
+    );
+    const unique = deduplicateAccounts(accs);
     const currentBalance = unique.reduce((s, a) => s + parseFloat(a.balance), 0);
     steps.push(`Текущий баланс: ${currentBalance.toFixed(2)} BYN`);
 
-    const history = await db
-      .select()
-      .from(documents)
-      .where(and(eq(documents.clientId, ctx.clientId), eq(documents.statusId, 17041)))
-      .orderBy(desc(documents.id))
-      .limit(30);
+    const history = await this.callBank(ctx, 'GET /api/v1/clients/{id}/documents', () =>
+      this.bank.getDocuments(ctx.clientId, { statusId: 17041, limit: 30 }),
+    );
 
     let historyOutflow = 0;
     for (const d of history) {
-      const attrs = d.attributes as Array<{ enumName: string; value: string }>;
-      const amount = attrs.find((a) => a.enumName === 'COMMON_COLUMNS_AMOUNT')?.value ?? '0';
+      const amount = getAttr(d.attributes, 'COMMON_COLUMNS_AMOUNT') || '0';
       historyOutflow += parseFloat(amount) || 0;
     }
     const avgMonthly = history.length ? historyOutflow / Math.max(1, Math.ceil(history.length / 6)) : 0;
     steps.push(`История: ${history.length} платежей, оценка среднего оттока ~${avgMonthly.toFixed(2)} BYN`);
 
-    const scheduled = await db
-      .select()
-      .from(scheduledPayments)
-      .where(eq(scheduledPayments.clientId, ctx.clientId));
-
+    const scheduled = await this.bank.getScheduledPayments(ctx.clientId);
     const totalPlanned = scheduled.reduce((s, p) => s + parseFloat(p.amount), 0);
     const projected = currentBalance - totalPlanned;
     steps.push(`Запланированных платежей: ${scheduled.length} на сумму ${totalPlanned.toFixed(2)} BYN`);
@@ -872,20 +1274,19 @@ export class DemoAiProvider implements AiProvider {
         ? `Прогноз на 30 дней положительный: после всех запланированных платежей останется около ${projected.toFixed(2)} BYN.`
         : `Возможен кассовый разрыв: не хватает примерно ${Math.abs(projected).toFixed(2)} BYN для покрытия плановых платежей.`;
 
-    const block: AgentUiBlock = {
-      type: 'forecast',
-      horizonDays: 30,
-      projectedBalance: projected.toFixed(2),
-      rationale,
-      facts,
-      assumptions,
-    };
-
     return {
-      text:
-        `${rationale} Учёл текущий баланс, историю исполненных платежей и scheduled payments; поступления в горизонте не закладывал. ` +
-        'Ниже факты и допущения — при необходимости откройте календарь кэша для репетиции.',
-      blocks: withWhyButton([block]),
+      text: rationale,
+      blocks: withWhyButton([
+        {
+          type: 'forecast',
+          horizonDays: 30,
+          projectedBalance: projected.toFixed(2),
+          rationale,
+          facts,
+          assumptions,
+        },
+      ]),
+      intent: 'forecast',
       explainSteps: steps,
     };
   }
@@ -897,19 +1298,16 @@ export class DemoAiProvider implements AiProvider {
   ): Promise<AiResponse> {
     steps.push('Построение календаря кэша с репетицией');
 
-    const accs = await db.select().from(accounts).where(eq(accounts.clientId, ctx.clientId));
-    const seen = new Set<string>();
-    const unique = accs.filter((a) => {
-      if (seen.has(a.iban)) return false;
-      seen.add(a.iban);
-      return true;
-    });
+    const accs = await this.callBank(ctx, 'GET /api/v1/accounts/{accountNumber}/balance', () =>
+      this.bank.getAccounts(ctx.clientId),
+    );
+    const unique = deduplicateAccounts(accs);
     const openingBalance = unique.reduce((s, a) => s + parseFloat(a.balance), 0);
     steps.push(`Стартовый баланс: ${openingBalance.toFixed(2)} BYN`);
 
     const [outflows, inflows] = await Promise.all([
-      db.select().from(scheduledPayments).where(eq(scheduledPayments.clientId, ctx.clientId)),
-      db.select().from(scheduledInflows).where(eq(scheduledInflows.clientId, ctx.clientId)),
+      this.bank.getScheduledPayments(ctx.clientId),
+      this.bank.getScheduledInflows(ctx.clientId),
     ]);
 
     const events = [
@@ -948,9 +1346,7 @@ export class DemoAiProvider implements AiProvider {
         (rehearsal ? `; репетиция ${rehearsal.amount} BYN на ${rehearsal.date}` : ''),
     );
 
-    const riskText = calendar.riskDate
-      ? `${calendar.summary}`
-      : 'Риск-день не выделен.';
+    const riskText = calendar.riskDate ? calendar.summary : 'Риск-день не выделен.';
 
     return {
       text: rehearsal
@@ -962,9 +1358,12 @@ export class DemoAiProvider implements AiProvider {
           title: `Календарь кэша · ${month}`,
           month,
           summary: calendar.summary,
-          days: calendar.days.filter((day) => day.events.length > 0 || day.risk).length > 0
-            ? calendar.days.filter((day) => day.events.length > 0 || day.risk || Number(day.date.slice(-2)) % 5 === 1)
-            : calendar.days,
+          days:
+            calendar.days.filter((day) => day.events.length > 0 || day.risk).length > 0
+              ? calendar.days.filter(
+                  (day) => day.events.length > 0 || day.risk || Number(day.date.slice(-2)) % 5 === 1,
+                )
+              : calendar.days,
         },
         {
           type: 'rehearsal_controls',
@@ -1000,13 +1399,9 @@ export class DemoAiProvider implements AiProvider {
 
   private async handleExplain(ctx: AiContext, steps: string[]): Promise<AiResponse> {
     steps.push('Объяснение последнего результата');
-    // For demo, explain last operation for client
-    const rows = await db
-      .select()
-      .from(documents)
-      .where(eq(documents.clientId, ctx.clientId))
-      .orderBy(desc(documents.id))
-      .limit(1);
+    const rows = await this.callBank(ctx, 'GET /api/v1/clients/{id}/documents', () =>
+      this.bank.getDocuments(ctx.clientId, { limit: 1 }),
+    );
 
     const lastDoc = rows[0];
     const docFacts = lastDoc
@@ -1017,34 +1412,32 @@ export class DemoAiProvider implements AiProvider {
         ]
       : ['История операций пуста'];
 
-    const block: AgentUiBlock = {
-      type: 'explain',
-      steps: steps.concat([
-        'Данные получены из таблицы documents (bank mock)',
-        'Балансы — из таблицы accounts',
-        'Запланированные платежи — из scheduled_payments',
-      ]),
-      facts: docFacts,
-      assumptions: [
-        'DEMO_MODE: OTP всегда принимается как 000000',
-        'Оператор автоматически переводит статус через 5 сек.',
-      ],
-    };
-
     return {
-      text:
-        'Собрал объяснение последнего результата: шаги цепочки, факты из bank mock и явные допущения демо-режима. ' +
-        'Если нужно уточнение — спросите про конкретный платёж, баланс или прогноз.',
-      blocks: [block],
+      text: 'Вот объяснение последнего результата:',
+      blocks: [
+        {
+          type: 'explain',
+          steps: steps.concat([
+            'Данные получены из таблицы documents (bank mock)',
+            'Балансы — из таблицы accounts',
+            'Запланированные платежи — из scheduled_payments',
+          ]),
+          facts: docFacts,
+          assumptions: [
+            'DEMO_MODE: OTP всегда принимается как 000000',
+            'Оператор автоматически переводит статус через 5 сек.',
+          ],
+        },
+      ],
+      intent: 'explain',
       explainSteps: steps,
     };
   }
 
   private handleClarify(_userMessage: string, steps: string[]): AiResponse {
-    steps.push('Не удалось определить интент');
+    steps.push('Не удалось определить однозначный запрос — предложено уточнение');
     return {
-      text:
-        'Не совсем понял запрос. Могу показать баланс, расходы, список операций, прогноз остатка, календарь кэша или подготовить повтор платежа — выберите действие или переформулируйте.',
+      text: 'Уточните запрос. Могу показать баланс, расходы, операции, прогноз или подготовить платёж (укажите получателя и сумму).',
       blocks: [
         {
           type: 'actions',
@@ -1087,4 +1480,15 @@ export class DemoAiProvider implements AiProvider {
       explainSteps: steps,
     };
   }
+}
+
+function mapCounterparties(cps: BankCounterpartyRecord[]) {
+  return cps.map((c) => ({
+    counterparty_id: c.id,
+    name: c.name,
+    unp: c.unp,
+    account: c.account,
+    bank: c.bank,
+    bic: c.bic,
+  }));
 }
