@@ -108,13 +108,16 @@ async function seed() {
       ('BY02BPSB30121962223439330121', 2000000032, '933', 'BYN', '110.00'),
       ('BY02BPSB30121865434563352010', 2000000032, '933', 'BYN', '95.00'),
       -- 2000000033
-      ('BY02BPSB30121962763239336521', 2000000033, '933', 'BYN', '16750.00')
+      ('BY02BPSB30121962763239336521', 2000000033, '933', 'BYN', '16750.00'),
+      -- 2000000034
+      ('BY02BPSB30121962750139330034', 2000000034, '933', 'BYN', '42000.00')
       ON CONFLICT (client_id, iban) DO NOTHING
     `);
     console.log('  ✓ accounts');
 
     // ── COUNTERPARTIES ───────────────────────────────────────────────────────
-    // CP-008 / CP-011 intentionally missing. Re-seed replaces rows (serial PK).
+    // CP-007 remains ambiguous (two accounts). CP-008 / CP-011 restored so repeat
+    // payment does not silently copy orphan document rails.
     await client.query('DELETE FROM counterparties');
     await client.query(`
       INSERT INTO counterparties (id, client_id, name, unp, account, bank, bic) VALUES
@@ -126,9 +129,11 @@ async function seed() {
       ('CP-006', 2000000022, 'ООО Дзета',   '200000106', 'BY48BPSB30121962750139380000', 'ОАО ''Банк БПС'' г.Минск', 'BPSBBY2X'),
       ('CP-007', 2000000030, 'ООО Эта',     '200000107', 'BY96BPSB30121962750139390000', 'ОАО ''Банк БПС'' г.Минск', 'BPSBBY2X'),
       ('CP-007', 2000000030, 'ООО Эта',     '200000107', 'BY47BPSB30121962750139400000', 'ОАО ''Банк БПС'' г.Минск', 'BPSBBY2X'),
+      ('CP-008', 2000000030, 'ООО Тета',    '200000108', 'BY91BPSB30121962750139480000', 'ОАО ''Банк БПС'' г.Минск', 'BPSBBY2X'),
       ('CP-009', 2000000030, 'ООО Иота',    '200000109', 'BY95BPSB30121962750139410000', 'ОАО ''Банк БПС'' г.Минск', 'BPSBBY2X'),
       ('CP-010', 2000000030, 'ООО Каппа',   '200000110', 'BY46BPSB30121962750139420000', 'ОАО ''Банк БПС'' г.Минск', 'BPSBBY2X'),
       ('CP-010', 2000000031, 'ООО Каппа',   '200000110', 'BY94BPSB30121962750139430000', 'ОАО ''Банк БПС'' г.Минск', 'BPSBBY2X'),
+      ('CP-011', 2000000031, 'ООО Сигма',   '200000111', 'BY90BPSB30121962750139490000', 'ОАО ''Банк БПС'' г.Минск', 'BPSBBY2X'),
       ('CP-012', 2000000031, 'ООО Лямбда',  '200000112', 'BY45BPSB30121962750139440000', 'ОАО ''Банк БПС'' г.Минск', 'BPSBBY2X'),
       ('CP-013', 2000000031, 'ООО Мю',      '200000113', 'BY93BPSB30121962750139450000', 'ОАО ''Банк БПС'' г.Минск', 'BPSBBY2X'),
       ('CP-014', 2000000032, 'ООО Ню',      '200000114', 'BY44BPSB30121962750139460000', 'ОАО ''Банк БПС'' г.Минск', 'BPSBBY2X'),
@@ -385,7 +390,7 @@ async function seed() {
         {enumName:'COMMON_COLUMNS_CUSTOMER_CURRENCY_CODE',value:'933'},
         {enumName:'COMMON_COLUMNS_CONTRAGENT',value:'ООО Эта'},
         {enumName:'COMMON_COLUMNS_CONTRAGENT_IDENTIFICATION_NUMBER',value:'200000107'},
-        {enumName:'COMMON_COLUMNS_CONTRAGENT_ACCOUNT',value:'BY02BPSB30121962750139330000'},
+        {enumName:'COMMON_COLUMNS_CONTRAGENT_ACCOUNT',value:'BY96BPSB30121962750139390000'},
         {enumName:'COMMON_COLUMNS_CONTRAGENT_BANK_BIC',value:'BPSBBY2X'},
         {enumName:'COMMON_COLUMNS_CONTRAGENT_BANK_COUNTRY_CODE',value:'112'},
         {enumName:'COMMON_COLUMNS_AMOUNT',value:'14500.00'},
@@ -404,7 +409,7 @@ async function seed() {
         {enumName:'COMMON_COLUMNS_CUSTOMER_CURRENCY_CODE',value:'933'},
         {enumName:'COMMON_COLUMNS_CONTRAGENT',value:'ООО Эта'},
         {enumName:'COMMON_COLUMNS_CONTRAGENT_IDENTIFICATION_NUMBER',value:'200000107'},
-        {enumName:'COMMON_COLUMNS_CONTRAGENT_ACCOUNT',value:'BY02BPSB30121962750139330000'},
+        {enumName:'COMMON_COLUMNS_CONTRAGENT_ACCOUNT',value:'BY47BPSB30121962750139400000'},
         {enumName:'COMMON_COLUMNS_CONTRAGENT_BANK_BIC',value:'BPSBBY2X'},
         {enumName:'COMMON_COLUMNS_CONTRAGENT_BANK_COUNTRY_CODE',value:'112'},
         {enumName:'COMMON_COLUMNS_AMOUNT',value:'6300.50'},
@@ -412,7 +417,7 @@ async function seed() {
         {enumName:'COMMON_COLUMNS_DATE_EXECUTION',value:'14.11.2026 11:22:18'},
         {enumName:'COMMON_COLUMNS_DOC_REFERENCE',value:'IFT0000020095205'},
       ]},
-      // CP-008 (ООО Тета, 200000108) is MISSING from counterparty dir — gap preserved
+      // CP-008 (ООО Тета) restored in counterparty dir
       { id: 20095206, cid: 2000000030, isFav: false, attrs: [
         {enumName:'PAYMENT_TYPE',value:'1'},{enumName:'COMMON_COLUMNS_CUSTOMER_UNP',value:'776504749'},
         {enumName:'CONTRAGENT_BANK_NAME',value:"ОАО 'Банк БПС' г.Минск"},
@@ -424,7 +429,7 @@ async function seed() {
         {enumName:'COMMON_COLUMNS_CUSTOMER_CURRENCY_CODE',value:'933'},
         {enumName:'COMMON_COLUMNS_CONTRAGENT',value:'ООО Тета'},
         {enumName:'COMMON_COLUMNS_CONTRAGENT_IDENTIFICATION_NUMBER',value:'200000108'},
-        {enumName:'COMMON_COLUMNS_CONTRAGENT_ACCOUNT',value:'BY02BPSB30121962750139330000'},
+        {enumName:'COMMON_COLUMNS_CONTRAGENT_ACCOUNT',value:'BY91BPSB30121962750139480000'},
         {enumName:'COMMON_COLUMNS_CONTRAGENT_BANK_BIC',value:'BPSBBY2X'},
         {enumName:'COMMON_COLUMNS_CONTRAGENT_BANK_COUNTRY_CODE',value:'112'},
         {enumName:'COMMON_COLUMNS_AMOUNT',value:'28900.00'},
@@ -443,7 +448,7 @@ async function seed() {
         {enumName:'COMMON_COLUMNS_CUSTOMER_CURRENCY_CODE',value:'933'},
         {enumName:'COMMON_COLUMNS_CONTRAGENT',value:'ООО Тета'},
         {enumName:'COMMON_COLUMNS_CONTRAGENT_IDENTIFICATION_NUMBER',value:'200000108'},
-        {enumName:'COMMON_COLUMNS_CONTRAGENT_ACCOUNT',value:'BY02BPSB30121962750139330000'},
+        {enumName:'COMMON_COLUMNS_CONTRAGENT_ACCOUNT',value:'BY91BPSB30121962750139480000'},
         {enumName:'COMMON_COLUMNS_CONTRAGENT_BANK_BIC',value:'BPSBBY2X'},
         {enumName:'COMMON_COLUMNS_CONTRAGENT_BANK_COUNTRY_CODE',value:'112'},
         {enumName:'COMMON_COLUMNS_AMOUNT',value:'7450.00'},
@@ -528,7 +533,7 @@ async function seed() {
         {enumName:'COMMON_COLUMNS_DOC_REFERENCE',value:'IFT0000020095211'},
       ]},
       // ── client 2000000031 ─────────────────────────────────────────────────
-      // CP-011 (ООО Сигма, 200000111) is MISSING — gap preserved
+      // CP-011 (ООО Сигма) restored in counterparty dir
       { id: 20095212, cid: 2000000031, isFav: false, attrs: [
         {enumName:'PAYMENT_TYPE',value:'1'},{enumName:'COMMON_COLUMNS_CUSTOMER_UNP',value:'756118861'},
         {enumName:'CONTRAGENT_BANK_NAME',value:"ОАО 'Банк БПС' г.Минск"},
@@ -540,7 +545,7 @@ async function seed() {
         {enumName:'COMMON_COLUMNS_CUSTOMER_CURRENCY_CODE',value:'933'},
         {enumName:'COMMON_COLUMNS_CONTRAGENT',value:'ООО Сигма'},
         {enumName:'COMMON_COLUMNS_CONTRAGENT_IDENTIFICATION_NUMBER',value:'200000111'},
-        {enumName:'COMMON_COLUMNS_CONTRAGENT_ACCOUNT',value:'BY02BPSB30121962750139330000'},
+        {enumName:'COMMON_COLUMNS_CONTRAGENT_ACCOUNT',value:'BY90BPSB30121962750139490000'},
         {enumName:'COMMON_COLUMNS_CONTRAGENT_BANK_BIC',value:'BPSBBY2X'},
         {enumName:'COMMON_COLUMNS_CONTRAGENT_BANK_COUNTRY_CODE',value:'112'},
         {enumName:'COMMON_COLUMNS_AMOUNT',value:'8240.00'},
@@ -559,7 +564,7 @@ async function seed() {
         {enumName:'COMMON_COLUMNS_CUSTOMER_CURRENCY_CODE',value:'933'},
         {enumName:'COMMON_COLUMNS_CONTRAGENT',value:'ООО Сигма'},
         {enumName:'COMMON_COLUMNS_CONTRAGENT_IDENTIFICATION_NUMBER',value:'200000111'},
-        {enumName:'COMMON_COLUMNS_CONTRAGENT_ACCOUNT',value:'BY02BPSB30121962750139330000'},
+        {enumName:'COMMON_COLUMNS_CONTRAGENT_ACCOUNT',value:'BY90BPSB30121962750139490000'},
         {enumName:'COMMON_COLUMNS_CONTRAGENT_BANK_BIC',value:'BPSBBY2X'},
         {enumName:'COMMON_COLUMNS_CONTRAGENT_BANK_COUNTRY_CODE',value:'112'},
         {enumName:'COMMON_COLUMNS_AMOUNT',value:'4150.75'},

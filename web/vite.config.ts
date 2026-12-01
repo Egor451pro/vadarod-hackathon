@@ -12,6 +12,7 @@ export default defineConfig({
       "/agent": "http://localhost:3000",
       "/audit": "http://localhost:3000",
       "/api": "http://localhost:3000",
+      "/voice": "http://localhost:3000",
     },
   },
 });

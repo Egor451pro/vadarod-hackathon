@@ -6,6 +6,7 @@ import { eq } from 'drizzle-orm';
 import { signToken, requireAuth } from './jwt.js';
 import { ApiError } from '../errors.js';
 import { writeAudit } from '../audit.js';
+import { config } from '../config.js';
 
 export async function registerAuthRoutes(app: FastifyInstance) {
   /**
@@ -13,6 +14,10 @@ export async function registerAuthRoutes(app: FastifyInstance) {
    * Demo login: { clientId: number } → { token, client }
    */
   app.post('/auth/demo', async (request, reply) => {
+    if (!config.DEMO_MODE) {
+      throw new ApiError('FORBIDDEN', 'Демо-вход отключён (DEMO_MODE=false)');
+    }
+
     const schema = z.object({ clientId: z.number().int() });
     const parsed = schema.safeParse(request.body);
     if (!parsed.success) {

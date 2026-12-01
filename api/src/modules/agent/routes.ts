@@ -10,11 +10,51 @@ import { createAiProvider } from '../../ai/createProvider.js';
 import { documentStatusIds, type AgentUiBlock } from '@vadarod/shared';
 import { config } from '../../config.js';
 import { createHash } from 'node:crypto';
+import { assertDemoOtp, rejectSignableDocument, signDocumentToAccepted } from '../bank/sign.js';
 
 const aiProvider = createAiProvider(config);
 
 function idempHash(body: unknown): string {
   return createHash('sha256').update(JSON.stringify(body)).digest('hex');
+}
+
+const SIGNABLE_STATUS_IDS = [0, 17010] as const;
+
+async function loadIdempotentResponse(params: {
+  key: string;
+  clientId: number;
+  hash: string;
+}) {
+  const existing = await db
+    .select()
+    .from(idempotencyKeys)
+    .where(
+      and(
+        eq(idempotencyKeys.key, params.key),
+        eq(idempotencyKeys.clientId, params.clientId),
+      ),
+    );
+  if (!existing[0]) return null;
+  if (existing[0].requestHash !== params.hash) {
+    throw new ApiError('IDEMPOTENCY_KEY_REUSED', 'Ключ уже использован с другими данными');
+  }
+  return existing[0].responseJson;
+}
+
+async function storeIdempotentResponse(params: {
+  key: string;
+  clientId: number;
+  route: string;
+  hash: string;
+  responseJson: unknown;
+}) {
+  await db.insert(idempotencyKeys).values({
+    key: params.key,
+    clientId: params.clientId,
+    route: params.route,
+    requestHash: params.hash,
+    responseJson: params.responseJson,
+  }).onConflictDoNothing();
 }
 
 function lastExplainFromAi(aiResp: {
@@ -90,6 +130,10 @@ export async function registerAgentRoutes(app: FastifyInstance) {
       id: session.id,
       clientId: session.clientId,
       status: session.status,
+      pendingDocumentId: session.pendingDocumentId,
+      pendingRecipientSelection: session.pendingAction?.startsWith('recipient:')
+        ? session.pendingAction
+        : undefined,
       messages: [msgToDto(assistantMsg!)],
     });
   });
@@ -206,6 +250,31 @@ export async function registerAgentRoutes(app: FastifyInstance) {
         return reply.send(msgToDto(confirmMsg));
       }
 
+      // Freeze payment fields while awaiting OTP — do not let AI swap pendingDocumentId.
+      if (session.status === 'awaiting_otp') {
+        const [assistantMsg] = await db
+          .insert(agentMessages)
+          .values({
+            sessionId: id,
+            role: 'assistant',
+            text:
+              'Платёж уже подтверждён и ожидает OTP. Введите код из SMS (в DEMO_MODE: 000000) ' +
+              'или отмените платёж («Нет» / Отмена). Новые запросы пока не обрабатываются.',
+            blocks: [
+              { type: 'otp_prompt', message: 'Введите одноразовый код из SMS' },
+              {
+                type: 'actions',
+                title: 'Ожидание OTP',
+                buttons: [
+                  { id: 'cancel', label: 'Отмена', style: 'danger', action: { type: 'cancel' } },
+                ],
+              },
+            ] as AgentUiBlock[],
+          })
+          .returning();
+        return reply.send(msgToDto(assistantMsg!));
+      }
+
       // Build history for context
       const history = await db
         .select()
@@ -242,7 +311,7 @@ export async function registerAgentRoutes(app: FastifyInstance) {
         pendingAction: aiResp.pendingAction,
         pendingDocumentId: aiResp.pendingDocumentId,
         lastExplain: lastExplainFromAi(aiResp),
-      }).where(eq(agentSessions.id, id));
+      }).where(and(eq(agentSessions.id, id), eq(agentSessions.status, 'active')));
 
       await writeAudit({
         clientId: request.clientId,
@@ -273,6 +342,17 @@ export async function registerAgentRoutes(app: FastifyInstance) {
         );
       }
 
+      const idemKey =
+        (request.headers['x-idempotency-key'] as string | undefined) ??
+        `agent-confirm:${id}:${session.pendingDocumentId}`;
+      const hash = idempHash({ sessionId: id, documentId: session.pendingDocumentId, action: 'confirm' });
+      const cached = await loadIdempotentResponse({
+        key: idemKey,
+        clientId: request.clientId,
+        hash,
+      });
+      if (cached) return reply.send(cached);
+
       const confirmMsg = await confirmPendingPayment({
         sessionId: id,
         clientId: request.clientId,
@@ -280,7 +360,15 @@ export async function registerAgentRoutes(app: FastifyInstance) {
         requestId: request.id,
         via: 'confirm',
       });
-      return reply.send(msgToDto(confirmMsg));
+      const dto = msgToDto(confirmMsg);
+      await storeIdempotentResponse({
+        key: idemKey,
+        clientId: request.clientId,
+        route: 'POST /agent/confirm',
+        hash,
+        responseJson: dto,
+      });
+      return reply.send(dto);
     },
   );
 
@@ -322,26 +410,10 @@ export async function registerAgentRoutes(app: FastifyInstance) {
         );
       }
 
-      const bodySchema = z.object({ code: z.string() });
+      const bodySchema = z.object({ code: z.string().min(1) });
       const parsed = bodySchema.safeParse(request.body);
       if (!parsed.success) throw new ApiError('BAD_REQUEST', 'Поле code обязательно');
       const { code } = parsed.data;
-
-      // Validate OTP
-      if (config.DEMO_MODE) {
-        if (code !== '000000') {
-          await writeAudit({
-            clientId: request.clientId,
-            action: 'agent.otp',
-            objectType: 'session',
-            objectId: id,
-            result: 'blocked',
-            requestId: request.id,
-            meta: { reason: 'invalid_otp' },
-          });
-          throw new ApiError('OTP_INVALID', 'Неверный OTP. В DEMO_MODE используйте «000000»');
-        }
-      }
 
       if (!session.pendingDocumentId) {
         throw new ApiError(
@@ -350,41 +422,43 @@ export async function registerAgentRoutes(app: FastifyInstance) {
         );
       }
 
-      const docRows = await db
-        .select()
-        .from(documents)
-        .where(
-          and(
-            eq(documents.id, session.pendingDocumentId),
-            eq(documents.clientId, request.clientId),
-          ),
-        );
-
-      if (!docRows[0]) {
-        throw new ApiError('NOT_FOUND', 'Черновик платежа не найден');
-      }
-
-      const doc = docRows[0];
-      if (!(doc.statusId === 17010 || doc.statusId === 0)) {
-        throw new ApiError('DOCUMENT_WRONG_STATUS', `Документ в статусе «${doc.statusName}», подписание невозможно`);
-      }
-
-      const now = new Date();
-      const attrs = (doc.attributes as Array<{ enumName: string; value: string }>) ?? [];
-      const updatedAttrs = attrs.filter((a) => a.enumName !== 'COMMON_COLUMNS_DATE_RECEIVED');
-      updatedAttrs.push({
-        enumName: 'COMMON_COLUMNS_DATE_RECEIVED',
-        value: now.toLocaleString('ru-BY'),
+      const pendingDocumentId = session.pendingDocumentId;
+      const idemKey =
+        (request.headers['x-idempotency-key'] as string | undefined) ??
+        `agent-otp:${id}:${pendingDocumentId}`;
+      const hash = idempHash({ sessionId: id, documentId: pendingDocumentId, action: 'otp' });
+      const cached = await loadIdempotentResponse({
+        key: idemKey,
+        clientId: request.clientId,
+        hash,
       });
+      if (cached) return reply.send(cached);
 
-      await db.update(documents).set({
-        statusId: 17020,
-        statusName: 'Принят банком',
-        statusColor: '#2196F3',
-        statusIcon: 'Received',
-        attributes: updatedAttrs,
-        acceptedAt: now,
-      }).where(eq(documents.id, session.pendingDocumentId));
+      try {
+        assertDemoOtp(code);
+      } catch (error) {
+        await writeAudit({
+          clientId: request.clientId,
+          action: 'agent.otp',
+          objectType: 'session',
+          objectId: id,
+          result: 'blocked',
+          requestId: request.id,
+          meta: { reason: 'invalid_otp' },
+        });
+        throw error;
+      }
+
+      const signed = await signDocumentToAccepted({
+        documentId: pendingDocumentId,
+        clientId: request.clientId,
+      });
+      if (!signed) {
+        throw new ApiError(
+          'DOCUMENT_WRONG_STATUS',
+          'Документ больше нельзя подписать (отменён или уже обработан)',
+        );
+      }
 
       await db.update(agentSessions).set({
         status: 'active',
@@ -394,11 +468,13 @@ export async function registerAgentRoutes(app: FastifyInstance) {
           steps: [
             'Пользователь подтвердил платёж',
             'Введён корректный OTP',
-            `Документ #${session.pendingDocumentId} переведён в «Принят банком»`,
+            `Документ #${pendingDocumentId} переведён в «Принят банком»`,
             'Оператор переведёт в «Исполнен» через ~5 секунд',
           ],
-          facts: [`documentId=${session.pendingDocumentId}`, 'signType=OTP_SMS'],
-          assumptions: ['DEMO_MODE: OTP фиксированный 000000'],
+          facts: [`documentId=${pendingDocumentId}`, 'signType=OTP_SMS'],
+          assumptions: config.DEMO_MODE
+            ? ['DEMO_MODE: OTP фиксированный 000000']
+            : [],
         } as unknown,
       }).where(eq(agentSessions.id, id));
 
@@ -410,9 +486,9 @@ export async function registerAgentRoutes(app: FastifyInstance) {
           {
             type: 'document',
             document: {
-              id: doc.id,
+              id: signed.id,
               docType: 'PAYDOCBY',
-              attributes: updatedAttrs,
+              attributes: signed.attributes,
               status: {
                 id: 17020,
                 name: 'Принят банком',
@@ -424,6 +500,15 @@ export async function registerAgentRoutes(app: FastifyInstance) {
         ] as AgentUiBlock[],
       }).returning();
 
+      const dto = msgToDto(otpMsg!);
+      await storeIdempotentResponse({
+        key: idemKey,
+        clientId: request.clientId,
+        route: 'POST /agent/otp',
+        hash,
+        responseJson: dto,
+      });
+
       await writeAudit({
         clientId: request.clientId,
         action: 'agent.otp',
@@ -431,10 +516,10 @@ export async function registerAgentRoutes(app: FastifyInstance) {
         objectId: id,
         result: 'ok',
         requestId: request.id,
-        meta: { pendingDocumentId: session.pendingDocumentId },
+        meta: { pendingDocumentId },
       });
 
-      return reply.send(msgToDto(otpMsg!));
+      return reply.send(dto);
     },
   );
 
@@ -483,7 +568,8 @@ export async function registerAgentRoutes(app: FastifyInstance) {
         meta: { actionId, payload: payload ?? null },
       });
 
-      if (actionId === 'confirm' || actionId.endsWith('.confirm')) {
+      // Only explicit confirm/cancel action ids — no suffix matching (avoids forged *.confirm).
+      if (actionId === 'confirm') {
         if (!session.pendingDocumentId) {
           throw new ApiError('BAD_REQUEST', 'Нет черновика платежа для подтверждения.');
         }
@@ -498,7 +584,7 @@ export async function registerAgentRoutes(app: FastifyInstance) {
         return reply.send(msgToDto(confirmMsg));
       }
 
-      if (actionId === 'cancel' || actionId.endsWith('.cancel')) {
+      if (actionId === 'cancel') {
         const cancelMsg = await cancelPendingPayment({
           sessionId: id,
           clientId: request.clientId,
@@ -508,6 +594,22 @@ export async function registerAgentRoutes(app: FastifyInstance) {
           actionId,
         });
         return reply.send(msgToDto(cancelMsg));
+      }
+
+      if (session.status === 'awaiting_otp') {
+        const [assistantMsg] = await db
+          .insert(agentMessages)
+          .values({
+            sessionId: id,
+            role: 'assistant',
+            text:
+              'Платёж ожидает OTP. Введите код или нажмите «Отмена». Другие действия сейчас недоступны.',
+            blocks: [
+              { type: 'otp_prompt', message: 'Введите одноразовый код из SMS' },
+            ] as AgentUiBlock[],
+          })
+          .returning();
+        return reply.send(msgToDto(assistantMsg!));
       }
 
       const history = await db
@@ -544,7 +646,7 @@ export async function registerAgentRoutes(app: FastifyInstance) {
         pendingAction: aiResp.pendingAction,
         pendingDocumentId: aiResp.pendingDocumentId,
         lastExplain: lastExplainFromAi(aiResp),
-      }).where(eq(agentSessions.id, id));
+      }).where(and(eq(agentSessions.id, id), eq(agentSessions.status, 'active')));
 
       await writeAudit({
         clientId: request.clientId,
@@ -585,7 +687,11 @@ export async function registerAgentRoutes(app: FastifyInstance) {
           : ['Данные получены из bank mock DB'],
         assumptions: explain?.assumptions?.length
           ? explain.assumptions
-          : ['DEMO_MODE активен — реальных транзакций нет'],
+          : [
+              config.DEMO_MODE
+                ? 'DEMO_MODE активен — реальных транзакций нет'
+                : 'Данные из bank mock; реального OTP-провайдера нет',
+            ],
       };
 
       return reply.send({
@@ -644,9 +750,41 @@ async function confirmPendingPayment(params: {
 }) {
   const { sessionId, clientId, session, requestId, via, actionId } = params;
 
+  if (!session.pendingDocumentId) {
+    throw new ApiError('BAD_REQUEST', 'Нет черновика платежа для подтверждения.');
+  }
+
+  // Idempotent re-confirm while already waiting for OTP.
+  if (session.status === 'awaiting_otp') {
+    const [confirmMsg] = await db.insert(agentMessages).values({
+      sessionId,
+      role: 'assistant',
+      text: 'Платёж уже подтверждён. Введите OTP-код (в DEMO_MODE: 000000).',
+      blocks: [{ type: 'otp_prompt', message: 'Введите одноразовый код из SMS' }] as AgentUiBlock[],
+    }).returning();
+    return confirmMsg!;
+  }
+
+  const docRows = await db
+    .select()
+    .from(documents)
+    .where(
+      and(
+        eq(documents.id, session.pendingDocumentId),
+        eq(documents.clientId, clientId),
+        inArray(documents.statusId, [...SIGNABLE_STATUS_IDS]),
+      ),
+    );
+  if (!docRows[0]) {
+    throw new ApiError(
+      'DOCUMENT_WRONG_STATUS',
+      'Черновик платежа недоступен для подтверждения (отменён или уже обработан)',
+    );
+  }
+
   await db.update(agentSessions)
     .set({ status: 'awaiting_otp' })
-    .where(eq(agentSessions.id, sessionId));
+    .where(and(eq(agentSessions.id, sessionId), eq(agentSessions.status, 'active')));
 
   const [confirmMsg] = await db.insert(agentMessages).values({
     sessionId,
@@ -666,6 +804,7 @@ async function confirmPendingPayment(params: {
       via,
       actionId: actionId ?? null,
       pendingAction: session.pendingAction,
+      pendingDocumentId: session.pendingDocumentId,
     },
   });
 
@@ -684,18 +823,7 @@ async function cancelPendingPayment(params: {
   const pendingId = session.pendingDocumentId;
 
   if (pendingId) {
-    const rows = await db
-      .select()
-      .from(documents)
-      .where(and(eq(documents.id, pendingId), eq(documents.clientId, clientId)));
-    if (rows[0] && (rows[0].statusId === 17010 || rows[0].statusId === 0)) {
-      await db.update(documents).set({
-        statusId: 17050,
-        statusName: 'Отклонён',
-        statusColor: '#E53935',
-        statusIcon: 'Reject',
-      }).where(eq(documents.id, pendingId));
-    }
+    await rejectSignableDocument({ documentId: pendingId, clientId });
   }
 
   await db.update(agentSessions).set({

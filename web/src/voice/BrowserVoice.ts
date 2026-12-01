@@ -10,6 +10,7 @@ export class BrowserVoice {
   private playback: HTMLAudioElement | null = null;
   private audioUrl: string | null = null;
   private generation = 0;
+  private listenGeneration = 0;
   private speaking = false;
   private listening = false;
   private audioContext: AudioContext | null = null;
@@ -59,7 +60,7 @@ export class BrowserVoice {
       this.audioContext = null;
     }
   }
-  private startVad(stream: MediaStream) {
+  private startVad(stream: MediaStream, listenGen: number) {
     this.clearVad();
     const context = new AudioContext();
     this.audioContext = context;
@@ -74,7 +75,7 @@ export class BrowserVoice {
     let silenceStartedAt: number | null = null;
 
     this.vadTimer = setInterval(() => {
-      if (this.recorder?.state !== "recording") {
+      if (listenGen !== this.listenGeneration || this.recorder?.state !== "recording") {
         this.clearVad();
         return;
       }
@@ -111,14 +112,27 @@ export class BrowserVoice {
   async startListening() {
     // Barge-in path: interrupt() stops TTS before a new recording starts.
     this.interrupt();
+    // Invalidate any in-flight onstop from a previous recorder before stopping it.
+    this.listenGeneration += 1;
     this.stop();
+    const listenGen = this.listenGeneration;
     const stream = await navigator.mediaDevices.getUserMedia({ audio: true });
+    if (listenGen !== this.listenGeneration) {
+      stream.getTracks().forEach((track) => track.stop());
+      return;
+    }
     this.stream = stream;
     const recorder = new MediaRecorder(stream);
     this.recorder = recorder;
     const chunks: Blob[] = [];
     recorder.ondataavailable = (event) => { if (event.data.size) chunks.push(event.data); };
     recorder.onstop = () => {
+      // Stale stop from a superseded recording must not clear the new listen state
+      // or enqueue a late transcript.
+      if (listenGen !== this.listenGeneration) {
+        stream.getTracks().forEach((track) => track.stop());
+        return;
+      }
       this.clearVad();
       stream.getTracks().forEach((track) => track.stop());
       if (this.stream === stream) this.stream = null;
@@ -127,7 +141,7 @@ export class BrowserVoice {
     };
     recorder.start();
     this.setListening(true);
-    this.startVad(stream);
+    this.startVad(stream, listenGen);
   }
   stop() {
     this.clearVad();
@@ -136,6 +150,7 @@ export class BrowserVoice {
     if (this.listening) this.setListening(false);
   }
   dispose() {
+    this.listenGeneration += 1;
     if (this.recorder) this.recorder.onstop = null;
     this.stop();
     this.stream?.getTracks().forEach((track) => track.stop());
@@ -156,6 +171,8 @@ export class BrowserVoice {
   }
   async speak(text: string) {
     if (!text.trim()) return;
+    // Never overlap TTS with an open microphone.
+    if (this.listening) return;
     const generation = ++this.generation;
     try {
       const response = await fetch("/voice/tts", {
@@ -164,7 +181,7 @@ export class BrowserVoice {
       });
       if (!response.ok) throw new Error();
       const blob = await response.blob();
-      if (generation !== this.generation) return;
+      if (generation !== this.generation || this.listening) return;
       this.playback?.pause();
       if (this.audioUrl) URL.revokeObjectURL(this.audioUrl);
       this.audioUrl = URL.createObjectURL(blob);

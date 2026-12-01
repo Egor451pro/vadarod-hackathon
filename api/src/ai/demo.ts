@@ -9,6 +9,7 @@ import { accounts, counterparties, documents, scheduledInflows, scheduledPayment
 import type { AiContext, AiProvider, AiResponse } from './interface.js';
 import type { AgentUiBlock } from '@vadarod/shared';
 import { buildCashflowCalendar, extractRehearsalFromText } from '../modules/agent/cashflow.js';
+import { withNextDocumentId } from '../modules/bank/sign.js';
 
 export type Intent =
   | 'balance'
@@ -694,42 +695,62 @@ export class DemoAiProvider implements AiProvider {
           pendingDocumentId: null,
           explainSteps: steps,
         };
+      } else if (matches.length === 1) {
+        const recipient = matches[0]!;
+        Object.assign(recipientFields, {
+          COMMON_COLUMNS_CONTRAGENT: recipient.name,
+          COMMON_COLUMNS_CONTRAGENT_IDENTIFICATION_NUMBER: recipient.unp,
+          COMMON_COLUMNS_CONTRAGENT_ACCOUNT: recipient.account,
+          COMMON_COLUMNS_CONTRAGENT_BANK_BIC: recipient.bic,
+          CONTRAGENT_BANK_NAME: recipient.bank,
+        });
+        steps.push(`Реквизиты получателя взяты из справочника (счёт …${recipient.account.slice(-4)})`);
+      } else if (cpName) {
+        return {
+          text:
+            `Контрагент «${cpName}» не найден в справочнике получателей. ` +
+            'Уточните имя или сначала откройте список операций — повтор без справочника небезопасен.',
+          blocks: [{ type: 'text', text: 'Добавьте контрагента в справочник или выберите другой платёж.' }],
+          explainSteps: steps,
+          intent: 'repeat_payment',
+        };
       }
     }
 
     // Create real draft document ready for confirm → OTP → sign
-    const maxIdRows = await db.select({ id: documents.id }).from(documents).orderBy(desc(documents.id)).limit(1);
-    const draftId = (maxIdRows[0]?.id ?? 30000000) + 1;
     const today = new Date().toLocaleDateString('ru-BY');
-    const draftAttrs = attrs.map((a) => {
-      if (a.enumName === 'COMMON_COLUMNS_DOC_DATE') return { ...a, value: today };
-      if (a.enumName === 'COMMON_COLUMNS_DOC_NUMBER') return { ...a, value: `R${draftId}` };
-      if (a.enumName === 'COMMON_COLUMNS_DOC_REFERENCE') return { ...a, value: `DRAFT-${draftId}` };
-      if (a.enumName === 'COMMON_COLUMNS_DATE_RECEIVED' || a.enumName === 'COMMON_COLUMNS_DATE_EXECUTION') {
-        return null;
+    const draftId = await withNextDocumentId(async (id, tx) => {
+      const draftAttrs = attrs.map((a) => {
+        if (a.enumName === 'COMMON_COLUMNS_DOC_DATE') return { ...a, value: today };
+        if (a.enumName === 'COMMON_COLUMNS_DOC_NUMBER') return { ...a, value: `R${id}` };
+        if (a.enumName === 'COMMON_COLUMNS_DOC_REFERENCE') return { ...a, value: `DRAFT-${id}` };
+        if (a.enumName === 'COMMON_COLUMNS_DATE_RECEIVED' || a.enumName === 'COMMON_COLUMNS_DATE_EXECUTION') {
+          return null;
+        }
+        return a;
+      }).filter((a): a is { enumName: string; value: string } => a !== null);
+
+      for (const [enumName, value] of Object.entries(recipientFields)) {
+        const field = draftAttrs.find((attr) => attr.enumName === enumName);
+        if (field) field.value = value;
+        else draftAttrs.push({ enumName, value });
       }
-      return a;
-    }).filter((a): a is { enumName: string; value: string } => a !== null);
 
-    for (const [enumName, value] of Object.entries(recipientFields)) {
-      const field = draftAttrs.find((attr) => attr.enumName === enumName);
-      if (field) field.value = value;
-      else draftAttrs.push({ enumName, value });
-    }
-
-    await db.insert(documents).values({
-      id: draftId,
-      clientId: ctx.clientId,
-      docType: 'PAYDOCBY',
-      statusId: 17010,
-      statusName: 'Готов к подписанию',
-      statusColor: '#F5A623',
-      statusIcon: 'Pending',
-      attributes: draftAttrs,
-      isFavorite: false,
-      serviceType: 'MOBILE_CLIENT',
-      customerCreatorId: 30700047,
-      postClientCreatorId: ctx.clientId,
+      await tx.insert(documents).values({
+        id,
+        clientId: ctx.clientId,
+        docType: 'PAYDOCBY',
+        statusId: 17010,
+        statusName: 'Готов к подписанию',
+        statusColor: '#F5A623',
+        statusIcon: 'Pending',
+        attributes: draftAttrs,
+        isFavorite: false,
+        serviceType: 'MOBILE_CLIENT',
+        customerCreatorId: 30700047,
+        postClientCreatorId: ctx.clientId,
+      });
+      return id;
     });
     steps.push(`Создан черновик документа #${draftId} (статус 17010)`);
 

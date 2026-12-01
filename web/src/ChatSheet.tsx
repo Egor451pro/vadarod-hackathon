@@ -179,9 +179,10 @@ export function ChatSheet({ token, onClose }: Props) {
     for (const message of session.messages) {
       if (message.role !== "assistant" || spokenIds.current.has(message.id)) continue;
       spokenIds.current.add(message.id);
-      if (message.text && voiceEnabled.current) void voice.speak(message.text);
+      // Do not start TTS while the mic is open (avoids listen+speak overlap).
+      if (message.text && voiceEnabled.current && !listening) void voice.speak(message.text);
     }
-  }, [session, voice]);
+  }, [session, voice, listening]);
 
   async function run(label: string, action: () => Promise<void>) {
     if (busyRef.current) return;
@@ -319,6 +320,15 @@ export function ChatSheet({ token, onClose }: Props) {
   function onUiAction(event: UiActionEvent) {
     if (!sessionId) return;
     if (event.action.type === "confirm" || event.action.type === "cancel") return;
+    // Harden forged ids like "pay.confirm" — never route them as plain ui-action.
+    if (event.actionId === "confirm" || event.actionId.endsWith(".confirm")) {
+      onConfirm();
+      return;
+    }
+    if (event.actionId === "cancel" || event.actionId.endsWith(".cancel")) {
+      cancelDraft();
+      return;
+    }
     if (event.action.type === "ui" && event.action.name === "explain") {
       onExplain();
       return;

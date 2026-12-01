@@ -1,6 +1,6 @@
 import type { FastifyInstance } from 'fastify';
 import { z } from 'zod';
-import { and, desc, eq, gte, ilike, lte, or, sql } from 'drizzle-orm';
+import { and, desc, eq, ilike } from 'drizzle-orm';
 import { db } from '../../db/client.js';
 import {
   clients,
@@ -8,12 +8,18 @@ import {
   counterparties,
   documents,
   idempotencyKeys,
+  agentSessions,
 } from '../../db/schema.js';
 import { ApiError } from '../../errors.js';
 import { requireAuth, requireRequestId } from '../../auth/jwt.js';
 import { writeAudit } from '../../audit.js';
 import { createHash } from 'node:crypto';
-import { config } from '../../config.js';
+import {
+  assertDemoOtp,
+  requireAgentAwaitingOtp,
+  signDocumentToAccepted,
+  withNextDocumentId,
+} from './sign.js';
 
 function idempHash(body: unknown): string {
   return createHash('sha256').update(JSON.stringify(body)).digest('hex');
@@ -216,26 +222,24 @@ export async function registerBankRoutes(app: FastifyInstance) {
         return reply.status(201).send(existing[0].responseJson);
       }
 
-      // Generate new document id
-      const maxId = await db.execute(sql`SELECT COALESCE(MAX(id),20095221)+1 AS nid FROM documents`);
-      const newId = Number((maxId.rows[0] as { nid: string }).nid);
-
-      await db.insert(documents).values({
-        id: newId,
-        clientId: id,
-        docType: body.docType,
-        statusId: 0,
-        statusName: 'Черновик',
-        statusColor: '#888888',
-        statusIcon: 'Draft',
-        attributes: [],
-        isFavorite: false,
-        serviceType: body.serviceType ?? null,
-        customerCreatorId: body.customerCreatorId ?? null,
-        postClientCreatorId: id,
+      const responsePayload = await withNextDocumentId(async (newId, tx) => {
+        await tx.insert(documents).values({
+          id: newId,
+          clientId: id,
+          docType: body.docType,
+          statusId: 0,
+          statusName: 'Черновик',
+          statusColor: '#888888',
+          statusIcon: 'Draft',
+          attributes: [],
+          isFavorite: false,
+          serviceType: body.serviceType ?? null,
+          customerCreatorId: body.customerCreatorId ?? null,
+          postClientCreatorId: id,
+        });
+        return { id: newId };
       });
-
-      const responsePayload = { id: newId };
+      const newId = responsePayload.id;
 
       await db.insert(idempotencyKeys).values({
         key: idemKey,
@@ -285,6 +289,13 @@ export async function registerBankRoutes(app: FastifyInstance) {
       const update: Partial<typeof documents.$inferInsert> = {};
       if (body.attributes !== undefined) update.attributes = body.attributes;
       if (body.statusId === 17010) {
+        // Only draft (0) or already-ready (17010) can become «Готов к подписанию».
+        if (rows[0].statusId !== 0 && rows[0].statusId !== 17010) {
+          throw new ApiError(
+            'DOCUMENT_WRONG_STATUS',
+            `Нельзя вернуть документ из статуса «${rows[0].statusName}» в «Готов к подписанию»`,
+          );
+        }
         update.statusId = 17010;
         update.statusName = 'Готов к подписанию';
         update.statusColor = '#FFA500';
@@ -327,12 +338,17 @@ export async function registerBankRoutes(app: FastifyInstance) {
       const idemKey = request.headers['x-idempotency-key'] as string | undefined;
       if (!idemKey) throw new ApiError('IDEMPOTENCY_KEY_REQUIRED', 'Требуется X-Idempotency-Key');
 
-      // Check idempotency
+      // Check idempotency (scoped to client)
       const hash = idempHash({ documentId, action: 'sign' });
       const existing = await db
         .select()
         .from(idempotencyKeys)
-        .where(eq(idempotencyKeys.key, idemKey));
+        .where(
+          and(
+            eq(idempotencyKeys.key, idemKey),
+            eq(idempotencyKeys.clientId, id),
+          ),
+        );
       if (existing[0]) {
         if (existing[0].requestHash !== hash) {
           throw new ApiError('IDEMPOTENCY_KEY_REUSED', 'Ключ уже использован');
@@ -378,38 +394,56 @@ export async function registerBankRoutes(app: FastifyInstance) {
         );
       }
 
-      // DEMO_MODE: accept "000000" otp or any value that looks like base64
-      if (config.DEMO_MODE) {
-        const otp = body.otp ?? body.signature ?? '';
-        if (otp !== '000000') {
-          const isBase64 = /^[A-Za-z0-9+/]+=*$/.test(otp) && otp.length > 0;
-          if (!isBase64) {
-            await writeAudit({
-              clientId: id, action: 'bank.documents.sign', objectType: 'document',
-              objectId: String(documentId), result: 'blocked', requestId: request.id,
-              meta: { reason: 'invalid_otp' },
-            });
-            throw new ApiError('OTP_INVALID', 'Неверный OTP. В DEMO_MODE используйте «000000»');
-          }
-        }
+      // Must already be confirmed in an agent session (awaiting_otp for this document).
+      try {
+        await requireAgentAwaitingOtp(id, documentId);
+      } catch (error) {
+        await writeAudit({
+          clientId: id,
+          action: 'bank.documents.sign',
+          objectType: 'document',
+          objectId: String(documentId),
+          result: 'blocked',
+          requestId: request.id,
+          meta: { reason: 'agent_confirm_required' },
+        });
+        throw error;
       }
 
-      const now = new Date();
-      const dateReceivedStr = `${now.getDate().toString().padStart(2, '0')}.${(now.getMonth() + 1).toString().padStart(2, '0')}.${now.getFullYear()} ${now.toTimeString().slice(0, 8)}`;
+      try {
+        assertDemoOtp(body.otp ?? body.signature);
+      } catch (error) {
+        await writeAudit({
+          clientId: id,
+          action: 'bank.documents.sign',
+          objectType: 'document',
+          objectId: String(documentId),
+          result: 'blocked',
+          requestId: request.id,
+          meta: { reason: 'invalid_otp' },
+        });
+        throw error;
+      }
 
-      // Merge DATE_RECEIVED into attributes
-      const attrs = (doc.attributes as Array<{ enumName: string; value: string }>) ?? [];
-      const updatedAttrs = attrs.filter((a) => a.enumName !== 'COMMON_COLUMNS_DATE_RECEIVED');
-      updatedAttrs.push({ enumName: 'COMMON_COLUMNS_DATE_RECEIVED', value: dateReceivedStr });
+      const signed = await signDocumentToAccepted({ documentId, clientId: id });
+      if (!signed) {
+        throw new ApiError(
+          'DOCUMENT_WRONG_STATUS',
+          'Документ больше нельзя подписать (отменён или уже обработан)',
+        );
+      }
 
-      await db.update(documents).set({
-        statusId: 17020,
-        statusName: 'Принят банком',
-        statusColor: '#2196F3',
-        statusIcon: 'Received',
-        attributes: updatedAttrs,
-        acceptedAt: now,
-      }).where(eq(documents.id, documentId));
+      // Clear agent session gate after successful bank sign.
+      await db
+        .update(agentSessions)
+        .set({ status: 'active', pendingDocumentId: null, pendingAction: null })
+        .where(
+          and(
+            eq(agentSessions.clientId, id),
+            eq(agentSessions.pendingDocumentId, documentId),
+            eq(agentSessions.status, 'awaiting_otp'),
+          ),
+        );
 
       const responsePayload = { id: documentId, status: 'Принят банком', statusId: 17020 };
 
