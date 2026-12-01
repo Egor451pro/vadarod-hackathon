@@ -96,6 +96,7 @@ export const agentUiBlockSchema = z.discriminatedUnion("type", [
   }),
   z.object({
     type: z.literal("counterparties"),
+    selectionId: z.string().optional(),
     items: z.array(counterpartySchema),
   }),
   z.object({
@@ -157,6 +158,7 @@ export const agentSessionSchema = z.object({
   status: z.enum(["active", "awaiting_confirm", "awaiting_otp", "closed"]),
   messages: z.array(agentMessageSchema),
   pendingDocumentId: z.number().nullable().optional(),
+  pendingRecipientSelection: z.string().optional(),
 });
 
 export type AgentSession = z.infer<typeof agentSessionSchema>;

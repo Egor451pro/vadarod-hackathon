@@ -130,6 +130,7 @@ export async function registerAgentRoutes(app: FastifyInstance) {
       clientId: session.clientId,
       status: session.status,
       pendingDocumentId: session.pendingDocumentId,
+      pendingRecipientSelection: session.pendingAction?.startsWith('recipient:') ? session.pendingAction : undefined,
       messages,
     });
   });
@@ -445,6 +446,16 @@ export async function registerAgentRoutes(app: FastifyInstance) {
       if (!parsed.success) throw new ApiError('BAD_REQUEST', 'actionId обязателен');
       const { actionId, payload } = parsed.data;
 
+      if (actionId === 'recipient.select' && (
+        session.status !== 'active' ||
+        !session.pendingAction?.startsWith('recipient:') ||
+        session.pendingAction !== payload?.selectionId ||
+        typeof payload?.account !== 'string' ||
+        !/^[A-Z]{2}[A-Z0-9]{26}$/.test(payload.account)
+      )) {
+        throw new ApiError('BAD_REQUEST', 'Выбор счёта устарел или указан неверный номер. Запросите повтор платежа ещё раз.');
+      }
+
       const echoText = uiActionEcho(actionId, payload);
 
       await db.insert(agentMessages).values({
@@ -755,6 +766,7 @@ function msgToDto(msg: typeof agentMessages.$inferSelect) {
 }
 
 function uiActionEcho(actionId: string, payload?: Record<string, unknown>) {
+  if (actionId === 'recipient.select') return `Выбираю счёт ${payload?.account}`;
   if (actionId === 'rehearsal.apply' || actionId === 'rehearsal') {
     const amount = typeof payload?.amount === 'string' || typeof payload?.amount === 'number'
       ? String(payload.amount)

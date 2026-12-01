@@ -9,7 +9,7 @@ export interface AiResponse {
   text: string;
   blocks: AgentUiBlock[];
   intent?: string;
-  pendingDocumentId?: number;
+  pendingDocumentId?: number | null;
   pendingAction?: string;
   explainSteps?: string[];
 }

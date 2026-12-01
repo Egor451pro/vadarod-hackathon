@@ -20,10 +20,14 @@ type Props = {
   onConfirm?: () => void;
   onCancel?: () => void;
   onOtp?: (code: string) => void;
+  activeRecipientSelection?: string;
+  onCancelRecipientSelection?: () => void;
   onUiAction?: (event: UiActionEvent) => void;
 };
 
-export function Blocks({ blocks, disabled, onConfirm, onCancel, onOtp, onUiAction }: Props) {
+export function Blocks({
+  blocks, disabled, onConfirm, onCancel, onOtp, onUiAction, activeRecipientSelection, onCancelRecipientSelection,
+}: Props) {
   const calendar = blocks.find((block) => block.type === "calendar_cashflow");
   const hasConfirmPrompt = blocks.some((block) => block.type === "confirm_prompt");
   const hasActionsConfirm = blocks.some(
@@ -147,15 +151,40 @@ export function Blocks({ blocks, disabled, onConfirm, onCancel, onOtp, onUiActio
             <ExplanationDetails facts={block.facts} assumptions={block.assumptions} />
           </section>
         );
-      case "counterparties":
+      case "counterparties": {
+        const { selectionId } = block;
+        const showChoices = selectionId && selectionId === activeRecipientSelection;
         return (
           <section className="block" key={key}>
             <h3>Уточните счёт получателя</h3>
             <ul>{block.items.map((item) => (
-              <li key={`${item.counterparty_id}-${item.account}`}>{item.name} ({item.unp}) — {item.account}</li>
+              <li key={`${item.counterparty_id}-${item.account}`}>
+                <span>{item.name} ({item.unp}) — {item.account}</span>
+                {showChoices && (
+                  <button
+                    className="secondary"
+                    type="button"
+                    disabled={disabled || !onUiAction}
+                    aria-label={`Выбрать счёт ${item.account}`}
+                    onClick={() => onUiAction?.({
+                      actionId: "recipient.select",
+                      action: { type: "ui", name: "recipient.select" },
+                      payload: { selectionId, account: item.account },
+                    })}
+                  >
+                    Выбрать счёт
+                  </button>
+                )}
+              </li>
             ))}</ul>
+            {showChoices && (
+              <button className="secondary" type="button" disabled={disabled || !onUiAction} onClick={onCancelRecipientSelection}>
+                Отмена
+              </button>
+            )}
           </section>
         );
+      }
       case "document":
         return (
           <section className="block" key={key}>

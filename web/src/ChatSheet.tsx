@@ -36,7 +36,7 @@ type VoiceGate = {
   canCompose: boolean;
   awaitingOtp: boolean;
   canConfirm: boolean;
-  hasDraft: boolean;
+  canCancel: boolean;
   sessionId: string | undefined;
 };
 
@@ -54,7 +54,7 @@ export function ChatSheet({ token, onClose }: Props) {
     canCompose: false,
     awaitingOtp: false,
     canConfirm: false,
-    hasDraft: false,
+    canCancel: false,
     sessionId: undefined,
   });
   const voiceActionsRef = useRef<{
@@ -108,7 +108,7 @@ export function ChatSheet({ token, onClose }: Props) {
       if (!gate.canCompose || !gate.sessionId) return;
 
       // Confirm / OTP: cancel phrases go through the same cancel path as the button.
-      if ((gate.hasDraft || gate.awaitingOtp) && isCancelPhrase(value)) {
+      if (gate.canCancel && isCancelPhrase(value)) {
         voiceActionsRef.current.cancelDraft(value);
         return;
       }
@@ -203,6 +203,7 @@ export function ChatSheet({ token, onClose }: Props) {
     .sort((a, b) => a.createdAt.localeCompare(b.createdAt));
   const awaitingOtp = session?.status === "awaiting_otp";
   const currentDraft = session?.pendingDocumentId;
+  const recipientSelection = session?.pendingRecipientSelection;
   const confirmMessage = currentDraft && !awaitingOtp && session?.status !== "closed"
     ? [...messages].reverse().find((message) => message.blocks.some(
       (block) => block.type === "payment_draft" && block.documentId === currentDraft && block.needsConfirmation,
@@ -217,14 +218,15 @@ export function ChatSheet({ token, onClose }: Props) {
   // Mic stays available on OTP so cancel phrases can still come in via VoicePort.
   const canListen = canCompose;
   const query = text.trim();
-  const canCancelByText = Boolean(currentDraft && isCancelPhrase(query));
+  const canCancel = Boolean(currentDraft || recipientSelection);
+  const canCancelByText = canCancel && isCancelPhrase(query);
   const canSubmit = canCompose && Boolean(query) && (!awaitingOtp || canCancelByText);
 
   voiceGateRef.current = {
     canCompose,
     awaitingOtp,
     canConfirm: Boolean(confirmMessage),
-    hasDraft: Boolean(currentDraft),
+    canCancel,
     sessionId,
   };
 
@@ -235,7 +237,7 @@ export function ChatSheet({ token, onClose }: Props) {
   }
 
   function cancelDraft(refusal?: string) {
-    if (!sessionId || !currentDraft || !canCompose) return;
+    if (!sessionId || !canCancel || !canCompose) return;
     stopListening();
     void run("Отменяем платёж…", async () => {
       const result = await api.cancelSession(token, sessionId);
@@ -369,6 +371,8 @@ export function ChatSheet({ token, onClose }: Props) {
                 onCancel={message.id === confirmMessage?.id || message.id === otpMessage?.id ? () => cancelDraft() : undefined}
                 onOtp={message.id === otpMessage?.id ? onOtp : undefined}
                 onUiAction={canSend ? onUiAction : undefined}
+                activeRecipientSelection={recipientSelection}
+                onCancelRecipientSelection={() => cancelDraft()}
               />
             </div>
           ))}

@@ -2,6 +2,7 @@
  * Demo AI provider — fully rule-based, no external API calls.
  * Implements all intents required for the hackathon MVP.
  */
+import { randomUUID } from 'node:crypto';
 import { and, desc, eq } from 'drizzle-orm';
 import { db } from '../db/client.js';
 import { accounts, counterparties, documents, scheduledInflows, scheduledPayments } from '../db/schema.js';
@@ -150,6 +151,15 @@ export class DemoAiProvider implements AiProvider {
     const steps: string[] = [];
 
     try {
+      const selection = /^recipient:(\d+):/.exec(ctx.pendingAction ?? '');
+      const account = /^(?:выбираю сч[её]т\s+)?([a-z]{2}(?:\s*[a-z0-9]){26})[.!]?$/iu.exec(userMessage.trim())?.[1]
+        ?.replace(/\s/g, '').toUpperCase();
+      if (selection && account) {
+        return await this.handleRepeatPayment(ctx, userMessage, steps, {
+          sourceId: Number(selection[1]),
+          account,
+        });
+      }
       switch (intent) {
         case 'balance':
           return await this.handleBalance(ctx, steps);
@@ -157,8 +167,12 @@ export class DemoAiProvider implements AiProvider {
           return await this.handleSearchOps(ctx, userMessage, steps);
         case 'expenses':
           return await this.handleExpenses(ctx, steps);
-        case 'repeat_payment':
-          return await this.handleRepeatPayment(ctx, userMessage, steps);
+        case 'repeat_payment': {
+          const operation = /^повтори плат[её]ж по операции №(\d+)$/iu.exec(userMessage.trim());
+          return await this.handleRepeatPayment(ctx, userMessage, steps,
+            operation ? { sourceId: Number(operation[1]) } : undefined,
+          );
+        }
         case 'forecast':
           return await this.handleForecast(ctx, steps);
         case 'cashflow':
@@ -411,6 +425,7 @@ export class DemoAiProvider implements AiProvider {
         series: chartSeries,
       });
     }
+    const repeatRequest = `Повтори платёж по операции №${result[0]!.id}`;
     blocks.push({
       type: 'actions',
       buttons: [
@@ -421,10 +436,10 @@ export class DemoAiProvider implements AiProvider {
           action: { type: 'message', text: 'Покажи расходы' },
         },
         {
-          id: 'message:Повтори последний платёж',
+          id: `message:${repeatRequest}`,
           label: 'Повторить последний',
           style: 'primary',
-          action: { type: 'message', text: 'Повтори последний платёж' },
+          action: { type: 'message', text: repeatRequest },
         },
       ],
     });
@@ -544,6 +559,7 @@ export class DemoAiProvider implements AiProvider {
     ctx: AiContext,
     userMessage: string,
     steps: string[],
+    selection?: { sourceId: number; account?: string },
   ): Promise<AiResponse> {
     steps.push('Поиск последнего платежа для повтора');
     const hint = extractCounterpartyHint(userMessage);
@@ -551,12 +567,16 @@ export class DemoAiProvider implements AiProvider {
     const rows = await db
       .select()
       .from(documents)
-      .where(and(eq(documents.clientId, ctx.clientId), eq(documents.statusId, 17041)))
+      .where(and(
+        eq(documents.clientId, ctx.clientId),
+        eq(documents.statusId, 17041),
+        selection ? eq(documents.id, selection.sourceId) : undefined,
+      ))
       .orderBy(desc(documents.id))
       .limit(20);
 
     let source: (typeof rows)[number] | undefined = rows[0];
-    if (hint) {
+    if (hint && !selection) {
       const matched = rows.find((d) => {
         const attrs = d.attributes as Array<{ enumName: string; value: string }>;
         const cntr = attrs.find((a) => a.enumName === 'COMMON_COLUMNS_CONTRAGENT')?.value ?? '';
@@ -575,7 +595,8 @@ export class DemoAiProvider implements AiProvider {
     }
 
     const attrs = source.attributes as Array<{ enumName: string; value: string }>;
-    const get = (k: string) => attrs.find((a) => a.enumName === k)?.value ?? '';
+    const recipientFields: Record<string, string> = {};
+    const get = (k: string) => recipientFields[k] ?? attrs.find((a) => a.enumName === k)?.value ?? '';
 
     // Ambiguous counterparty directory check (e.g. duplicated CP-007)
     const cpName = get('COMMON_COLUMNS_CONTRAGENT');
@@ -585,13 +606,32 @@ export class DemoAiProvider implements AiProvider {
         .from(counterparties)
         .where(and(eq(counterparties.clientId, ctx.clientId)));
       const matches = cps.filter((c) => c.name.toLowerCase().includes(cpName.toLowerCase()));
-      if (matches.length > 1) {
+      if (selection?.account) {
+        const recipient = matches.find((item) => item.account === selection.account);
+        if (!recipient) {
+          return {
+            text: 'Этот счёт не входит в список получателя. Выберите один из предложенных счетов.',
+            blocks: [],
+            explainSteps: steps,
+          };
+        }
+        Object.assign(recipientFields, {
+          COMMON_COLUMNS_CONTRAGENT: recipient.name,
+          COMMON_COLUMNS_CONTRAGENT_IDENTIFICATION_NUMBER: recipient.unp,
+          COMMON_COLUMNS_CONTRAGENT_ACCOUNT: recipient.account,
+          COMMON_COLUMNS_CONTRAGENT_BANK_BIC: recipient.bic,
+          CONTRAGENT_BANK_NAME: recipient.bank,
+        });
+        steps.push(`Выбран счёт получателя, оканчивающийся на ${recipient.account.slice(-4)}`);
+      } else if (matches.length > 1) {
         steps.push(`Неоднозначный контрагент «${cpName}»: ${matches.length} записей в справочнике`);
+        const selectionId = `recipient:${source.id}:${randomUUID()}`;
         return {
           text: `Контрагент «${cpName}» неоднозначен (${matches.length} реквизита в справочнике). Уточните счёт получателя.`,
           blocks: [
             {
               type: 'counterparties',
+              selectionId,
               items: matches.map((c) => ({
                 counterparty_id: c.id,
                 name: c.name,
@@ -602,6 +642,8 @@ export class DemoAiProvider implements AiProvider {
               })),
             },
           ],
+          pendingAction: selectionId,
+          pendingDocumentId: null,
           explainSteps: steps,
         };
       }
@@ -620,6 +662,12 @@ export class DemoAiProvider implements AiProvider {
       }
       return a;
     }).filter((a): a is { enumName: string; value: string } => a !== null);
+
+    for (const [enumName, value] of Object.entries(recipientFields)) {
+      const field = draftAttrs.find((attr) => attr.enumName === enumName);
+      if (field) field.value = value;
+      else draftAttrs.push({ enumName, value });
+    }
 
     await db.insert(documents).values({
       id: draftId,
