@@ -359,7 +359,21 @@ export function ChatSheet({ token, loadingProfile = false, initialPrompt, autoSt
   const animatedIdsRef = useRef(new Set<string>());
   const sessionSeededRef = useRef(false);
   const panelRef = useRef<HTMLDivElement>(null);
+  const logRef = useRef<HTMLDivElement>(null);
   const end = useRef<HTMLDivElement>(null);
+  const scrollRafRef = useRef<number | null>(null);
+
+  function scrollChatToEnd() {
+    const el = logRef.current;
+    if (!el) return;
+    if (scrollRafRef.current != null) cancelAnimationFrame(scrollRafRef.current);
+    scrollRafRef.current = requestAnimationFrame(() => {
+      scrollRafRef.current = requestAnimationFrame(() => {
+        scrollRafRef.current = null;
+        el.scrollTop = el.scrollHeight;
+      });
+    });
+  }
   const voice = useMemo<VoiceEngine>(() => (token ? new BrowserVoice(token) : new DemoVoice()), [token]);
 
   function abortActiveRun() {
@@ -622,10 +636,7 @@ export function ChatSheet({ token, loadingProfile = false, initialPrompt, autoSt
     };
   }, [sessionId, awaitingStatus, busy, needsRefresh, token]);
 
-  const messageCount = (session?.messages.length ?? 0) + explanations.length;
-  useEffect(() => {
-    end.current?.scrollIntoView({ behavior: "smooth", block: "end" });
-  }, [messageCount, busy]);
+  const messageCount = (session?.messages.length ?? 0) + localMessages.length + explanations.length;
 
   function speakReply(text: string | null | undefined, fromVoice: boolean, signal?: AbortSignal) {
     if (fromVoice && text && !signal?.aborted) void voice.speak(text, speaker);
@@ -689,6 +700,11 @@ export function ChatSheet({ token, loadingProfile = false, initialPrompt, autoSt
 
   const messages = [...(session?.messages ?? []), ...localMessages, ...explanations]
     .sort((a, b) => a.createdAt.localeCompare(b.createdAt));
+  const lastMessage = messages.at(-1);
+  useEffect(() => {
+    scrollChatToEnd();
+  }, [messageCount, busy, lastMessage?.id, lastMessage?.text, lastMessage?.blocks.length]);
+
   const awaitingOtp = session ? session.status === "awaiting_otp" : localFlow === "otp";
   const currentDraft = session?.pendingDocumentId ?? (localFlow !== "idle" ? 9102 : undefined);
   const confirmMessage = currentDraft && !awaitingOtp && session?.status !== "closed"
@@ -1139,7 +1155,7 @@ export function ChatSheet({ token, loadingProfile = false, initialPrompt, autoSt
           </section>
         )}
 
-        <div className="chat-log" role="log" aria-label="Сообщения">
+        <div ref={logRef} className="chat-log" role="log" aria-label="Сообщения">
           {messages.length === 0 && !busy && (
             <div className="chat-welcome">
               <div className={`welcome-logo${listening ? " active" : ""}`} aria-hidden="true">
@@ -1172,8 +1188,11 @@ export function ChatSheet({ token, loadingProfile = false, initialPrompt, autoSt
                 key={message.id}
                 message={message}
                 animate={!animatedIdsRef.current.has(message.id)}
-                onDone={(id) => animatedIdsRef.current.add(id)}
-                onProgress={() => end.current?.scrollIntoView({ behavior: "auto", block: "end" })}
+                onDone={(id) => {
+                  animatedIdsRef.current.add(id);
+                  scrollChatToEnd();
+                }}
+                onProgress={() => scrollChatToEnd()}
                 disabled={blocked}
                 updatedBlockIds={updatedBlockIds}
                 onConfirm={message.id === confirmMessage?.id ? () => onConfirm() : undefined}
