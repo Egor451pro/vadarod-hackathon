@@ -1,15 +1,16 @@
 import type { FastifyInstance, FastifyRequest } from 'fastify';
 import { z } from 'zod';
-import { and, eq, ne, asc, desc, inArray } from 'drizzle-orm';
+import { and, eq, ne, asc, desc, inArray, sql } from 'drizzle-orm';
 import { db } from '../../db/client.js';
 import { agentSessions, agentMessages, documents, idempotencyKeys } from '../../db/schema.js';
 import { ApiError } from '../../errors.js';
 import { requireAuth } from '../../auth/jwt.js';
 import { writeAudit } from '../../audit.js';
 import { createAiProvider } from '../../ai/createProvider.js';
-import type { AiContext, AiMessage } from '../../ai/interface.js';
+import type { AiContext, AiMessage, AiResponse } from '../../ai/interface.js';
 import { demoFaultsSchema, documentStatusIds, type AgentUiBlock, type DemoFaults } from '@vadarod/shared';
 import { config } from '../../config.js';
+import { isActionRecall, summarizeActions } from '../../ai/actionMemory.js';
 import { extractDemoBankFault } from '../../ai/nlu.js';
 import { createHash } from 'node:crypto';
 import { assertDemoOtp, rejectSignableDocument, signDocumentToAccepted } from '../bank/sign.js';
@@ -25,6 +26,28 @@ async function recentHistory(sessionId: string, currentMessageId: string): Promi
     .orderBy(desc(agentMessages.createdAt), desc(agentMessages.id))
     .limit(24);
   return rows.reverse().map(({ role, text }) => ({ role: role as AiMessage['role'], text: text ?? '' }));
+}
+
+async function recallActions(sessionId: string): Promise<AiResponse> {
+  const rows = await db.select({
+    actions: sql<string[]>`jsonb_path_query_array(${agentMessages.blocks},
+      '$[*].type')`,
+    cancelled: sql<boolean>`starts_with(${agentMessages.text}, 'Платёж отменён. Черновик #')`,
+    expenses: sql<boolean>`jsonb_path_exists(${agentMessages.blocks},
+      '$[*] ? (@.type == "chart" && @.title == "Расходы по дням")')`,
+  }).from(agentMessages)
+    .where(and(eq(agentMessages.sessionId, sessionId), eq(agentMessages.role, 'assistant')))
+    .orderBy(desc(agentMessages.createdAt), desc(agentMessages.id))
+    .limit(100);
+  return {
+    text: summarizeActions(rows.map(row => {
+      if (row.cancelled) return ['payment_cancelled'];
+      if (row.expenses) return ['expenses'];
+      return row.actions;
+    })),
+    blocks: [],
+    intent: 'action_memory',
+  };
 }
 
 function parseDemoFaults(raw: unknown): DemoFaults {
@@ -352,7 +375,9 @@ export async function registerAgentRoutes(app: FastifyInstance) {
         pendingAction: session.pendingAction,
       };
 
-      const aiResp = await aiProvider.respond(aiCtx, faultQuery ?? text);
+      const aiResp = faultQuery === undefined && isActionRecall(text)
+        ? await recallActions(id)
+        : await aiProvider.respond(aiCtx, faultQuery ?? text);
       if (aiResp.bankFailure) {
         request.log.warn({ code: 'UPSTREAM_ERROR', ...aiResp.bankFailure }, 'Agent bank operation failed');
       }
@@ -369,7 +394,7 @@ export async function registerAgentRoutes(app: FastifyInstance) {
         })
         .returning();
 
-      if (aiResp.intent !== 'explain') {
+      if (aiResp.intent !== 'explain' && aiResp.intent !== 'action_memory') {
         await db.update(agentSessions).set({
           pendingAction: aiResp.pendingAction,
           pendingDocumentId: aiResp.pendingDocumentId,
@@ -688,7 +713,9 @@ export async function registerAgentRoutes(app: FastifyInstance) {
         pendingAction: session.pendingAction,
       };
 
-      const aiResp = await aiProvider.respond(aiCtx, echoText);
+      const aiResp = isActionRecall(echoText)
+        ? await recallActions(id)
+        : await aiProvider.respond(aiCtx, echoText);
       if (aiResp.bankFailure) {
         request.log.warn({ code: 'UPSTREAM_ERROR', ...aiResp.bankFailure }, 'Agent bank operation failed');
       }
@@ -704,7 +731,7 @@ export async function registerAgentRoutes(app: FastifyInstance) {
         })
         .returning();
 
-      if (aiResp.intent !== 'explain') {
+      if (aiResp.intent !== 'explain' && aiResp.intent !== 'action_memory') {
         await db.update(agentSessions).set({
           pendingAction: aiResp.pendingAction,
           pendingDocumentId: aiResp.pendingDocumentId,

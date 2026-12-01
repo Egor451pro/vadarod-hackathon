@@ -109,3 +109,15 @@ test('demo handles free-form follow-ups without giving the model access to banki
   assert.deepEqual(result.blocks, []);
   assert.equal(result.pendingDocumentId, undefined);
 });
+
+test('action recall uses coarse categories and distinguishes a draft from a sent payment', async () => {
+  const { isActionRecall, summarizeActions } = await import('./actionMemory.js');
+  assert.ok(isActionRecall('Напомни, что мы делали в этом чате?'));
+  assert.ok(isActionRecall('А что ты уже сделал?'));
+  assert.ok(!isActionRecall('Что ты можешь сделать?'));
+  assert.ok(!isActionRecall('Покажи баланс'));
+  assert.equal(summarizeActions([['payment_draft'], ['actions'], ['balance']]),
+    'В этом чате мы проверили баланс, подготовили черновик платежа.');
+  assert.match(summarizeActions([['document'], ['payment_diff']]), /после подтверждения/u);
+  assert.doesNotMatch(summarizeActions([['ООО Альфа', '1900 BYN'], ['sources']]), /Альфа|1900/u);
+});
