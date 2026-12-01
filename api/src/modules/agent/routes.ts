@@ -165,6 +165,34 @@ export async function registerAgentRoutes(app: FastifyInstance) {
         meta: { text: text.slice(0, 200) },
       });
 
+      const hasPendingPayment = Boolean(session.pendingDocumentId) ||
+        session.status === 'awaiting_otp' ||
+        Boolean(session.pendingAction);
+
+      // Text "Нет" / "отмена" cancels the pending draft the same way as the cancel button.
+      if (hasPendingPayment && isCancelText(text)) {
+        const cancelMsg = await cancelPendingPayment({
+          sessionId: id,
+          clientId: request.clientId,
+          session,
+          requestId: request.id,
+          via: 'message',
+        });
+        return reply.send(msgToDto(cancelMsg));
+      }
+
+      // Text "Да" confirms a pending draft (before OTP), same as the confirm button.
+      if (session.pendingDocumentId && session.status !== 'awaiting_otp' && isConfirmText(text)) {
+        const confirmMsg = await confirmPendingPayment({
+          sessionId: id,
+          clientId: request.clientId,
+          session,
+          requestId: request.id,
+          via: 'message',
+        });
+        return reply.send(msgToDto(confirmMsg));
+      }
+
       // Build history for context
       const history = await db
         .select()
@@ -236,28 +264,14 @@ export async function registerAgentRoutes(app: FastifyInstance) {
         );
       }
 
-      await db.update(agentSessions)
-        .set({ status: 'awaiting_otp' })
-        .where(eq(agentSessions.id, id));
-
-      const [confirmMsg] = await db.insert(agentMessages).values({
+      const confirmMsg = await confirmPendingPayment({
         sessionId: id,
-        role: 'assistant',
-        text: 'Подтверждение получено. Введите OTP-код (в DEMO_MODE: 000000).',
-        blocks: [{ type: 'otp_prompt', message: 'Введите одноразовый код из SMS' }] as AgentUiBlock[],
-      }).returning();
-
-      await writeAudit({
         clientId: request.clientId,
-        action: 'agent.confirm',
-        objectType: 'session',
-        objectId: id,
-        result: 'ok',
+        session,
         requestId: request.id,
-        meta: { pendingAction: session.pendingAction },
+        via: 'confirm',
       });
-
-      return reply.send(msgToDto(confirmMsg!));
+      return reply.send(msgToDto(confirmMsg));
     },
   );
 
@@ -273,51 +287,14 @@ export async function registerAgentRoutes(app: FastifyInstance) {
         throw new ApiError('BAD_REQUEST', 'Нет ожидающего платежа для отмены');
       }
 
-      const pendingId = session.pendingDocumentId;
-      if (pendingId) {
-        const rows = await db
-          .select()
-          .from(documents)
-          .where(and(eq(documents.id, pendingId), eq(documents.clientId, request.clientId)));
-        if (rows[0] && (rows[0].statusId === 17010 || rows[0].statusId === 0)) {
-          await db.update(documents).set({
-            statusId: 17050,
-            statusName: 'Отклонён',
-            statusColor: '#E53935',
-            statusIcon: 'Reject',
-          }).where(eq(documents.id, pendingId));
-        }
-      }
-
-      await db.update(agentSessions).set({
-        status: 'active',
-        pendingDocumentId: null,
-        pendingAction: null,
-        lastExplain: {
-          steps: ['Пользователь отменил подготовку платежа', pendingId ? `Черновик #${pendingId} отклонён` : 'Черновика не было'],
-        } as unknown,
-      }).where(eq(agentSessions.id, id));
-
-      const [cancelMsg] = await db.insert(agentMessages).values({
+      const cancelMsg = await cancelPendingPayment({
         sessionId: id,
-        role: 'assistant',
-        text: pendingId
-          ? `Платёж отменён. Черновик #${pendingId} отклонён, деньги не отправлялись.`
-          : 'Действие отменено.',
-        blocks: [{ type: 'text', text: 'Можете сформулировать новый запрос.' }] as AgentUiBlock[],
-      }).returning();
-
-      await writeAudit({
         clientId: request.clientId,
-        action: 'agent.cancel',
-        objectType: 'session',
-        objectId: id,
-        result: 'ok',
+        session,
         requestId: request.id,
-        meta: { pendingDocumentId: pendingId },
+        via: 'cancel',
       });
-
-      return reply.send(msgToDto(cancelMsg!));
+      return reply.send(msgToDto(cancelMsg));
     },
   );
 
@@ -491,72 +468,27 @@ export async function registerAgentRoutes(app: FastifyInstance) {
         if (!session.pendingDocumentId) {
           throw new ApiError('BAD_REQUEST', 'Нет черновика платежа для подтверждения.');
         }
-        await db.update(agentSessions)
-          .set({ status: 'awaiting_otp' })
-          .where(eq(agentSessions.id, id));
-
-        const [confirmMsg] = await db.insert(agentMessages).values({
+        const confirmMsg = await confirmPendingPayment({
           sessionId: id,
-          role: 'assistant',
-          text: 'Подтверждение получено. Введите OTP-код (в DEMO_MODE: 000000).',
-          blocks: [{ type: 'otp_prompt', message: 'Введите одноразовый код из SMS' }] as AgentUiBlock[],
-        }).returning();
-
-        await writeAudit({
           clientId: request.clientId,
-          action: 'agent.confirm',
-          objectType: 'session',
-          objectId: id,
-          result: 'ok',
+          session,
           requestId: request.id,
-          meta: { via: 'ui-action', actionId },
+          via: 'ui-action',
+          actionId,
         });
-
-        return reply.send(msgToDto(confirmMsg!));
+        return reply.send(msgToDto(confirmMsg));
       }
 
       if (actionId === 'cancel' || actionId.endsWith('.cancel')) {
-        const pendingId = session.pendingDocumentId;
-        if (pendingId) {
-          const rows = await db
-            .select()
-            .from(documents)
-            .where(and(eq(documents.id, pendingId), eq(documents.clientId, request.clientId)));
-          if (rows[0] && (rows[0].statusId === 17010 || rows[0].statusId === 0)) {
-            await db.update(documents).set({
-              statusId: 17050,
-              statusName: 'Отклонён',
-              statusColor: '#E53935',
-              statusIcon: 'Reject',
-            }).where(eq(documents.id, pendingId));
-          }
-        }
-        await db.update(agentSessions).set({
-          status: 'active',
-          pendingDocumentId: null,
-          pendingAction: null,
-        }).where(eq(agentSessions.id, id));
-
-        const [cancelMsg] = await db.insert(agentMessages).values({
+        const cancelMsg = await cancelPendingPayment({
           sessionId: id,
-          role: 'assistant',
-          text: pendingId
-            ? `Платёж отменён. Черновик #${pendingId} отклонён, деньги не отправлялись.`
-            : 'Действие отменено.',
-          blocks: [{ type: 'text', text: 'Можете сформулировать новый запрос.' }] as AgentUiBlock[],
-        }).returning();
-
-        await writeAudit({
           clientId: request.clientId,
-          action: 'agent.cancel',
-          objectType: 'session',
-          objectId: id,
-          result: 'ok',
+          session,
           requestId: request.id,
-          meta: { via: 'ui-action', actionId, pendingDocumentId: pendingId },
+          via: 'ui-action',
+          actionId,
         });
-
-        return reply.send(msgToDto(cancelMsg!));
+        return reply.send(msgToDto(cancelMsg));
       }
 
       const history = await db
@@ -675,6 +607,116 @@ async function getSession(sessionId: string, clientId: number) {
 
   if (!rows[0]) throw new ApiError('NOT_FOUND', 'Сессия не найдена');
   return rows[0];
+}
+
+function isCancelText(text: string): boolean {
+  const t = text.trim().toLowerCase().replace(/[.!?…]+$/u, '').trim();
+  return /^(нет|не|отмена|отменить|отклонить|cancel|no)$/u.test(t);
+}
+
+function isConfirmText(text: string): boolean {
+  const t = text.trim().toLowerCase().replace(/[.!?…]+$/u, '').trim();
+  return /^(да|подтверждаю|подтвердить|отправляй|отправь|yes|ok|ок)$/u.test(t);
+}
+
+async function confirmPendingPayment(params: {
+  sessionId: string;
+  clientId: number;
+  session: typeof agentSessions.$inferSelect;
+  requestId: string;
+  via: string;
+  actionId?: string;
+}) {
+  const { sessionId, clientId, session, requestId, via, actionId } = params;
+
+  await db.update(agentSessions)
+    .set({ status: 'awaiting_otp' })
+    .where(eq(agentSessions.id, sessionId));
+
+  const [confirmMsg] = await db.insert(agentMessages).values({
+    sessionId,
+    role: 'assistant',
+    text: 'Подтверждение получено. Введите OTP-код (в DEMO_MODE: 000000).',
+    blocks: [{ type: 'otp_prompt', message: 'Введите одноразовый код из SMS' }] as AgentUiBlock[],
+  }).returning();
+
+  await writeAudit({
+    clientId,
+    action: 'agent.confirm',
+    objectType: 'session',
+    objectId: sessionId,
+    result: 'ok',
+    requestId,
+    meta: {
+      via,
+      actionId: actionId ?? null,
+      pendingAction: session.pendingAction,
+    },
+  });
+
+  return confirmMsg!;
+}
+
+async function cancelPendingPayment(params: {
+  sessionId: string;
+  clientId: number;
+  session: typeof agentSessions.$inferSelect;
+  requestId: string;
+  via: string;
+  actionId?: string;
+}) {
+  const { sessionId, clientId, session, requestId, via, actionId } = params;
+  const pendingId = session.pendingDocumentId;
+
+  if (pendingId) {
+    const rows = await db
+      .select()
+      .from(documents)
+      .where(and(eq(documents.id, pendingId), eq(documents.clientId, clientId)));
+    if (rows[0] && (rows[0].statusId === 17010 || rows[0].statusId === 0)) {
+      await db.update(documents).set({
+        statusId: 17050,
+        statusName: 'Отклонён',
+        statusColor: '#E53935',
+        statusIcon: 'Reject',
+      }).where(eq(documents.id, pendingId));
+    }
+  }
+
+  await db.update(agentSessions).set({
+    status: 'active',
+    pendingDocumentId: null,
+    pendingAction: null,
+    lastExplain: {
+      steps: [
+        via === 'message'
+          ? 'Пользователь ответил «Нет» / отмена текстом'
+          : 'Пользователь отменил подготовку платежа',
+        pendingId ? `Черновик #${pendingId} отклонён` : 'Черновика не было',
+      ],
+    } as unknown,
+  }).where(eq(agentSessions.id, sessionId));
+
+  const [cancelMsg] = await db.insert(agentMessages).values({
+    sessionId,
+    role: 'assistant',
+    text: pendingId
+      ? `Платёж отменён. Черновик #${pendingId} отклонён, деньги не отправлялись.`
+      : 'Действие отменено.',
+    blocks: [{ type: 'text', text: 'Можете сформулировать новый запрос.' }] as AgentUiBlock[],
+  }).returning();
+
+  await writeAudit({
+    clientId,
+    action: 'agent.cancel',
+    objectType: 'session',
+    objectId: sessionId,
+    result: 'ok',
+    requestId,
+    meta: { via, actionId: actionId ?? null, pendingDocumentId: pendingId },
+  });
+
+  return cancelMsg!;
 }
 
 async function promoteAcceptedDocs(clientId: number) {

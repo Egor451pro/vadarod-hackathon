@@ -660,7 +660,11 @@ export class DemoAiProvider implements AiProvider {
     };
 
     return {
+<<<<<<< Updated upstream
       text: 'Черновик готов. Проверьте сумму и реквизиты.',
+=======
+      text: 'Подготовил повторный платёж. Подтвердите кнопкой или напишите «Да»/«Нет» — без confirm+OTP деньги не уйдут.',
+>>>>>>> Stashed changes
       blocks: [
         block,
         { type: 'confirm_prompt', message: 'Отправить этот платёж?', pendingAction: `repeat:${source.id}` },
