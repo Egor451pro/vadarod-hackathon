@@ -3,9 +3,14 @@ import test from 'node:test';
 import { classifyIntent } from './deepseek.js';
 
 test('classifies a request using the DeepSeek response', async () => {
-  const mockFetch: typeof fetch = async () => new Response(JSON.stringify({
+  const mockFetch: typeof fetch = async (_url, options) => {
+    const body = JSON.parse(String(options?.body));
+    assert.equal(body.model, 'deepseek-flash');
+    assert.equal(body.thinking.type, 'disabled');
+    return new Response(JSON.stringify({
     choices: [{ message: { content: '{"intent":"repeat_payment"}' } }],
-  }), { status: 200 });
+    }), { status: 200 });
+  };
   assert.equal(await classifyIntent('test-key', 'Повтори платёж', [], mockFetch), 'repeat_payment');
 });
 
