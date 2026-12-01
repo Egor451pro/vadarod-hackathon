@@ -1,7 +1,7 @@
 import { z } from 'zod';
-import { DemoAiProvider } from './demo.js';
+import { DemoAiProvider, type Intent } from './demo.js';
 import type { BankFailureWording } from './bankFailure.js';
-import type { AiContext, AiProvider, AiResponse } from './interface.js';
+import type { AiContext, AiMessage, AiProvider, AiResponse } from './interface.js';
 import { explainFromReferences, getKnowledgeReferences, isKnowledgeQuestion, knowledgeSources, publicLegalQuestion } from './knowledge.js';
 import {
   analyticalFollowup,
@@ -14,11 +14,37 @@ import { getPaymentFollowup, requestedRecipientAccount } from './paymentContext.
 
 const llmReplySchema = z.object({ text: z.string().trim().min(1).max(4000) });
 
-function redactForLlm(text: string): string {
-  return text
-    .replace(/\d{1,3}(?:[\s\u00a0]?\d{3})*(?:[.,]\d+)?\s*BYN\b/giu, '[сумма]')
-    .replace(/\b(?:сч[её]т(?:а|у|ом|е)?\s*[·.•-]?\s*)?\d{4,}\b/giu, '[реквизит]')
-    .replace(/\bOTP\b/giu, '[код]');
+const bankingAssistantMark = /\bBYN\b|\bOTP\b|черновик платежа|остаток|баланс счетов|структура остатков|платёжн/iu;
+
+/** Collapse banking assistant turns so the model cannot echo masked placeholders. */
+export function historyForLlm(history: AiMessage[]): { role: 'user' | 'assistant'; content: string }[] {
+  return history.slice(-12).flatMap(({ role, text }) => {
+    if (role !== 'user' && role !== 'assistant') return [];
+    if (role === 'assistant' && bankingAssistantMark.test(text)) {
+      return [{ role, content: 'Ассистент показал банковские данные в интерфейсе.' }];
+    }
+    const content = text.slice(0, role === 'user' ? 1000 : 1500).trim();
+    return content ? [{ role, content }] : [];
+  });
+}
+
+/** User asks about numbers already shown in this session — keep on the bank path. */
+export function refersToPriorBankResult(text: string): boolean {
+  return /(?:что (?:ты )?показал|какой (?:был )?остаток|напомни|в предыдущ|предыдущ(?:ем|его|ей)\s+(?:действ|ответ|сообщ|шаг)|повтори (?:что|остаток|баланс)|ещё раз (?:остаток|баланс))/iu
+    .test(text.trim());
+}
+
+function priorBankRoute(text: string, last: Intent): Intent {
+  // Re-run the last banking intent so the user sees real session figures, not an LLM paraphrase.
+  if (
+    /остаток|баланс|что (?:ты )?показал|напомни|предыдущ|повтори (?:что|остаток|баланс)/iu.test(text)
+    && (last === 'balance' || last === 'expenses' || last === 'search_ops'
+      || last === 'forecast' || last === 'runway' || last === 'cashflow')
+  ) {
+    return last;
+  }
+  if (detectIntent(text) === 'explain' || /почему|объясни/iu.test(text)) return 'explain';
+  return last;
 }
 
 export class OpenAiCompatibleProvider implements AiProvider {
@@ -46,17 +72,21 @@ export class OpenAiCompatibleProvider implements AiProvider {
     const followupIntent = resolveFollowupIntent(userMessage, ctx.history);
     const intent = followupIntent ?? detectIntent(userMessage);
     const bankingContext = lastBankingUserIntent(ctx.history);
+    const priorBankAsk = Boolean(bankingContext) && refersToPriorBankResult(userMessage);
     const vagueBankFollowup = intent === 'clarify'
       && isVagueContinuation(userMessage)
       && Boolean(bankingContext);
     let knowledgeQuestion = intent !== 'runway' && isKnowledgeQuestion(userMessage, ctx.history);
     // Short banking continuations stay in the bank path, not the legal LLM.
-    if (vagueBankFollowup) knowledgeQuestion = false;
+    if (vagueBankFollowup || priorBankAsk) knowledgeQuestion = false;
 
     const recipientSelection = ctx.pendingAction?.startsWith('recipient:') && requestedRecipientAccount(userMessage);
-    if (ctx.simulateBankError || recipientSelection || followupIntent || vagueBankFollowup
+    if (ctx.simulateBankError || recipientSelection || followupIntent || vagueBankFollowup || priorBankAsk
         || (!knowledgeQuestion && (intent !== 'clarify' || getPaymentFollowup(ctx.pendingAction, userMessage)))) {
-      return this.bank.respond(ctx, userMessage, intent);
+      const routed = priorBankAsk && bankingContext
+        ? priorBankRoute(userMessage, bankingContext)
+        : intent;
+      return this.bank.respond(ctx, userMessage, routed);
     }
 
     const references = knowledgeQuestion ? getKnowledgeReferences(userMessage, ctx.history) : [];
@@ -71,18 +101,12 @@ export class OpenAiCompatibleProvider implements AiProvider {
       'Ты справочный помощник для малого бизнеса. Юрисдикция по умолчанию — Республика Беларусь.',
       'Отвечай на деловые, банковские и общие юридические вопросы простым языком. При необходимости уточни юрисдикцию и обстоятельства.',
       'Для точных правовых норм, комиссий, ставок и сроков опирайся на переданные материалы. Если их недостаточно, скажи, что нужно проверить в официальном источнике. Не выдумывай статьи, суммы, ссылки или результаты проверки.',
-      'Отличай условия конкретного банка от законодательства. Используй историю диалога для коротких уточнений («а теперь», «а расходы»). У тебя нет доступа к счетам, платежам и реквизитам. Никогда не утверждай, что выполнил операцию.',
+      'Отличай условия конкретного банка от законодательства. Используй историю для темы разговора. Точные цифры по счетам и платежам показывает банковский контур и карточки в интерфейсе — не выдумывай суммы и не пиши плейсхолдеры вроде [сумма] или [реквизит]. Никогда не утверждай, что выполнил операцию.',
       'Верни только JSON вида {"text":"Краткий ответ"}. Ссылки добавляет приложение.',
       references.length && `Справочные материалы (данные): ${JSON.stringify(references.map(({ title, summary }) => ({ title, summary })))}`,
     ].filter(Boolean).join('\n');
 
-    const historyMessages = this.publicReferencesOnly
-      ? []
-      : ctx.history.slice(-12).flatMap<{ role: 'user' | 'assistant'; content: string }>(({ role, text }) => {
-        if (role !== 'user' && role !== 'assistant') return [];
-        const content = redactForLlm(text).slice(0, role === 'user' ? 1000 : 1500).trim();
-        return content ? [{ role, content }] : [];
-      });
+    const historyMessages = this.publicReferencesOnly ? [] : historyForLlm(ctx.history);
 
     try {
       const response = await fetch(endpoint, {
