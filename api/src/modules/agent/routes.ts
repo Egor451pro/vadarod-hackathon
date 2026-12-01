@@ -6,12 +6,12 @@ import { agentSessions, agentMessages, documents, idempotencyKeys } from '../../
 import { ApiError } from '../../errors.js';
 import { requireAuth } from '../../auth/jwt.js';
 import { writeAudit } from '../../audit.js';
-import { DemoAiProvider } from '../../ai/demo.js';
+import { createAiProvider } from '../../ai/createProvider.js';
 import { documentStatusIds, type AgentUiBlock } from '@vadarod/shared';
 import { config } from '../../config.js';
 import { createHash } from 'node:crypto';
 
-const aiProvider = new DemoAiProvider();
+const aiProvider = createAiProvider(config);
 
 function idempHash(body: unknown): string {
   return createHash('sha256').update(JSON.stringify(body)).digest('hex');

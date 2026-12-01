@@ -11,6 +11,7 @@ import type { AgentUiBlock } from '@vadarod/shared';
 type Intent =
   | 'balance'
   | 'search_ops'
+  | 'expenses'
   | 'repeat_payment'
   | 'forecast'
   | 'explain'
@@ -22,6 +23,7 @@ function detectIntent(text: string): Intent {
   if (/повтор|оплати как|снова|повторить|ещё раз|еще раз/.test(t)) return 'repeat_payment';
   if (/прогноз|план.*платеж|предстоит|кассов|разрыв/.test(t)) return 'forecast';
   if (/почему|объясни|как так|откуда|источник/.test(t)) return 'explain';
+  if (/расход|трат|по контрагент|диаграмм|статистик/.test(t)) return 'expenses';
   if (
     /найти|найди|покажи|операц|платеж|платёж|перевод|список|история/.test(t)
   )
@@ -46,6 +48,8 @@ export class DemoAiProvider implements AiProvider {
           return await this.handleBalance(ctx, steps);
         case 'search_ops':
           return await this.handleSearchOps(ctx, userMessage, steps);
+        case 'expenses':
+          return await this.handleExpenses(ctx, steps);
         case 'repeat_payment':
           return await this.handleRepeatPayment(ctx, userMessage, steps);
         case 'forecast':
@@ -58,8 +62,27 @@ export class DemoAiProvider implements AiProvider {
     } catch {
       steps.push('Не удалось получить данные для ответа');
       return {
-        text: `Произошла ошибка при обработке запроса. Пожалуйста, уточните запрос или попробуйте позже.`,
-        blocks: [],
+        text: 'Произошла ошибка при обработке запроса. Уточните запрос или попробуйте позже.',
+        blocks: [
+          {
+            type: 'actions',
+            title: 'Что дальше?',
+            buttons: [
+              {
+                id: 'message:Покажи все операции',
+                label: 'Показать все операции',
+                style: 'primary',
+                action: { type: 'message', text: 'Покажи все операции' },
+              },
+              {
+                id: 'message:Покажи баланс',
+                label: 'Баланс',
+                style: 'secondary',
+                action: { type: 'message', text: 'Покажи баланс' },
+              },
+            ],
+          },
+        ],
         explainSteps: steps,
       };
     }
@@ -101,9 +124,21 @@ export class DemoAiProvider implements AiProvider {
       })),
     };
 
+    const chart: AgentUiBlock = {
+      type: 'chart',
+      title: 'Структура остатков',
+      kind: 'bar',
+      unit: 'BYN',
+      series: unique.map((a) => ({
+        label: a.iban.slice(-4),
+        value: parseFloat(a.balance) || 0,
+      })),
+    };
+
     return {
       text: `Текущий баланс: ${total.toFixed(2)} BYN по ${unique.length} счёт(ам).`,
-      blocks: [block],
+      blocks: [block, chart],
+      intent: 'balance',
       explainSteps: steps,
     };
   }
@@ -146,7 +181,26 @@ export class DemoAiProvider implements AiProvider {
                 bic: c.bic,
               })),
             },
+            {
+              type: 'actions',
+              title: 'Уточнение',
+              buttons: [
+                {
+                  id: 'message:Покажи все операции',
+                  label: 'Показать все',
+                  style: 'secondary',
+                  action: { type: 'message', text: 'Покажи все операции' },
+                },
+                {
+                  id: 'message:Расходы',
+                  label: 'Расходы по контрагентам',
+                  style: 'primary',
+                  action: { type: 'message', text: 'Покажи расходы' },
+                },
+              ],
+            },
           ],
+          intent: 'search_ops',
           explainSteps: steps,
         };
       }
@@ -162,8 +216,28 @@ export class DemoAiProvider implements AiProvider {
       if (!result.length) {
         steps.push(`По контрагенту «${hint}» операций нет`);
         return {
-          text: `По контрагенту «${hint}» исполненных операций не найдено. Уточните имя или период, либо попросите показать все платежи.`,
-          blocks: [{ type: 'text', text: 'Пустой результат. Следующий шаг: уточните запрос.' }],
+          text: `По контрагенту «${hint}» исполненных операций не найдено.`,
+          blocks: [
+            { type: 'text', text: 'Пустой результат. Выберите следующий шаг.' },
+            {
+              type: 'actions',
+              buttons: [
+                {
+                  id: 'message:Покажи все операции',
+                  label: 'Показать все',
+                  style: 'primary',
+                  action: { type: 'message', text: 'Покажи все операции' },
+                },
+                {
+                  id: 'message:Покажи баланс',
+                  label: 'Баланс',
+                  style: 'secondary',
+                  action: { type: 'message', text: 'Покажи баланс' },
+                },
+              ],
+            },
+          ],
+          intent: 'search_ops',
           explainSteps: steps,
         };
       }
@@ -172,7 +246,21 @@ export class DemoAiProvider implements AiProvider {
     if (!result.length) {
       return {
         text: 'Исполненные операции не найдены.',
-        blocks: [{ type: 'text', text: 'Нет исполненных платежей.' }],
+        blocks: [
+          { type: 'text', text: 'Нет исполненных платежей.' },
+          {
+            type: 'actions',
+            buttons: [
+              {
+                id: 'message:Покажи баланс',
+                label: 'Показать баланс',
+                style: 'primary',
+                action: { type: 'message', text: 'Покажи баланс' },
+              },
+            ],
+          },
+        ],
+        intent: 'search_ops',
         explainSteps: steps,
       };
     }
@@ -192,11 +280,153 @@ export class DemoAiProvider implements AiProvider {
       };
     });
 
-    const block: AgentUiBlock = { type: 'operations', title: 'Последние операции', items };
+    const byCp = new Map<string, number>();
+    for (const item of items) {
+      const key = item.counterparty || 'Прочее';
+      byCp.set(key, (byCp.get(key) ?? 0) + (parseFloat(item.amount ?? '0') || 0));
+    }
+    const chartSeries = [...byCp.entries()]
+      .sort((a, b) => b[1] - a[1])
+      .slice(0, 6)
+      .map(([label, value]) => ({ label: label.slice(0, 18), value }));
+
+    const blocks: AgentUiBlock[] = [
+      { type: 'operations', title: 'Последние операции', items },
+    ];
+    if (chartSeries.length) {
+      blocks.push({
+        type: 'chart',
+        title: 'Суммы по контрагентам',
+        kind: 'bar',
+        unit: 'BYN',
+        series: chartSeries,
+      });
+    }
+    blocks.push({
+      type: 'actions',
+      buttons: [
+        {
+          id: 'message:Покажи расходы',
+          label: 'Разрез расходов',
+          style: 'secondary',
+          action: { type: 'message', text: 'Покажи расходы' },
+        },
+        {
+          id: 'message:Повтори последний платёж',
+          label: 'Повторить последний',
+          style: 'primary',
+          action: { type: 'message', text: 'Повтори последний платёж' },
+        },
+      ],
+    });
 
     return {
       text: `Нашёл ${items.length} операций.`,
-      blocks: [block],
+      blocks,
+      intent: 'search_ops',
+      explainSteps: steps,
+    };
+  }
+
+  private async handleExpenses(ctx: AiContext, steps: string[]): Promise<AiResponse> {
+    steps.push('Агрегация расходов PAYDOCBY');
+    const rows = await db
+      .select()
+      .from(documents)
+      .where(and(eq(documents.clientId, ctx.clientId), eq(documents.statusId, 17041)))
+      .orderBy(desc(documents.id))
+      .limit(40);
+
+    if (!rows.length) {
+      return {
+        text: 'Нет исполненных платежей для анализа расходов.',
+        blocks: [
+          {
+            type: 'actions',
+            buttons: [
+              {
+                id: 'message:Покажи баланс',
+                label: 'Баланс',
+                style: 'primary',
+                action: { type: 'message', text: 'Покажи баланс' },
+              },
+            ],
+          },
+        ],
+        intent: 'expenses',
+        explainSteps: steps,
+      };
+    }
+
+    const items = rows.map((d) => {
+      const attrs = d.attributes as Array<{ enumName: string; value: string }>;
+      const get = (k: string) => attrs.find((a) => a.enumName === k)?.value;
+      return {
+        id: d.id,
+        date: get('COMMON_COLUMNS_DOC_DATE'),
+        amount: get('COMMON_COLUMNS_AMOUNT'),
+        counterparty: get('COMMON_COLUMNS_CONTRAGENT'),
+        purpose: get('PAYMENT_PURPOSE'),
+        source: 'bank.mock/documents',
+      };
+    });
+
+    const byCp = new Map<string, number>();
+    const byDay = new Map<string, number>();
+    for (const item of items) {
+      const cp = item.counterparty || 'Прочее';
+      byCp.set(cp, (byCp.get(cp) ?? 0) + (parseFloat(item.amount ?? '0') || 0));
+      const day = (item.date || '??').slice(0, 5);
+      byDay.set(day, (byDay.get(day) ?? 0) + (parseFloat(item.amount ?? '0') || 0));
+    }
+
+    const cpSeries = [...byCp.entries()]
+      .sort((a, b) => b[1] - a[1])
+      .slice(0, 6)
+      .map(([label, value]) => ({ label: label.slice(0, 16), value }));
+    const daySeries = [...byDay.entries()]
+      .slice(0, 8)
+      .map(([label, value]) => ({ label, value }));
+
+    steps.push(`Контрагентов: ${byCp.size}, дней в выборке: ${byDay.size}`);
+
+    return {
+      text: `Расходы по ${items.length} операциям: топ контрагентов и динамика по дням.`,
+      blocks: [
+        {
+          type: 'chart',
+          title: 'Расходы по контрагентам',
+          kind: 'bar',
+          unit: 'BYN',
+          series: cpSeries,
+        },
+        {
+          type: 'chart',
+          title: 'Расходы по дням',
+          kind: 'line',
+          unit: 'BYN',
+          series: daySeries,
+        },
+        { type: 'operations', title: 'Операции в выборке', items: items.slice(0, 8) },
+        {
+          type: 'actions',
+          buttons: [
+            {
+              id: 'message:Повтори последний платёж',
+              label: 'Повторить платёж',
+              style: 'primary',
+              action: { type: 'message', text: 'Повтори последний платёж' },
+            },
+            {
+              id: 'message:Сделай прогноз',
+              label: 'Прогноз',
+              style: 'secondary',
+              action: { type: 'message', text: 'Сделай прогноз' },
+            },
+          ],
+        },
+      ],
+      intent: 'expenses',
       explainSteps: steps,
     };
   }
@@ -321,13 +551,32 @@ export class DemoAiProvider implements AiProvider {
     };
 
     return {
-      text: 'Подготовил повторный платёж.',
+      text: 'Подготовил повторный платёж. Подтвердите кнопкой — без confirm+OTP деньги не уйдут.',
       blocks: [
         block,
         { type: 'confirm_prompt', message: 'Отправить этот платёж?', pendingAction: `repeat:${source.id}` },
+        {
+          type: 'actions',
+          title: 'Подтверждение',
+          buttons: [
+            {
+              id: 'confirm',
+              label: 'Да, отправить',
+              style: 'primary',
+              action: { type: 'confirm' },
+            },
+            {
+              id: 'cancel',
+              label: 'Отмена',
+              style: 'danger',
+              action: { type: 'cancel' },
+            },
+          ],
+        },
       ],
       pendingAction: `repeat:${source.id}`,
       pendingDocumentId: draftId,
+      intent: 'repeat_payment',
       explainSteps: steps,
     };
   }
@@ -450,16 +699,43 @@ export class DemoAiProvider implements AiProvider {
     };
   }
 
-  private handleClarify(userMessage: string, steps: string[]): AiResponse {
+  private handleClarify(_userMessage: string, steps: string[]): AiResponse {
     steps.push('Не удалось определить интент');
     return {
-      text: 'Уточните, пожалуйста, запрос. Я умею:\n• Показать баланс счетов\n• Найти операции\n• Повторить платёж\n• Сделать прогноз\n• Объяснить результат',
+      text: 'Уточните запрос. Могу показать баланс, расходы, операции, прогноз или подготовить повтор платежа.',
       blocks: [
         {
-          type: 'text',
-          text: 'Примеры запросов: «Покажи баланс», «Найди платежи ООО Альфа», «Повтори последний платёж», «Прогноз на декабрь», «Почему так?»',
+          type: 'actions',
+          title: 'Быстрые действия',
+          buttons: [
+            {
+              id: 'message:Покажи баланс',
+              label: 'Баланс',
+              style: 'secondary',
+              action: { type: 'message', text: 'Покажи баланс' },
+            },
+            {
+              id: 'message:Покажи расходы',
+              label: 'Расходы',
+              style: 'primary',
+              action: { type: 'message', text: 'Покажи расходы' },
+            },
+            {
+              id: 'message:Покажи все операции',
+              label: 'Все операции',
+              style: 'secondary',
+              action: { type: 'message', text: 'Покажи все операции' },
+            },
+            {
+              id: 'message:Сделай прогноз',
+              label: 'Прогноз',
+              style: 'secondary',
+              action: { type: 'message', text: 'Сделай прогноз' },
+            },
+          ],
         },
       ],
+      intent: 'clarify',
       explainSteps: steps,
     };
   }
