@@ -117,7 +117,7 @@ export class DemoAiProvider implements AiProvider {
         },
         {
           type: 'actions',
-          title: 'Что сделать?',
+          title: 'Быстрые действия',
           buttons: [
             {
               id: 'message:Покажи календарь кэша',
@@ -660,7 +660,7 @@ export class DemoAiProvider implements AiProvider {
     };
 
     return {
-      text: 'Подготовил повторный платёж. Подтвердите кнопкой — без confirm+OTP деньги не уйдут.',
+      text: 'Черновик готов. Проверьте сумму и реквизиты.',
       blocks: [
         block,
         { type: 'confirm_prompt', message: 'Отправить этот платёж?', pendingAction: `repeat:${source.id}` },

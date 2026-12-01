@@ -1,15 +1,13 @@
 :root {
-  --teal: #008477;
-  --teal-deep: #086359;
-  --bg: #edf3f0;
+  --teal: #137b85;
+  --teal-deep: #14515e;
+  --bg: #eef1f8;
   --card: #fff;
-  --ink: #172a26;
-  --muted: #566a63;
-  --line: #dce7e1;
-  --account-bg: #263d40;
-  --nav-bg: #1d2729;
-  --nav-label: #bac8c5;
-  font-family: "Segoe UI", system-ui, sans-serif;
+  --ink: #18282f;
+  --muted: #54636e;
+  --line: #dce5eb;
+  --account-bg: #d9eeed;
+  font-family: system-ui, -apple-system, "Segoe UI", sans-serif;
   color: var(--ink);
   background: var(--bg);
 }
@@ -20,7 +18,7 @@
 
 body {
   margin: 0;
-  background: radial-gradient(ellipse at top, #d6e8df, var(--bg) 70%);
+  background: #e5e9f2;
 }
 
 button,
@@ -53,8 +51,11 @@ select:focus-visible {
   position: relative;
   overflow: hidden;
   border-radius: 30px;
-  background: #f2f6f3;
-  box-shadow: 0 24px 60px #12382b24, 0 0 0 1px #12382b14;
+  background:
+    radial-gradient(ellipse at 100% 10%, #d2efec 0, transparent 56%),
+    radial-gradient(ellipse at 0% 50%, #eee4f4 0, transparent 45%),
+    var(--bg);
+  box-shadow: 0 20px 50px #18344722, 0 0 0 1px #12382b14;
 }
 
 .home {
@@ -70,12 +71,20 @@ select:focus-visible {
   flex: 0 0 auto;
 }
 
-.topbar {
+.topbar,
+.screen-header {
   display: flex;
   align-items: center;
   gap: 8px;
-  padding: max(6px, env(safe-area-inset-top)) 12px 4px;
-  background: var(--account-bg);
+  min-height: 60px;
+  padding: max(8px, env(safe-area-inset-top)) 12px 8px;
+}
+
+.screen-header h1 {
+  margin: 0;
+  padding-inline: 4px;
+  font-size: 19px;
+  font-weight: 650;
 }
 
 .avatar,
@@ -83,69 +92,55 @@ select:focus-visible {
 .operation-icon {
   display: grid;
   place-items: center;
-  width: 44px;
-  height: 44px;
   flex: 0 0 auto;
-  border-radius: 14px;
 }
 
 .avatar {
-  background: #ebf1ef;
-  color: var(--account-bg);
   width: 36px;
   height: 36px;
-  border-radius: 50%;
+  border-radius: 12px;
+  background: #d9ecee;
+  color: var(--teal-deep);
 }
 
 .icon-btn {
-  border: 0;
-  background: #ffffff19;
-  color: #f0f5f4;
-  width: 36px;
-  height: 36px;
-  border-radius: 50%;
+  width: 44px;
+  height: 44px;
+  border: 1px solid var(--line);
+  border-radius: 13px;
+  background: #ffffffb8;
+  color: var(--teal-deep);
+  cursor: pointer;
 }
 
 .client-picker {
-  position: relative;
+  display: flex;
+  align-items: center;
+  text-align: left;
+  gap: 8px;
   flex: 1;
   min-width: 0;
+  min-height: 44px;
+  padding: 0;
+  border: 0;
+  border-radius: 12px;
+  background: transparent;
+  color: var(--ink);
+  font-size: 15px;
+  font-weight: 650;
+  cursor: pointer;
 }
 
-.client-picker > span {
-  position: absolute;
-  top: 4px;
-  left: 8px;
-  pointer-events: none;
-  color: #c6d6d5;
-  font-size: 11px;
-  font-weight: 600;
+.client-name {
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
 }
 
-.client-picker > svg {
-  position: absolute;
-  right: 3px;
-  top: 18px;
+.home .client-picker > svg {
   width: 16px;
   height: 16px;
-  color: #e2eeed;
-  pointer-events: none;
-}
-
-.client-picker select {
-  appearance: none;
-  width: 100%;
-  height: 44px;
-  border: 0;
-  border-radius: 8px;
-  padding: 15px 20px 0 8px;
-  background: transparent;
-  color: white;
-  color-scheme: dark;
-  font-size: 14px;
-  font-weight: 700;
-  text-overflow: ellipsis;
-  cursor: pointer;
+  color: var(--teal-deep);
 }
 
 .scroll {
@@ -155,48 +150,44 @@ select:focus-visible {
 }
 
 .account-card {
-  margin-inline: -12px;
-  padding: 6px 12px 12px;
-  background: var(--account-bg);
-  color: white;
-  text-align: center;
+  padding: 12px;
+  border: 1px solid #bfdddc;
+  border-radius: 16px;
+  background: linear-gradient(112deg, #f8fcfc 10%, var(--account-bg));
 }
 
 .account-heading {
   display: flex;
   align-items: center;
-  justify-content: center;
+  justify-content: space-between;
   flex-wrap: wrap;
   gap: 4px 8px;
 }
 
 .account-status {
-  margin: 0;
-  color: #d0e9df;
+  margin: 4px 0 0;
+  color: var(--muted);
   font-size: 12px;
 }
 
 .account-heading h1 {
   margin: 0;
+  color: var(--teal-deep);
   font-size: 14px;
-  line-height: 1.25;
+  line-height: 1.3;
 }
 
 .account-picker {
   min-width: 0;
-  max-width: 54%;
-  min-height: 44px;
-  padding: 0 8px;
-  border: 1px solid #ffffff50;
-  border-radius: 7px;
-  background: #344c4e;
-  color: #fff;
-  font-size: 13px;
+  max-width: 55%;
+  min-height: 36px;
+  padding: 0 6px;
+  border: 1px solid #b9d1d2;
+  border-radius: 8px;
+  background: #ffffffd9;
+  color: var(--ink);
+  font-size: 12px;
   cursor: pointer;
-}
-
-.account-picker:focus-visible {
-  outline-color: #e1f4ec;
 }
 
 .account-details {
@@ -204,31 +195,26 @@ select:focus-visible {
 }
 
 .iban-row {
-  min-height: 28px;
+  min-height: 32px;
   display: flex;
   align-items: center;
-  justify-content: center;
   gap: 4px;
 }
 
 .copy-iban {
   display: grid;
   place-items: center;
-  flex: 0 0 36px;
-  height: 36px;
+  flex: 0 0 32px;
+  min-height: 32px;
   border: 0;
-  border-radius: 9px;
+  border-radius: 8px;
   background: transparent;
-  color: #e1f4ec;
+  color: var(--teal-deep);
   cursor: pointer;
 }
 
 .copy-iban:hover {
-  background: #ffffff20;
-}
-
-.copy-iban:focus-visible {
-  outline-color: #e1f4ec;
+  background: #ffffff9e;
 }
 
 .home .copy-iban svg {
@@ -238,29 +224,29 @@ select:focus-visible {
 
 .iban {
   margin: 0;
-  color: #e1f4ec;
-  font-family: ui-monospace, Consolas, monospace;
-  font-size: 11px;
+  color: var(--muted);
+  font-size: 12px;
+  font-variant-numeric: tabular-nums;
   overflow-wrap: anywhere;
 }
 
 .iban span {
   margin-right: 4px;
-  font-weight: 700;
+  font-weight: 600;
 }
 
 .balance {
-  font-size: clamp(24px, 7vw, 30px);
+  font-size: clamp(26px, 8vw, 34px);
   font-weight: 700;
-  letter-spacing: -0.02em;
+  letter-spacing: -0.035em;
   font-variant-numeric: tabular-nums;
   overflow-wrap: anywhere;
 }
 
 .balance small {
-  color: #d0e9df;
-  font-size: 16px;
-  font-weight: 650;
+  color: var(--muted);
+  font-size: 14px;
+  font-weight: 550;
   letter-spacing: 0;
 }
 
@@ -295,8 +281,8 @@ select:focus-visible {
   padding: 4px 0;
   border-radius: 7px;
   font-size: 10px;
-  color: #e1f4ec;
-  background: #ffffff20;
+  color: var(--teal-deep);
+  background: #ffffffb8;
 }
 
 .account-actions svg,
@@ -314,7 +300,8 @@ select:focus-visible {
   border-radius: 8px;
   background: var(--card);
   color: var(--ink);
-  box-shadow: 0 0 0 1px var(--line);
+  border: 1px solid var(--line);
+  cursor: pointer;
 }
 
 .retry-btn {
@@ -357,8 +344,8 @@ select:focus-visible {
   min-height: 78px;
   padding: 8px 10px;
   border-radius: 12px;
-  background: #21606b;
-  color: #fff;
+  background: #d9ecee;
+  color: var(--teal-deep);
   scroll-snap-align: start;
   font-size: 13px;
   font-weight: 650;
@@ -366,21 +353,21 @@ select:focus-visible {
 }
 
 .promo-card:nth-child(2) {
-  background: #4a566d;
+  background: #e4e6f4;
 }
 
 .promo-card:nth-child(3) {
-  background: #2a6959;
+  background: #dceee6;
 }
 
 .home .promo-card svg {
   align-self: flex-end;
   box-sizing: content-box;
-  width: 18px;
-  height: 18px;
+  width: 22px;
+  height: 22px;
   padding: 4px;
   border-radius: 8px;
-  background: #ffffff24;
+  background: #ffffffa6;
 }
 
 .operations {
@@ -403,11 +390,11 @@ select:focus-visible {
 
 .tabs {
   display: grid;
-  grid-template-columns: 0.75fr 1.2fr 1fr;
+  grid-template-columns: repeat(3, minmax(0, 1fr));
   gap: 4px;
   margin: 8px 0 4px;
   padding: 4px;
-  background: #eaf1ed;
+  background: #edf1f6;
   border-radius: 12px;
 }
 
@@ -489,9 +476,9 @@ select:focus-visible {
   z-index: 5;
   display: grid;
   grid-template-columns: repeat(5, minmax(0, 1fr));
-  border-radius: 16px 16px 0 0;
-  padding: 4px 6px calc(5px + env(safe-area-inset-bottom));
-  background: var(--nav-bg);
+  border-top: 1px solid var(--line);
+  padding: 0 6px calc(5px + env(safe-area-inset-bottom));
+  background: var(--card);
 }
 
 .nav-item {
@@ -499,25 +486,20 @@ select:focus-visible {
   justify-items: center;
   align-content: center;
   gap: 4px;
-  min-height: 52px;
+  min-height: 54px;
   padding: 4px 0;
   border: 0;
+  border-top: 3px solid transparent;
   background: transparent;
-  color: var(--nav-label);
+  color: var(--muted);
   font-size: 10px;
+  cursor: pointer;
 }
 
 .nav-item[aria-current="page"] {
-  color: #b6f4de;
-  font-weight: 700;
-}
-
-.home .nav-create svg {
-  box-sizing: content-box;
-  border-radius: 9px;
-  padding: 3px;
-  background: #e1efe8;
+  border-top-color: var(--teal);
   color: var(--teal-deep);
+  font-weight: 700;
 }
 
 .fab {
@@ -544,6 +526,218 @@ select:focus-visible {
 .fab:disabled {
   opacity: 0.5;
   cursor: default;
+}
+
+.bank-screen {
+  padding-top: 4px;
+}
+
+.bank-screen > .tabs {
+  margin-top: 0;
+  margin-bottom: 12px;
+}
+
+.bank-list,
+.product-list {
+  margin: 0;
+  padding: 0;
+  list-style: none;
+}
+
+.bank-list,
+.bank-section,
+.bank-empty {
+  border: 1px solid var(--line);
+  border-radius: 14px;
+  background: var(--card);
+}
+
+.bank-sections {
+  display: grid;
+  gap: 12px;
+}
+
+.bank-section {
+  padding: 12px;
+}
+
+.bank-section h2 {
+  margin: 0 0 8px;
+  color: var(--teal-deep);
+  font-size: 15px;
+}
+
+.bank-row,
+.bank-link {
+  display: flex;
+  align-items: center;
+  gap: 12px;
+  width: 100%;
+  min-height: 54px;
+  padding: 10px 12px;
+  text-align: left;
+  overflow-wrap: anywhere;
+}
+
+.bank-row + .bank-row,
+.bank-list > li + li,
+.bank-link + .bank-link {
+  border-top: 1px solid var(--line);
+}
+
+.bank-row small,
+.bank-link small {
+  display: block;
+  margin-top: 3px;
+  color: var(--muted);
+  font-size: 12px;
+  font-weight: 400;
+  font-variant-numeric: tabular-nums;
+}
+
+.bank-row strong {
+  margin-left: auto;
+  text-align: right;
+  font-size: 13px;
+  font-variant-numeric: tabular-nums;
+}
+
+.bank-row svg,
+.bank-link svg,
+.product-list svg {
+  color: var(--teal);
+}
+
+.bank-link,
+.inline-link {
+  border: 0;
+  background: transparent;
+  color: var(--ink);
+  cursor: pointer;
+}
+
+.bank-link:disabled {
+  color: var(--muted);
+  cursor: default;
+}
+
+.account-choice > span {
+  flex: 1;
+  min-width: 0;
+}
+
+.account-choice[aria-pressed="true"] {
+  background: #eff8f8;
+  color: var(--teal-deep);
+}
+
+.bank-list > li:first-child .account-choice {
+  border-radius: 13px 13px 0 0;
+}
+
+.bank-list > li:last-child .account-choice {
+  border-radius: 0 0 13px 13px;
+}
+
+.bank-list > li:only-child .account-choice {
+  border-radius: 13px;
+}
+
+.inline-link {
+  min-height: 44px;
+  padding-inline: 8px;
+  color: var(--teal-deep);
+  font-size: 14px;
+  font-weight: 600;
+}
+
+.bank-intro {
+  margin: 0 0 10px;
+  color: var(--muted);
+  font-size: 14px;
+}
+
+.bank-empty {
+  margin: 0;
+  padding: 26px 12px;
+  text-align: center;
+  color: var(--muted);
+}
+
+.notice-empty {
+  display: grid;
+  justify-items: center;
+  align-content: center;
+  min-height: 200px;
+}
+
+.home .notice-empty svg,
+.home .help-card > svg {
+  width: 44px;
+  height: 44px;
+  padding: 9px;
+  border-radius: 12px;
+  background: #e1f0f0;
+  color: var(--teal);
+}
+
+.product-list {
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  gap: 8px;
+}
+
+.product-list li {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+  min-height: 72px;
+  padding: 10px;
+  border-radius: 10px;
+  background: #eff3f8;
+  font-size: 14px;
+  overflow-wrap: anywhere;
+}
+
+.help-card h2 {
+  margin-top: 14px;
+}
+
+.help-card p {
+  margin: 0 0 16px;
+  color: var(--muted);
+}
+
+.help-action,
+.organization-header {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 10px;
+}
+
+.help-action > span {
+  color: var(--muted);
+  font-size: 13px;
+}
+
+.organization-dialog {
+  width: min(390px, calc(100% - 24px));
+  max-height: min(620px, calc(100dvh - 24px));
+  padding: 12px;
+  border: 1px solid var(--line);
+  border-radius: 18px;
+  background: var(--card);
+  color: var(--ink);
+}
+
+.organization-dialog::backdrop {
+  background: #182d3e60;
+}
+
+.organization-header h2 {
+  margin: 0;
+  font-size: 17px;
 }
 
 .muted {
@@ -743,6 +937,12 @@ select:focus-visible {
   font-weight: 700;
   text-transform: uppercase;
   letter-spacing: 0.04em;
+}
+
+.mic-btn svg {
+  display: block;
+  width: 18px;
+  height: 18px;
 }
 
 .mic-btn.active {

@@ -1,5 +1,13 @@
 const paths = {
   user: "M20 21v-2a4 4 0 0 0-4-4H8a4 4 0 0 0-4 4v2 M16 7a4 4 0 1 1-8 0 4 4 0 0 1 8 0Z",
+  back: "M20 12H4m7-7-7 7 7 7",
+  check: "m5 12 4 4L19 6",
+  flash: "m13 2-8 12h6l-1 8 9-12h-6z",
+  creditCard: "M3 5h18v14H3zM3 9h18m-14 6h4",
+  chart: "M4 20V4m0 16h16M8 16l4-4 3 2 5-7",
+  briefcase: "M3 8h18v12H3zm5 0V4h8v4M3 12h18",
+  search: "M16 10a6 6 0 1 1-12 0 6 6 0 0 1 12 0Zm-2 4 6 6",
+  microphone: "M9 5a3 3 0 0 1 6 0v7a3 3 0 0 1-6 0ZM5 11v1a7 7 0 0 0 14 0v-1m-7 8v3m-4 0h8",
   chevron: "m7 10 5 5 5-5",
   settings: "M4 7h16M4 17h16M9 4v6m6 4v6",
   bell: "M18 8a6 6 0 0 0-12 0c0 7-3 7-3 9h18c0-2-3-2-3-9m-8 12a2 2 0 0 0 4 0",

@@ -1,6 +1,7 @@
 import { useEffect, useRef, useState } from "react";
 import { documentStatusIds, type AgentMessage, type AgentSession } from "@vadarod/shared";
 import * as api from "./api";
+import { HomeIcon } from "./HomeIcon";
 import { Blocks, type UiActionEvent } from "./Blocks";
 import { getVoicePort, type StubVoicePort } from "./voice/VoicePort";
 
@@ -263,7 +264,7 @@ export function ChatSheet({ token, onClose }: Props) {
     <div className="sheet" role="dialog" aria-modal="true" aria-label="Чат агента">
       <div className="sheet-panel">
         <div className="sheet-head">
-          <strong>Ассистент</strong>
+          <strong>Чат</strong>
           <div className="chat-actions">
             <button className="secondary" type="button" onClick={onExplain} disabled={blocked || !sessionId}>
               Почему?
@@ -274,7 +275,7 @@ export function ChatSheet({ token, onClose }: Props) {
         <div className="chat-log" role="log" aria-label="Сообщения">
           {!session && !error && <div role="status" className="muted">Открываем чат…</div>}
           {session && messages.length === 0 && (
-            <div className="muted">Открываем проактивный обзор…</div>
+            <div className="muted">Загрузка сообщений…</div>
           )}
           {messages.map((message) => (
             <div key={message.id} className={`bubble ${message.role === "user" ? "user" : ""}`}>
@@ -308,18 +309,18 @@ export function ChatSheet({ token, onClose }: Props) {
           <button
             className={`mic-btn${listening ? " active" : ""}`}
             type="button"
-            aria-label={listening ? "Остановить микрофон" : "Микрофон (голос — stub)"}
-            title="Голос: контракт VoicePort (STT/TTS подключает команда)"
+            aria-label={listening ? "Остановить микрофон" : "Демо голосового ввода"}
+            title="Демо голосового ввода"
             disabled={!canSend}
             onClick={onMicToggle}
           >
-            mic
+            <HomeIcon name="microphone" />
           </button>
           <input
             aria-label="Сообщение для ассистента"
             value={text}
             onChange={(event) => setText(event.target.value)}
-            placeholder={awaitingOtp ? "Код — в карточке. Для отмены напишите «Нет»" : "Напишите сообщение"}
+            placeholder={awaitingOtp ? "Код в карточке. Для отмены напишите «Нет»" : "Сообщение"}
             disabled={!canCompose}
           />
           <button type="submit" disabled={!canSubmit}>Отправить</button>
