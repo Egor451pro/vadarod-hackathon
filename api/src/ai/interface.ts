@@ -1,4 +1,5 @@
 import type { AgentUiBlock } from '@vadarod/shared';
+export const historyMessageLimit = 30;
 
 export interface AiMessage {
   role: 'user' | 'assistant' | 'system';

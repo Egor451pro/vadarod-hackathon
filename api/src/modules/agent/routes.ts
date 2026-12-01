@@ -8,6 +8,7 @@ import { requireAuth } from '../../auth/jwt.js';
 import { writeAudit } from '../../audit.js';
 import { createAiProvider } from '../../ai/createProvider.js';
 import type { AiContext, AiMessage, AiResponse } from '../../ai/interface.js';
+import { historyMessageLimit } from '../../ai/interface.js';
 import { demoFaultsSchema, documentStatusIds, type AgentUiBlock, type DemoFaults } from '@vadarod/shared';
 import { config } from '../../config.js';
 import { isActionRecall, summarizeActions } from '../../ai/actionMemory.js';
@@ -24,7 +25,7 @@ async function recentHistory(sessionId: string, currentMessageId: string): Promi
     .from(agentMessages)
     .where(and(eq(agentMessages.sessionId, sessionId), ne(agentMessages.id, currentMessageId)))
     .orderBy(desc(agentMessages.createdAt), desc(agentMessages.id))
-    .limit(24);
+    .limit(historyMessageLimit);
   return rows.reverse().map(({ role, text }) => ({ role: role as AiMessage['role'], text: text ?? '' }));
 }
 

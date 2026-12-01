@@ -1,4 +1,5 @@
 import { z } from 'zod';
+import { historyMessageLimit } from './interface.js';
 import { asksAboutRisk, rehearsalEdit } from '../modules/agent/cashflow.js';
 import { minskIsoDay } from './dates.js';
 import { DemoAiProvider, type Intent } from './demo.js';
@@ -35,11 +36,10 @@ function publicText(text: string): string {
     .replace(/\b(?:Bearer|Basic)\s+[\w./+=-]+/giu, '…');
 }
 
-const historyTurns = 12;
 
 /** Collapse banking assistant turns so the model cannot echo masked placeholders. */
 export function historyForLlm(history: AiMessage[], publicMode = false): { role: 'user' | 'assistant'; content: string }[] {
-  return history.slice(-historyTurns).flatMap(({ role, text }) => {
+  return history.slice(-historyMessageLimit).flatMap(({ role, text }) => {
     if (role !== 'user' && role !== 'assistant') return [];
     if (publicMode && role === 'user' && !['clarify', 'explain'].includes(detectIntent(text)) && !isKnowledgeQuestion(text)) {
       return [{ role, content: 'Пользователь задал вопрос о своих банковских операциях.' }];
