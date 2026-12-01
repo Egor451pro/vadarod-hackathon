@@ -13,7 +13,7 @@ export function rememberPaymentDetails({ amount, recipientHint, purpose }: Parse
 }
 
 export function getPaymentFollowup(action: string | null | undefined, text: string): ParsedPaymentRequest | undefined {
-  if (!action?.startsWith(prefix) || detectIntent(text) !== 'clarify' || text.includes('?')) return undefined;
+  if (!action?.startsWith(prefix) || detectIntent(text) !== 'clarify' || (/[?]/u.test(text) || /^\s*(?:не|как|можно|могу|отмен[аи])(?:\s|$)/iu.test(text))) return undefined;
   let previous: z.infer<typeof draftDetails>;
   try {
     previous = draftDetails.parse(JSON.parse(action.slice(prefix.length)));

@@ -7,7 +7,7 @@ import { ApiError } from '../../errors.js';
 import { requireAuth } from '../../auth/jwt.js';
 import { writeAudit } from '../../audit.js';
 import { createAiProvider } from '../../ai/createProvider.js';
-import type { AiMessage } from '../../ai/interface.js';
+import type { AiContext, AiMessage } from '../../ai/interface.js';
 import { demoFaultsSchema, documentStatusIds, type AgentUiBlock, type DemoFaults } from '@vadarod/shared';
 import { config } from '../../config.js';
 import { extractDemoBankFault } from '../../ai/nlu.js';
@@ -87,11 +87,14 @@ function lastExplainFromAi(aiResp: {
   text?: string;
   intent?: string;
   explainSteps?: string[];
+  includeInflows?: boolean;
   blocks: AgentUiBlock[];
 }) {
-  const forecast = aiResp.blocks.find((block) => block.type === 'forecast');
+  const forecast = aiResp.blocks.find((block) => block.type === 'forecast' || block.type === 'runway');
   const explanation = aiResp.blocks.find((block) => block.type === 'explain');
   return {
+    horizonDays: forecast?.horizonDays,
+    includeInflows: aiResp.includeInflows,
     steps: aiResp.explainSteps ?? [],
     intent: aiResp.intent ?? null,
     text: aiResp.text,
@@ -342,6 +345,7 @@ export async function registerAgentRoutes(app: FastifyInstance) {
       const history = await recentHistory(id, currentMessage!.id);
 
       const aiCtx = {
+        lastResult: session.lastExplain as AiContext['lastResult'],
         simulateBankError: faultQuery === undefined ? undefined : 500,
         demoFaults: config.DEMO_MODE ? parseDemoFaults(session.demoFaults) : null,
         clientId: request.clientId,
@@ -371,7 +375,7 @@ export async function registerAgentRoutes(app: FastifyInstance) {
       await db.update(agentSessions).set({
         pendingAction: aiResp.pendingAction,
         pendingDocumentId: aiResp.pendingDocumentId,
-        lastExplain: lastExplainFromAi(aiResp),
+        lastExplain: aiResp.intent === 'explain' ? undefined : lastExplainFromAi(aiResp),
       }).where(and(eq(agentSessions.id, id), eq(agentSessions.status, 'active')));
 
       await writeAudit({
@@ -676,6 +680,7 @@ export async function registerAgentRoutes(app: FastifyInstance) {
       const history = await recentHistory(id, currentMessage!.id);
 
       const aiCtx = {
+        lastResult: session.lastExplain as AiContext['lastResult'],
         demoFaults: config.DEMO_MODE ? parseDemoFaults(session.demoFaults) : null,
         clientId: request.clientId,
         sessionId: id,
@@ -703,7 +708,7 @@ export async function registerAgentRoutes(app: FastifyInstance) {
       await db.update(agentSessions).set({
         pendingAction: aiResp.pendingAction,
         pendingDocumentId: aiResp.pendingDocumentId,
-        lastExplain: lastExplainFromAi(aiResp),
+        lastExplain: aiResp.intent === 'explain' ? undefined : lastExplainFromAi(aiResp),
       }).where(and(eq(agentSessions.id, id), eq(agentSessions.status, 'active')));
 
       await writeAudit({
@@ -782,7 +787,7 @@ async function getSession(sessionId: string, clientId: number) {
 
 function isCancelText(text: string): boolean {
   const t = text.trim().toLowerCase().replace(/[.!?…]+$/u, '').trim();
-  return /^(нет|не|отмена|отменить|отклонить|cancel|no)$/u.test(t);
+  return /^(нет|не|отмена|отменить|отклонить|отмени(?:те)? (?:этот )?плат[её]ж|не отправляй(?:те)?(?: (?:этот )?плат[её]ж)?|cancel|no)$/u.test(t);
 }
 
 function isConfirmText(text: string): boolean {

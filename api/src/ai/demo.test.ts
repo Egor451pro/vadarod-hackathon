@@ -353,3 +353,28 @@ test('excludes scheduled overlap from typical spend, caps the horizon, and avoid
   assert.match(result.text, /для полной оценки нужна история расходов/u);
   assert.ok(result.blocks.some(block => block.type === 'runway' && block.headline === 'Мало данных о расходах'));
 });
+
+test('forecast respects horizon, currency, receipts and conversational refinements', async (t) => {
+  t.mock.timers.enable({ apis: ['Date'], now: new Date('2026-12-01T10:00:00Z') });
+  const plan = { id: '1', account: 'BYN', clientId: 1, date: '2026-12-14', amount: '300', counterpartyName: 'А', purpose: '' };
+  const provider = new DemoAiProvider({
+    ...bank,
+    getAccounts: async () => [
+      { iban: 'BYN', currencyAlpha: 'BYN', currencyCode: '933', balance: '1000', clientId: 1 },
+      { iban: 'USD', currencyAlpha: 'USD', currencyCode: '840', balance: '1000', clientId: 1 },
+    ],
+    getScheduledPayments: async () => [plan, { ...plan, account: 'USD' }, { ...plan, date: '2026-12-15' }, { ...plan, date: '2026-11-30' }],
+    getScheduledInflows: async () => [{ ...plan, amount: '200', date: '2026-12-02' }],
+  });
+  const lastResult = { intent: 'forecast', horizonDays: 14, includeInflows: false };
+  for (const [query, days, balance] of [
+    ['Прогноз на 14 дней', 14, '700.00'], ['а на неделю?', 7, '1000.00'], ['а с учётом поступлений?', 14, '900.00'],
+  ] as const) {
+    const reply = await provider.respond({ ...ctx, lastResult }, query);
+    const card = reply.blocks.find(b => b.type === 'forecast');
+    assert.equal(card?.horizonDays, days, query);
+    assert.equal(card?.projectedBalance, balance, query);
+  }
+  const reply = await provider.respond({ ...ctx, lastResult: { ...lastResult, steps: ['Проверен план'], facts: ['Осталось 700 BYN'] } }, 'почему?');
+  assert.deepEqual(reply.blocks, [{ type: 'explain', steps: ['Проверен план'], facts: ['Осталось 700 BYN'], assumptions: [] }]);
+});

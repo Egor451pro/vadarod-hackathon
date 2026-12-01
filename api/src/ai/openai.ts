@@ -3,7 +3,7 @@ import { DemoAiProvider } from './demo.js';
 import type { BankFailureWording } from './bankFailure.js';
 import type { AiContext, AiProvider, AiResponse } from './interface.js';
 import { explainFromReferences, getKnowledgeReferences, isKnowledgeQuestion, knowledgeSources, publicLegalQuestion } from './knowledge.js';
-import { detectIntent } from './nlu.js';
+import { analyticalFollowup, detectIntent } from './nlu.js';
 import { getPaymentFollowup, requestedRecipientAccount } from './paymentContext.js';
 
 const llmReplySchema = z.object({ text: z.string().trim().min(1).max(4000) });
@@ -27,6 +27,8 @@ export class OpenAiCompatibleProvider implements AiProvider {
   }
 
   async respond(ctx: AiContext, userMessage: string): Promise<AiResponse> {
+    const continuation = analyticalFollowup(userMessage, ctx.lastResult);
+    if (continuation) return this.bank.respond(ctx, userMessage, continuation.intent);
     const intent = detectIntent(userMessage);
     const knowledgeQuestion = intent !== 'runway' && isKnowledgeQuestion(userMessage, ctx.history);
     const recipientSelection = ctx.pendingAction?.startsWith('recipient:') && requestedRecipientAccount(userMessage);

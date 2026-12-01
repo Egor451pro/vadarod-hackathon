@@ -1,3 +1,4 @@
+import { extractAmount } from '../../ai/nlu.js';
 export type CashflowEventInput = {
   date: string; // YYYY-MM-DD
   amount: number;
@@ -50,6 +51,7 @@ export function buildCashflowCalendar(params: {
   openingBalance: number;
   month: string; // YYYY-MM
   events: CashflowEventInput[];
+  fromDate?: string;
   rehearsal?: RehearsalInput | null;
 }): CashflowResult {
   const monthParts = /^(\d{4})-(\d{2})$/.exec(params.month);
@@ -86,6 +88,7 @@ export function buildCashflowCalendar(params: {
 
   for (let day = 1; day <= dim; day++) {
     const date = `${year}-${String(monthNum).padStart(2, '0')}-${String(day).padStart(2, '0')}`;
+    if (params.fromDate && date < params.fromDate) continue;
     const opening = balance;
     const dayEvents = byDate.get(date) ?? [];
     for (const event of dayEvents) {
@@ -145,14 +148,12 @@ export function extractRehearsalFromText(
   text: string,
   fallbackDate?: string,
 ): RehearsalInput | null {
-  const amountMatch =
-    text.match(/(?:^|\s)(?:а\s*)?если\s+(\d+(?:[.,]\d+)?)/iu) ||
-    text.match(/(\d+(?:[.,]\d+)?)\s*(?:byn|бел|руб)?/i);
   const dateMatch = text.match(/(\d{4}-\d{2}-\d{2})/);
   const date = dateMatch?.[1] ?? fallbackDate;
-  if (!amountMatch || !date) return null;
-  const amount = parseFloat(amountMatch[1]!.replace(',', '.'));
-  if (!Number.isFinite(amount) || amount <= 0) return null;
+  const { amount } = extractAmount(text);
+  if (!amount || amount <= 0 || !date) return null;
+  const parsedDate = new Date(date + 'T00:00:00Z');
+  if (!Number.isFinite(parsedDate.getTime()) || parsedDate.toISOString().slice(0, 10) !== date) return null;
   return dateMatch
     ? { amount, date }
     : { amount, date, title: 'Гипотетический платёж' };

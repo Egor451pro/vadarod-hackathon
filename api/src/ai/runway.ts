@@ -14,7 +14,7 @@ const countWords: Record<string, number> = {
   шесть: 6, семь: 7, восемь: 8, девять: 9, десять: 10,
 };
 
-export function runwayOptions(query: string, today: string) {
+export function runwayOptions(query: string, today: string, defaultHorizon = DEFAULT_HORIZON) {
   const [year, month, day] = today.split('-').map(Number) as [number, number, number];
   const weekday = new Date(today + 'T00:00:00Z').getUTCDay() || 7;
   const interval = /(?:на\s+|через\s+)(?:(\d+|один|одну|одна|два|две|три|четыре|пять|шесть|семь|восемь|девять|десять)\s+)?(день|дня|дней|недел\p{L}*|месяц\p{L}*)(?!\p{L})/iu.exec(query);
@@ -28,7 +28,7 @@ export function runwayOptions(query: string, today: string) {
         : undefined;
   const excludeInflows = /без (?:будущих |ожидаемых )?поступлен|не учитыва(?:й|я|ть).{0,26}поступлен/iu.test(query);
   const includeInflows = !excludeInflows && /(?:с уч[её]том|учитывая|включая)\s+(?:ожидаем\p{L}*\s+|будущ\p{L}*\s+|запланированн\p{L}*\s+)?поступлен|если\s+(?:будут|придут)\s+поступлен/iu.test(query);
-  return { horizonDays: Math.min(requested ?? DEFAULT_HORIZON, MAX_HORIZON), requested, includeInflows };
+  return { horizonDays: Math.min(requested ?? defaultHorizon, MAX_HORIZON), requested, includeInflows };
 }
 
 type Payment = { date: string; amount: number; counterparty: string };

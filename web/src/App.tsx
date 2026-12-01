@@ -657,6 +657,7 @@ export function App() {
 
       {chatOpen && (
         <ChatSheet
+          loadingProfile={!profile}
           token={token}
           initialPrompt={chatPrompt}
           autoStartVoice={chatAutoVoice}

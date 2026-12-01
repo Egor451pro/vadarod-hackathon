@@ -7,7 +7,7 @@ import { randomUUID } from 'node:crypto';
 import type { AiContext, AiProvider, AiResponse } from './interface.js';
 import { formatByn, type AgentUiBlock } from '@vadarod/shared';
 import { formatMinskDate, formatMinskDateTime, minskIsoDay } from './dates.js';
-import { calculateRunway, HISTORY_DAYS, runwayOptions } from './runway.js';
+import { addDays, calculateRunway, HISTORY_DAYS, runwayOptions } from './runway.js';
 import { bankFailureIntroduction, bankFailureStage, type BankFailureWording } from './bankFailure.js';
 import { explainFromReferences, getKnowledgeReferences, isKnowledgeQuestion } from './knowledge.js';
 import { findSelectedAccount, getPaymentFollowup, rememberPaymentDetails, requestedRecipientAccount } from './paymentContext.js';
@@ -22,6 +22,7 @@ import {
   type BankDocumentRecord,
 } from './bankData.js';
 import {
+  analyticalFollowup,
   detectIntent,
   docDateToIso,
   extractAmount,
@@ -194,16 +195,19 @@ export class DemoAiProvider implements AiProvider {
     const accs = await this.callBank(ctx, 'GET /api/v1/clients/{id}', () =>
       this.source().getAccounts(ctx.clientId),
     );
-    const unique = deduplicateAccounts(accs);
+    const unique = deduplicateAccounts(accs).filter(a => a.currencyAlpha === 'BYN');
     const balance = unique.reduce((s, a) => s + parseFloat(a.balance), 0);
 
-    const [scheduled, cps] = await Promise.all([
+    const [plan, cps] = await Promise.all([
       this.source().getScheduledPayments(ctx.clientId),
       this.callBank(ctx, 'GET /api/v1/clients/{id}/counterparties', () =>
         this.source().getCounterparties(ctx.clientId),
       ),
     ]);
 
+    const today = minskIsoDay(new Date());
+    const accounts = new Set(unique.map(a => a.iban));
+    const scheduled = plan.filter(p => accounts.has(p.account) && p.date >= today);
     const totalPlanned = scheduled.reduce((s, p) => s + parseFloat(p.amount), 0);
     const projected = balance - totalPlanned;
     const upcoming = [...scheduled].sort((a, b) => a.date.localeCompare(b.date))[0];
@@ -224,7 +228,7 @@ export class DemoAiProvider implements AiProvider {
       'Я уже посмотрел остатки и ближайшие планы по этому клиенту. Могу показать расходы, календарь кэша или подготовить повтор платежа — выберите действие ниже или скажите голосом.';
     const tags: string[] = [];
 
-    if (projected < 0 || balance <= 0) {
+    if (unique.length && (projected < 0 || balance <= 0)) {
       severity = 'critical';
       title = 'Риск остатка';
       body =
@@ -303,8 +307,10 @@ export class DemoAiProvider implements AiProvider {
   }
 
   async respond(ctx: AiContext, userMessage: string, requestedIntent?: Intent): Promise<AiResponse> {
-    const intent = requestedIntent ?? detectIntent(userMessage);
-    if (!requestedIntent && intent !== 'runway' && isKnowledgeQuestion(userMessage, ctx.history)) {
+    const continuation = analyticalFollowup(userMessage, ctx.lastResult);
+    const intent = continuation?.intent ?? requestedIntent ?? detectIntent(userMessage);
+    if (continuation) userMessage = continuation.query;
+    if (!continuation && !requestedIntent && intent !== 'runway' && isKnowledgeQuestion(userMessage, ctx.history)) {
       return explainFromReferences(getKnowledgeReferences(userMessage, ctx.history));
     }
     const steps: string[] = [];
@@ -338,7 +344,7 @@ export class DemoAiProvider implements AiProvider {
           case 'search_ops':
             return await this.handleSearchOps(effectiveCtx, userMessage, steps);
           case 'expenses':
-            return await this.handleExpenses(effectiveCtx, steps);
+            return await this.handleExpenses(effectiveCtx, userMessage, steps);
           case 'repeat_payment': {
             const operation = /^повтори плат[её]ж по операции №(\d+)$/iu.exec(userMessage.trim());
             return await this.handleRepeatPayment(
@@ -351,13 +357,13 @@ export class DemoAiProvider implements AiProvider {
           case 'create_payment':
             return await this.handleCreatePayment(effectiveCtx, userMessage, steps);
           case 'forecast':
-            return await this.handleForecast(effectiveCtx, steps);
+            return await this.handleForecast(effectiveCtx, userMessage, steps);
           case 'runway':
             return await this.handleRunway(effectiveCtx, userMessage);
           case 'cashflow':
             return await this.handleCashflow(effectiveCtx, userMessage, steps);
           case 'explain':
-            return await this.handleExplain(effectiveCtx, steps);
+            return this.handleExplain(effectiveCtx);
           default:
             return this.handleClarify(userMessage, steps);
         }
@@ -397,7 +403,7 @@ export class DemoAiProvider implements AiProvider {
   }
 
   private async handleBalance(ctx: AiContext, steps: string[]): Promise<AiResponse> {
-    steps.push(`Запрос баланса счетов клиента ${ctx.clientId}`);
+    steps.push(`Проверены остатки на счетах выбранной организации`);
     const accs = await this.callBank(ctx, 'GET /api/v1/accounts/{accountNumber}/balance', () =>
       this.source().getAccounts(ctx.clientId),
     );
@@ -412,7 +418,11 @@ export class DemoAiProvider implements AiProvider {
 
     const unique = deduplicateAccounts(accs);
     steps.push(`Найдено счетов: ${unique.length}`);
-    const total = unique.reduce((s, a) => s + parseFloat(a.balance), 0);
+    const totals = new Map<string, number>();
+    for (const account of unique) {
+      totals.set(account.currencyAlpha, (totals.get(account.currencyAlpha) ?? 0) + Number(account.balance));
+    }
+    const balanceText = [...totals].map(([currency, value]) => currency === 'BYN' ? formatByn(value) : `${value.toLocaleString('ru-BY')} ${currency}`).join(', ');
     const asOf = formatMinskDateTime(new Date());
     steps.push(`Снимок остатков на ${asOf}`);
 
@@ -430,7 +440,7 @@ export class DemoAiProvider implements AiProvider {
       type: 'chart',
       title: 'Структура остатков',
       kind: 'bar',
-      unit: 'BYN',
+      unit: unique[0]!.currencyAlpha,
       series: unique.map((a) => ({
         label: a.iban.slice(-4),
         value: parseFloat(a.balance) || 0,
@@ -439,9 +449,9 @@ export class DemoAiProvider implements AiProvider {
 
     return {
       text:
-        `Последний известный остаток по счетам — ${formatByn(total)}. Данные на ${asOf}. ` +
-        'Ниже карточки счетов и мини-диаграмма структуры остатков. Могу дальше разобрать расходы или подготовить повтор платежа.',
-      blocks: [block, chart],
+        `Последний известный остаток по счетам — ${balanceText}. Данные на ${asOf}. ` +
+        'Ниже остаток по каждому счёту.',
+      blocks: totals.size === 1 ? [block, chart] : [block],
       intent: 'balance',
       explainSteps: steps,
     };
@@ -657,17 +667,23 @@ export class DemoAiProvider implements AiProvider {
     };
   }
 
-  private async handleExpenses(ctx: AiContext, steps: string[]): Promise<AiResponse> {
-    steps.push('Агрегация расходов PAYDOCBY');
-    const rows = await this.callBank(ctx, 'GET /api/v1/clients/{id}/documents', () =>
-      this.source().getDocuments(ctx.clientId, { statusId: 17041, limit: 40 }),
+  private async handleExpenses(ctx: AiContext, query: string, steps: string[]): Promise<AiResponse> {
+    const period = extractDateRange(query);
+    steps.push('Подсчёт исполненных расходов в BYN');
+    const documents = await this.callBank(ctx, 'GET /api/v1/clients/{id}/documents', () =>
+      this.source().getDocuments(ctx.clientId, { statusId: 17041, limit: 500 }),
     );
 
+    const rows = documents.filter(({ attributes }) => {
+      const currency = getAttr(attributes, 'COMMON_COLUMNS_CUSTOMER_CURRENCY_CODE');
+      const date = docDateToIso(getAttr(attributes, 'COMMON_COLUMNS_DOC_DATE'));
+      return (!currency || currency === '933') && (!period || (date && date >= period.from! && date <= period.to!));
+    });
+    const scope = period ? ` за период ${period.from} — ${period.to}` : ' в доступной истории';
     if (!rows.length) {
       return {
         text:
-          'Для анализа расходов пока нет исполненных платежей. ' +
-          'Сначала проверьте баланс или дождитесь появления операций в демо-истории.',
+          'Исполненных расходов в BYN' + scope + ' не найдено.',
         blocks: [
           {
             type: 'actions',
@@ -700,7 +716,8 @@ export class DemoAiProvider implements AiProvider {
     for (const item of items) {
       const cp = item.counterparty || 'Прочее';
       byCp.set(cp, (byCp.get(cp) ?? 0) + (parseFloat(item.amount ?? '0') || 0));
-      const day = (item.date || '??').slice(0, 5);
+      const day = docDateToIso(item.date);
+      if (!day) continue;
       byDay.set(day, (byDay.get(day) ?? 0) + (parseFloat(item.amount ?? '0') || 0));
     }
 
@@ -709,14 +726,15 @@ export class DemoAiProvider implements AiProvider {
       .slice(0, 6)
       .map(([label, value]) => ({ label: label.slice(0, 16), value }));
     const daySeries = [...byDay.entries()]
-      .slice(0, 8)
+      .sort(([a], [b]) => a.localeCompare(b))
+      .slice(-8)
       .map(([label, value]) => ({ label, value }));
 
     steps.push(`Контрагентов: ${byCp.size}, дней в выборке: ${byDay.size}`);
 
     return {
       text:
-        `Разобрал расходы по ${items.length} операциям: сверху — топ контрагентов и динамика по дням, ниже — сами платежи. ` +
+        `Расходы${scope} — ${formatByn([...byCp.values()].reduce((sum, amount) => sum + amount, 0))}. В выборке операций: ${items.length}. Сверху — топ контрагентов и динамика по дням, ниже — сами платежи. ` +
         'Отсюда удобно повторить последний платёж или перейти к прогнозу остатка.',
       blocks: withWhyButton([
         {
@@ -1463,72 +1481,36 @@ export class DemoAiProvider implements AiProvider {
     return {
       text: `${answer}${includeInflows ? ' С учётом ожидаемых поступлений.' : ' Оценка без будущих поступлений.'}`,
       blocks: [{ type: 'runway', horizonDays, headline, detail, facts, assumptions }],
-      intent: 'runway',
+      intent: 'runway', includeInflows,
       explainSteps: [...facts, ...assumptions],
     };
   }
 
-  private async handleForecast(ctx: AiContext, steps: string[]): Promise<AiResponse> {
-    steps.push('Расчёт финансового прогноза');
-
-    const accs = await this.callBank(ctx, 'GET /api/v1/accounts/{accountNumber}/balance', () =>
-      this.source().getAccounts(ctx.clientId),
-    );
-    const unique = deduplicateAccounts(accs);
-    const currentBalance = unique.reduce((s, a) => s + parseFloat(a.balance), 0);
-    steps.push(`Текущий баланс: ${currentBalance.toFixed(2)} BYN`);
-
-    const history = await this.callBank(ctx, 'GET /api/v1/clients/{id}/documents', () =>
-      this.source().getDocuments(ctx.clientId, { statusId: 17041, limit: 30 }),
-    );
-
-    let historyOutflow = 0;
-    for (const d of history) {
-      const amount = getAttr(d.attributes, 'COMMON_COLUMNS_AMOUNT') || '0';
-      historyOutflow += parseFloat(amount) || 0;
-    }
-    const avgMonthly = history.length ? historyOutflow / Math.max(1, Math.ceil(history.length / 6)) : 0;
-    steps.push(`История: ${history.length} платежей, оценка среднего оттока ~${avgMonthly.toFixed(2)} BYN`);
-
-    const scheduled = await this.source().getScheduledPayments(ctx.clientId);
-    const totalPlanned = scheduled.reduce((s, p) => s + parseFloat(p.amount), 0);
-    const projected = currentBalance - totalPlanned;
-    steps.push(`Запланированных платежей: ${scheduled.length} на сумму ${totalPlanned.toFixed(2)} BYN`);
-
-    const facts = [
-      `Текущий баланс: ${currentBalance.toFixed(2)} BYN`,
-      `Исполненных платежей в истории: ${history.length}`,
-      `Сумма по истории (выборка): ${historyOutflow.toFixed(2)} BYN`,
-      `Запланировано платежей: ${scheduled.length} шт.`,
-      `Суммарно к оплате по плану: ${totalPlanned.toFixed(2)} BYN`,
-    ];
-
-    const assumptions = [
-      'Поступлений в прогнозном периоде не учтено',
-      'Курсы валют не изменяются',
-      `Средний отток по истории — оценочный показатель (${avgMonthly.toFixed(2)} BYN)`,
-    ];
-
-    const rationale =
-      projected >= 0
-        ? `Прогноз на 30 дней положительный: после всех запланированных платежей останется около ${projected.toFixed(2)} BYN.`
-        : `Возможен кассовый разрыв: не хватает примерно ${Math.abs(projected).toFixed(2)} BYN для покрытия плановых платежей.`;
-
-    return {
-      text: rationale,
-      blocks: withWhyButton([
-        {
-          type: 'forecast',
-          horizonDays: 30,
-          projectedBalance: projected.toFixed(2),
-          rationale,
-          facts,
-          assumptions,
-        },
-      ]),
-      intent: 'forecast',
-      explainSteps: steps,
-    };
+  private async handleForecast(ctx: AiContext, query: string, steps: string[]): Promise<AiResponse> {
+    const today = minskIsoDay(new Date());
+    const { horizonDays, includeInflows } = runwayOptions(query, today, 30);
+    const end = addDays(today, horizonDays - 1);
+    const bank = this.source();
+    const accounts = deduplicateAccounts(await bank.getAccounts(ctx.clientId))
+      .filter(a => a.currencyAlpha === 'BYN' && a.balance.trim() && Number.isFinite(Number(a.balance)));
+    if (!accounts.length) return { text: 'Не вижу остатка на счетах в BYN для расчёта прогноза.', blocks: [], intent: 'forecast' };
+    const ibans = new Set(accounts.map(a => a.iban));
+    const [scheduled, receipts] = await Promise.all([
+      bank.getScheduledPayments(ctx.clientId),
+      includeInflows ? bank.getScheduledInflows(ctx.clientId) : [],
+    ]);
+    const sumInPeriod = (records: typeof scheduled) => records.reduce((sum, record) =>
+      ibans.has(record.account) && record.date >= today && record.date <= end ? sum + Number(record.amount) : sum, 0);
+    const opening = accounts.reduce((sum, account) => sum + Number(account.balance), 0);
+    const outflow = sumInPeriod(scheduled);
+    const inflow = sumInPeriod(receipts);
+    const projected = opening - outflow + inflow;
+    const rationale = `По плану на ${formatMinskDate(new Date(end + 'T12:00:00Z'))} ${projected < 0 ? 'не хватит' : 'останется'} ${formatByn(Math.abs(projected))}.`;
+    const facts = [`Текущий остаток — ${formatByn(opening)}`, `Платежи за период — ${formatByn(outflow)}`];
+    if (includeInflows) facts.push(`Ожидаемые поступления — ${formatByn(inflow)}`);
+    const assumptions = ['Учтены известные платежи со счетов в BYN.', includeInflows ? 'Поступления ожидаются по графику.' : 'Будущие поступления исключены из расчёта.'];
+    steps.push('Сложены остатки на счетах в BYN.', `Учтён график с ${today} по ${end} включительно.`);
+    return { text: rationale, blocks: withWhyButton([{ type: 'forecast', horizonDays, projectedBalance: projected.toFixed(2), rationale, facts, assumptions }]), intent: 'forecast', includeInflows, explainSteps: steps };
   }
 
   private async handleCashflow(
@@ -1541,7 +1523,10 @@ export class DemoAiProvider implements AiProvider {
     const accs = await this.callBank(ctx, 'GET /api/v1/accounts/{accountNumber}/balance', () =>
       this.source().getAccounts(ctx.clientId),
     );
-    const unique = deduplicateAccounts(accs);
+    const unique = deduplicateAccounts(accs).filter(a => a.currencyAlpha === 'BYN');
+    if (!unique.length) return { text: 'Для календаря нужен остаток на счёте в BYN.', blocks: [], intent: 'cashflow' };
+    const ibans = new Set(unique.map(a => a.iban));
+    const today = minskIsoDay(new Date());
     const openingBalance = unique.reduce((s, a) => s + parseFloat(a.balance), 0);
     steps.push(`Стартовый баланс: ${openingBalance.toFixed(2)} BYN`);
 
@@ -1551,13 +1536,13 @@ export class DemoAiProvider implements AiProvider {
     ]);
 
     const events = [
-      ...inflows.map((row) => ({
+      ...inflows.filter(row => ibans.has(row.account) && row.date >= today).map((row) => ({
         date: row.date,
         amount: parseFloat(row.amount) || 0,
         title: `${row.counterpartyName}: ${row.purpose}`,
         type: 'inflow' as const,
       })),
-      ...outflows.map((row) => ({
+      ...outflows.filter(row => ibans.has(row.account) && row.date >= today).map((row) => ({
         date: row.date,
         amount: parseFloat(row.amount) || 0,
         title: `${row.counterpartyName}: ${row.purpose}`,
@@ -1565,19 +1550,17 @@ export class DemoAiProvider implements AiProvider {
       })),
     ];
 
-    const month =
-      outflows[0]?.date.slice(0, 7) ||
-      inflows[0]?.date.slice(0, 7) ||
-      '2026-12';
-
-    const defaultRehearsalDate = `${month}-24`;
-    let rehearsal = extractRehearsalFromText(userMessage, defaultRehearsalDate);
-    if (!rehearsal && /репетиц|если заплачу|что будет если/.test(userMessage.toLowerCase())) {
-      rehearsal = { amount: 3000, date: defaultRehearsalDate, title: 'Гипотетический платёж' };
+    const rehearsal = extractRehearsalFromText(userMessage, today);
+    if (rehearsal && rehearsal.date < today) return { text: 'Укажите сегодняшнюю или будущую дату для расчёта.', blocks: [], intent: 'cashflow' };
+    if (!rehearsal && /репетиц|если/iu.test(userMessage)) {
+      return { text: 'Какую сумму в BYN проверить на календаре? Например, «а если 500».', blocks: [], intent: 'cashflow' };
     }
+    const month = (rehearsal?.date ?? today).slice(0, 7);
 
+    const earlierEvents = events.filter(event => event.date.slice(0, 7) < month);
     const calendar = buildCashflowCalendar({
-      openingBalance,
+      fromDate: today,
+      openingBalance: earlierEvents.reduce((sum, event) => sum + (event.type === 'inflow' ? event.amount : -event.amount), openingBalance),
       month,
       events,
       rehearsal,
@@ -1610,7 +1593,7 @@ export class DemoAiProvider implements AiProvider {
           type: 'rehearsal_controls',
           title: 'Репетиция платежа',
           amount: String(rehearsal?.amount ?? 3000),
-          date: rehearsal?.date ?? `${month}-24`,
+          date: rehearsal?.date ?? today,
           hint: 'Измените сумму и дату — пересчитаем риск-день',
           minAmount: '100',
           maxAmount: '50000',
@@ -1638,33 +1621,15 @@ export class DemoAiProvider implements AiProvider {
     };
   }
 
-  private async handleExplain(ctx: AiContext, steps: string[]): Promise<AiResponse> {
-    steps.push('Объяснение последнего результата');
-    const rows = await this.callBank(ctx, 'GET /api/v1/clients/{id}/documents', () =>
-      this.source().getDocuments(ctx.clientId, { limit: 1 }),
-    );
-
-    const lastDoc = rows[0];
-    const docFacts = lastDoc
-      ? [
-          `Последний документ: #${lastDoc.id}`,
-          `Статус: ${lastDoc.statusName}`,
-          `Дата принятия: ${lastDoc.acceptedAt ? formatMinskDateTime(lastDoc.acceptedAt) : 'нет'}`,
-        ]
-      : ['История операций пуста'];
-
+  private handleExplain(ctx: AiContext): AiResponse {
+    const { steps = [], facts = [], assumptions = [] } = ctx.lastResult ?? {};
+    if (!steps.length && !facts.length && !assumptions.length) {
+      return { text: 'Какой результат разобрать? Уточните, какая сумма или операция вызвала вопрос.', blocks: [], intent: 'explain' };
+    }
     return {
-      text: 'Вот объяснение последнего результата:',
-      blocks: [
-        {
-          type: 'explain',
-          steps: steps.concat('Проверена история операций банка.'),
-          facts: docFacts,
-          assumptions: [],
-        },
-      ],
+      text: 'Вот как получился предыдущий результат.',
+      blocks: [{ type: 'explain', steps, facts, assumptions }],
       intent: 'explain',
-      explainSteps: steps,
     };
   }
 

@@ -1,4 +1,6 @@
 import { isRunwayQuestion } from '@vadarod/shared';
+import { minskIsoDay } from './dates.js';
+import type { AiContext } from './interface.js';
 import type { Intent } from './demo.js';
 
 export type DateRange = {
@@ -55,6 +57,24 @@ export function extractDemoBankFault(text: string): string | undefined {
   return command ? command[1]?.trim() || 'Покажи все операции' : undefined;
 }
 
+export function analyticalFollowup(text: string, last: AiContext['lastResult']): { intent: Intent; query: string } | undefined {
+  if (last?.intent === 'cashflow' && /^\s*[\d.,]+(?:\s*(?:byn|рублей|рубля|рубль))?[?!.]?\s*$/iu.test(text)) {
+    return { intent: 'cashflow', query: 'а если ' + text.trim() };
+  }
+  if (last?.intent !== 'forecast' && last?.intent !== 'runway' && last?.intent !== 'expenses') return;
+  const reply = text.trim().replace(/^(?:а\s+)?/iu, '').replace(/[?!.]+$/u, '').trim();
+  const periodOnly = /^(?:(?:на|за|через)\s+(?:(?:\d+|одну?|дв[ае]|три|четыре|пять)\s+)?(?:день|дня|дней|недел[юиь]|месяц[а-я]*)|до конца (?:недели|месяца)|(?:за |в )?(?:прошл(?:ый|ом)|эт(?:от|ом)) месяц[ае]?|вчера|сегодня)$/iu.test(reply);
+  const receiptsOnly = /^(?:с уч[её]том|без) (?:ожидаемых |будущих )?поступлений$/iu.test(reply);
+  if (last.intent === 'expenses') {
+    if (periodOnly && extractDateRange(reply)) return { intent: last.intent, query: reply };
+  } else if (periodOnly || receiptsOnly) {
+    if (periodOnly && !/^(?:на |через |до конца )/iu.test(reply)) return;
+    const period = receiptsOnly && last.horizonDays ? `на ${last.horizonDays} дней` : '';
+    const inflows = periodOnly && last.includeInflows ? 'с учётом поступлений' : '';
+    return { intent: last.intent, query: [reply, period, inflows].join(' ').trim() };
+  }
+}
+
 export function detectIntent(text: string): Intent {
   const t = text.toLowerCase().trim();
 
@@ -63,24 +83,27 @@ export function detectIntent(text: string): Intent {
   // Forecast before balance — «Прогноз баланса…» must not become a balance snapshot.
   if (/прогноз|план.*платеж|предстоит|кассов|разрыв/.test(t)) return 'forecast';
 
-  // Repeat / “as last time” before vague «как» explain/clarify paths.
-  if (
-    /повтор|оплати как|снова|повторить|ещё раз|еще раз|как в прошл|в прошлый раз|\+\s*\d+(?:[.,]\d+)?\s*%/.test(t)
-  ) {
-    return 'repeat_payment';
-  }
-
   // Cashflow calendar and short rehearsal follow-ups («а если 500»).
   if (
-    /календар|репетиц|что будет если|если заплачу|cashflow|кэш|кеш/.test(t) ||
+    /календар|репетиц|что будет если|если (?:я )?(?:заплачу|переведу|оплачу)|cashflow|кэш|кеш/.test(t) ||
     /^(?:а\s*)?если\s+\d+/u.test(t)
   ) {
     return 'cashflow';
   }
 
+  // A quoted, hypothetical or negated transfer is not an instruction to create a draft.
+  if (/(?:не (?:надо |нужно )?|как |можно ли |могу ли )(?:повтор|перев[ео]|платить|оплат|заплат|отправ)/u.test(t)) return 'clarify';
+  if (/расход|потра[тч]|трат|сколько.*(?:заплатил|списал)|по контрагент|диаграмм|статистик/u.test(t)) return 'expenses';
   if (/баланс|остаток|сколько.*(на счет|на счёт|денег|средств)/.test(t)) return 'balance';
-  if (/почему|объясни|как так|откуда|источник/.test(t)) return 'explain';
-  if (/расход|трат|по контрагент|диаграмм|статистик/.test(t)) return 'expenses';
+  if (/почему|объясни|как так|откуда|источник|как (?:это |ты )?(?:посчита|рассчита)/.test(t)) return 'explain';
+
+  if (/^(?:повтори|повторить)\s+(?:ответ|расч[её]т|фразу|объяснение)(?!\p{L})/iu.test(t)) return 'explain';
+  // Repeat / “as last time” before vague «как» explain/clarify paths.
+  if (
+    /^(?:пожалуйста[, ]+)?(?:повтори(?:ть)?|оплати как|как в прошл)|(?:плат[её]ж|оплати|переведи).*(?:снова|ещ[её] раз|как в прошл)/.test(t)
+  ) {
+    return 'repeat_payment';
+  }
 
   const looksLikeSearch =
     /^(?:покажи|найди|найти|поиск|список|история)(?!\p{L})/iu.test(t) ||
@@ -95,7 +118,7 @@ export function detectIntent(text: string): Intent {
     }
   }
 
-  if (/найти|найди|покажи|операц|платеж|платёж|перевод|список|история/.test(t)) {
+  if (/операц|плат[её]ж|перевод|контрагент/.test(t) || /^(?:найди|найти)\s+/u.test(t)) {
     return 'search_ops';
   }
   return 'clarify';
@@ -142,11 +165,31 @@ export function extractDateRange(text: string): DateRange | null {
     return { from: ruMatches[0], to: ruMatches[0], label: ruMatches[0]! };
   }
 
+  const today = minskIsoDay(new Date());
+  const anchor = new Date(today + 'T00:00:00Z');
+  const iso = (date: Date) => date.toISOString().slice(0, 10);
+  if (/сегодня|вчера/iu.test(text)) {
+    if (/вчера/iu.test(text)) anchor.setUTCDate(anchor.getUTCDate() - 1);
+    return { from: iso(anchor), to: iso(anchor), label: iso(anchor) };
+  }
+  const daysBack = /за (?:последн(?:ие|их) )?(?:(\d+) (?:день|дня|дней)|неделю)/iu.exec(text);
+  if (daysBack) {
+    anchor.setUTCDate(anchor.getUTCDate() - Math.min(36500, Math.max(1, Number(daysBack[1] ?? 7))) + 1);
+    return { from: iso(anchor), to: today, label: daysBack[0] };
+  }
+  const month = /(?:прошл(?:ый|ом)|эт(?:от|ом)|текущ(?:ий|ем)) месяц/iu.exec(text);
+  if (month) {
+    anchor.setUTCDate(1);
+    if (/прошл/iu.test(month[0])) anchor.setUTCMonth(anchor.getUTCMonth() - 1);
+    const from = iso(anchor);
+    anchor.setUTCMonth(anchor.getUTCMonth() + 1, 0);
+    return { from, to: iso(anchor), label: month[0] };
+  }
   for (const [pattern, monthNum] of RU_MONTHS) {
     const m = new RegExp(`(?<!\\p{L})${pattern.source}(?!\\p{L})`, 'iu').exec(text);
     if (m) {
       const yearMatch = text.match(/\b(20\d{2})\b/);
-      const year = yearMatch ? Number(yearMatch[1]) : 2026;
+      const year = yearMatch ? Number(yearMatch[1]) : anchor.getUTCFullYear();
       const mm = String(monthNum).padStart(2, '0');
       const days = new Date(Date.UTC(year, monthNum, 0)).getUTCDate();
       return {
@@ -247,6 +290,7 @@ export function extractAmount(text: string): { amount: number | null; raw?: stri
 
 export function extractCounterpartyHint(text: string): string | undefined {
   const cleaned = stripDatesAndMeta(text)
+    .replace(/за (?:последн(?:ие|их) )?\d+ (?:день|дня|дней)|(?:за |в )?(?:прошл(?:ый|ом)|эт(?:от|ом)|текущ(?:ий|ем)) месяц[ае]?/giu, ' ')
     .replace(/\+\s*\d+(?:[.,]\d+)?\s*%/gu, ' ')
     .replace(/на\s+\d+(?:[.,]\d+)?\s*%\s*(?:больше|выше|меньше|ниже)/giu, ' ')
     .replace(/как\s+в\s+прошл[а-яё]*\s*(?:раз[аеу]?)?/giu, ' ')

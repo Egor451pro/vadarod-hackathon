@@ -65,6 +65,7 @@ type VoiceGate = {
 type DemoFault = "none" | "bank_500" | "ambiguous" | "empty";
 
 type Props = {
+  loadingProfile?: boolean;
   token?: string;
   initialPrompt?: string;
   autoStartVoice?: boolean;
@@ -310,7 +311,7 @@ function buildLocalAssistantReply(query: string): { text: string; blocks: AgentU
   };
 }
 
-export function ChatSheet({ token, initialPrompt, autoStartVoice = false, demoFault = "none", onClose }: Props) {
+export function ChatSheet({ token, loadingProfile = false, initialPrompt, autoStartVoice = false, demoFault = "none", onClose }: Props) {
   const [session, setSession] = useState<AgentSession | null>(null);
   const [localMessages, setLocalMessages] = useState<AgentMessage[]>([]);
   const [localFlow, setLocalFlow] = useState<"idle" | "draft" | "otp">("idle");
@@ -707,13 +708,13 @@ export function ChatSheet({ token, initialPrompt, autoStartVoice = false, demoFa
   const online = Boolean(token && session);
   const canCompose = online
     ? Boolean(session && session.status !== "closed" && !blocked)
-    : !blocked;
+    : !loadingProfile && !token && !blocked;
   const trimmedText = text.trim();
   const canCancelByText = canCancel && isCancelPhrase(trimmedText);
   const canSubmit = canCompose && Boolean(trimmedText) && (!awaitingOtp || canCancelByText);
   const canListen = online
     ? Boolean(session && session.status !== "closed" && !needsRefresh && (canCompose || speaking || listening))
-    : !awaitingOtp;
+    : !loadingProfile && !token && !awaitingOtp;
 
   voiceGateRef.current = {
     canCompose,
@@ -731,7 +732,7 @@ export function ChatSheet({ token, initialPrompt, autoStartVoice = false, demoFa
       setText("");
       return;
     }
-    if (blocked || awaitingOtp) return;
+    if (!canCompose || awaitingOtp) return;
     const fromVoice = options?.fromVoice === true;
     voice.interrupt();
     setLastVoiceRequest(fromVoice && online ? trimmed : "");
@@ -1014,11 +1015,11 @@ export function ChatSheet({ token, initialPrompt, autoStartVoice = false, demoFa
   }
 
   useEffect(() => {
-    if (!autoStartVoice || autoVoiceStartedRef.current) return;
+    if (!autoStartVoice || !canListen || autoVoiceStartedRef.current) return;
     autoVoiceStartedRef.current = true;
     void startListening();
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [autoStartVoice]);
+  }, [autoStartVoice, canListen]);
 
   function chooseVoice(value: string) {
     if (!isVoiceSpeaker(value)) return;
@@ -1052,7 +1053,7 @@ export function ChatSheet({ token, initialPrompt, autoStartVoice = false, demoFa
             <div className="sheet-brand-text">
               <strong>ИИ-ассистент</strong>
               <span className="sheet-sub">
-                {listening ? "Слушаю голос…" : busy ? busy : "Онлайн"}
+                {listening ? "Слушаю голос…" : busy ? busy : online ? "Онлайн" : token || loadingProfile ? (error ? "Нет соединения" : "Подключаемся…") : "Деморежим"}
               </span>
             </div>
           </div>

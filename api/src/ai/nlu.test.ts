@@ -75,3 +75,17 @@ test('routes questions about how long money lasts to runway before balance and e
   assert.equal(detectIntent('Сколько денег сейчас на счетах?'), 'balance');
   assert.equal(detectIntent('Покажи прогноз баланса на 14 дней'), 'forecast');
 });
+
+test('separates spending, hypothetical payments, general questions and instructions', () => {
+  for (const [query, intent] of [
+    ['Сколько денег я потратил за неделю?', 'expenses'],
+    ['А если я переведу 500?', 'cashflow'],
+    ['Почему снова?', 'explain'],
+    ['Повтори объяснение', 'explain'],
+    ['Не переводи 500 ООО Альфа', 'clarify'],
+    ['Можно ли оплатить услуги?', 'clarify'],
+    ['Покажи погоду', 'clarify'],
+    ['Покажи мои переводы', 'search_ops'],
+    ['Повтори последний платёж', 'repeat_payment'],
+  ]) assert.equal(detectIntent(query!), intent, query);
+});
