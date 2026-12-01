@@ -1,11 +1,39 @@
 import type { VoiceSpeaker } from '@vadarod/shared';
 
-const TRANSCRIPT_INTERVAL_MS = 1000;
 const SILENCE_MS = 1500;
 const MIN_SPEECH_MS = 350;
 const MAX_LISTEN_MS = 15_000;
 const RMS_THRESHOLD = 0.035;
 const VAD_INTERVAL_MS = 80;
+const RECORDER_TIMESLICE_MS = 250;
+const AUDIO_BITS_PER_SECOND = 128_000;
+/** Skip STT for near-empty blobs (noise-only / accidental tap). */
+const MIN_AUDIO_BYTES = 2500;
+
+const MIC_CONSTRAINTS: MediaStreamConstraints = {
+  audio: {
+    echoCancellation: true,
+    noiseSuppression: true,
+    autoGainControl: true,
+    channelCount: 1,
+    sampleRate: 48_000,
+  },
+};
+
+function pickRecorderMimeType(): string | undefined {
+  if (typeof MediaRecorder === "undefined" || !MediaRecorder.isTypeSupported) return undefined;
+  const candidates = [
+    "audio/webm;codecs=opus",
+    "audio/webm",
+    "audio/ogg;codecs=opus",
+    "audio/mp4",
+  ];
+  return candidates.find((type) => MediaRecorder.isTypeSupported(type));
+}
+
+function normalizeTranscript(text: string): string {
+  return text.replace(/\s+/g, " ").trim();
+}
 
 export class BrowserVoice {
   private recorder: MediaRecorder | null = null;
@@ -122,20 +150,37 @@ export class BrowserVoice {
     this.transcription = null;
     this.stop();
     const listenGen = this.listenGeneration;
-    const stream = await navigator.mediaDevices.getUserMedia({ audio: true });
+    let stream: MediaStream;
+    try {
+      stream = await navigator.mediaDevices.getUserMedia(MIC_CONSTRAINTS);
+    } catch {
+      // Some browsers reject exact sampleRate — retry with processing flags only.
+      stream = await navigator.mediaDevices.getUserMedia({
+        audio: {
+          echoCancellation: true,
+          noiseSuppression: true,
+          autoGainControl: true,
+          channelCount: 1,
+        },
+      });
+    }
     if (listenGen !== this.listenGeneration) {
       stream.getTracks().forEach((track) => track.stop());
       return;
     }
     this.stream = stream;
-    const recorder = new MediaRecorder(stream);
+    const mimeType = pickRecorderMimeType();
+    const recorder = mimeType
+      ? new MediaRecorder(stream, { mimeType, audioBitsPerSecond: AUDIO_BITS_PER_SECOND })
+      : new MediaRecorder(stream, { audioBitsPerSecond: AUDIO_BITS_PER_SECOND });
     this.recorder = recorder;
     const chunks: Blob[] = [];
-    const snapshot = () => new Blob(chunks, { type: recorder.mimeType || "audio/webm" });
+    const snapshot = () => new Blob(chunks, { type: recorder.mimeType || mimeType || "audio/webm" });
     recorder.ondataavailable = (event) => {
       if (!event.data.size || listenGen !== this.listenGeneration) return;
       chunks.push(event.data);
-      if (recorder.state === "recording" && !this.transcription) {
+      // Partial STT while recording (one in flight at a time).
+      if (recorder.state === "recording" && !this.transcription && snapshot().size >= MIN_AUDIO_BYTES) {
         void this.transcribe(snapshot(), listenGen, false);
       }
     };
@@ -151,13 +196,15 @@ export class BrowserVoice {
       if (this.stream === stream) this.stream = null;
       this.setListening(false);
       this.transcription?.abort();
-      if (chunks.length) {
-        void this.transcribe(snapshot(), listenGen, true);
-      } else {
+      const blob = snapshot();
+      if (blob.size < MIN_AUDIO_BYTES) {
+        this.errorHandlers.forEach((handler) => handler("Говорите чуть дольше — запись слишком короткая."));
         this.transcriptHandlers.forEach((handler) => handler("", { final: true }));
+        return;
       }
+      void this.transcribe(blob, listenGen, true);
     };
-    recorder.start(TRANSCRIPT_INTERVAL_MS);
+    recorder.start(RECORDER_TIMESLICE_MS);
     this.setListening(true);
     this.startVad(stream, listenGen);
   }
@@ -183,15 +230,25 @@ export class BrowserVoice {
     try {
       const response = await fetch("/voice/transcribe", {
         method: "POST",
-        headers: { authorization: `Bearer ${this.token}`, "content-type": audio.type },
+        headers: {
+          authorization: `Bearer ${this.token}`,
+          "content-type": audio.type || "audio/webm",
+        },
         body: audio,
         signal: controller.signal,
       });
       if (!response.ok) throw new Error();
       const data: { text: string } = await response.json();
-      if (isCurrent() && (final || data.text.trim())) {
-        this.transcriptHandlers.forEach((handler) => handler(data.text, { final }));
+      const text = normalizeTranscript(data.text ?? "");
+      if (!isCurrent()) return;
+      if (!text) {
+        if (final) {
+          this.errorHandlers.forEach((handler) => handler("Не удалось разобрать речь. Попробуйте ещё раз."));
+          this.transcriptHandlers.forEach((handler) => handler("", { final: true }));
+        }
+        return;
       }
+      this.transcriptHandlers.forEach((handler) => handler(text, { final }));
     } catch {
       // Some browsers only produce decodable audio after stopping the recorder.
       if (final && isCurrent()) {

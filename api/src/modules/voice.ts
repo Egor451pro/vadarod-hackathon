@@ -5,6 +5,20 @@ import { config } from '../config.js';
 import { requireAuth } from '../auth/jwt.js';
 import { ApiError } from '../errors.js';
 
+/** Whisper-style vocabulary bias for banking demo phrases (ru). */
+const STT_PROMPT =
+  'Банковский ассистент Рахунак. Фразы: да, нет, отмена, подтвердить, покажи баланс, ' +
+  'покажи расходы, календарь кэша, повтори платёж, сделай прогноз, почему, OTP.';
+
+function audioFilename(contentType: string | undefined): string {
+  const type = (contentType ?? 'audio/webm').toLowerCase();
+  if (type.includes('ogg')) return 'voice.ogg';
+  if (type.includes('wav')) return 'voice.wav';
+  if (type.includes('mpeg') || type.includes('mp3')) return 'voice.mp3';
+  if (type.includes('mp4') || type.includes('m4a')) return 'voice.m4a';
+  return 'voice.webm';
+}
+
 export async function registerVoiceRoutes(app: FastifyInstance) {
   app.addContentTypeParser(/^audio\//, { parseAs: 'buffer', bodyLimit: 10 * 1024 * 1024 }, (_request, body, done) => done(null, body));
 
@@ -18,12 +32,35 @@ export async function registerVoiceRoutes(app: FastifyInstance) {
   }
 
   app.post('/transcribe', { preHandler: requireAuth }, async (request, reply) => {
-    if (!Buffer.isBuffer(request.body) || request.body.length === 0) throw new ApiError('BAD_REQUEST', 'Запись пуста');
+    if (!Buffer.isBuffer(request.body) || request.body.length === 0) {
+      throw new ApiError('BAD_REQUEST', 'Запись пуста');
+    }
+
+    const contentType = request.headers['content-type'] ?? 'audio/webm';
     const form = new FormData();
-    form.append('file', new Blob([new Uint8Array(request.body)], { type: request.headers['content-type'] ?? 'audio/webm' }), 'voice');
-    const upstream = await fetch(voiceUrl('/transcribe'), { method: 'POST', headers: headers(), body: form, signal: AbortSignal.timeout(60000) });
+    form.append(
+      'file',
+      new Blob([new Uint8Array(request.body)], { type: contentType }),
+      audioFilename(contentType),
+    );
+    form.append('language', 'ru');
+    form.append('prompt', STT_PROMPT);
+
+    const upstream = await fetch(voiceUrl('/transcribe'), {
+      method: 'POST',
+      headers: headers(),
+      body: form,
+      signal: AbortSignal.timeout(60000),
+    });
     if (!upstream.ok) throw new ApiError('UPSTREAM_ERROR', 'Не удалось распознать запись');
-    return reply.send(z.object({ text: z.string() }).parse(await upstream.json()));
+
+    const parsed = z.object({ text: z.string() }).safeParse(await upstream.json());
+    if (!parsed.success) throw new ApiError('UPSTREAM_ERROR', 'Некорректный ответ голосового сервиса');
+
+    const text = parsed.data.text.replace(/\s+/g, ' ').trim();
+    if (!text) throw new ApiError('EMPTY_RESULT', 'Речь не распознана. Повторите фразу чуть громче.');
+
+    return reply.send({ text });
   });
 
   app.post('/tts', { preHandler: requireAuth }, async (request, reply) => {
