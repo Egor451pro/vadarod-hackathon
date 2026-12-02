@@ -177,6 +177,7 @@ export function Blocks({
             <strong className="forecast-kpi">{formatByn(block.projectedBalance)}</strong>
             <p className="forecast-rationale">{block.rationale}</p>
             <ExplanationDetails facts={block.facts} assumptions={block.assumptions} />
+            <p className="calc-trust-badge">Расчёт кодом · без LLM</p>
           </section>
         );
       case "runway":
@@ -215,9 +216,11 @@ export function Blocks({
         return <TraceBlock key={key} title={block.title} steps={block.steps} />;
       case "explain": {
         const steps = block.steps.map(friendlyStep).filter((step) => !isTechnicalExplanation(step));
-        return (
-          <section className="block" key={key}>
-            <h3>Почему такой результат</h3>
+        const inlineWithPrimaryCard = blocks.some(
+          (item) => item.type === "forecast" || item.type === "calendar_cashflow" || item.type === "operations" || item.type === "balance",
+        );
+        const explainBody = (
+          <>
             {steps.length > 0 && (
               <ol className="chat-steps" aria-label="Шаги агента">
                 {steps.map((step, i) => <li key={i}>{step}</li>)}
@@ -231,6 +234,23 @@ export function Blocks({
               decision={block.decision}
               error={block.error}
             />
+          </>
+        );
+        if (inlineWithPrimaryCard) {
+          return (
+            <details className="block agent-trace" key={key}>
+              <summary className="agent-trace-summary">
+                <strong>Почему такой результат</strong>
+                <span className="muted">подробнее</span>
+              </summary>
+              {explainBody}
+            </details>
+          );
+        }
+        return (
+          <section className="block" key={key}>
+            <h3>Почему такой результат</h3>
+            {explainBody}
           </section>
         );
       }
@@ -665,7 +685,7 @@ function TraceBlock({
   });
   if (!visibleSteps.length) return null;
   return (
-    <details className="block agent-trace" open={visibleSteps.length <= 6}>
+    <details className="block agent-trace">
       <summary className="agent-trace-summary">
         <strong>{title ?? "Ход агента"}</strong>
         <span className="muted">{visibleSteps.length} шаг{visibleSteps.length === 1 ? "" : visibleSteps.length < 5 ? "а" : "ов"}</span>
@@ -1244,6 +1264,11 @@ function CounterpartyProfileBlock({
           <strong>{block.avgCheckByn}</strong>
         </div>
       </div>
+      {block.ibanCheck && (
+        <div className={`iban-check-badge status-${block.ibanCheck.status}`}>
+          {block.ibanCheck.label}
+        </div>
+      )}
       <dl className="cp-meta">
         <div>
           <dt>Банк</dt>
@@ -1271,6 +1296,7 @@ function CounterpartyProfileBlock({
           </button>
         </div>
       )}
+      <p className="calc-trust-badge">Расчёт кодом · без LLM</p>
     </section>
   );
 }
@@ -1313,6 +1339,7 @@ function PeriodCompareBlock({
           ))}
         </ul>
       )}
+      <p className="calc-trust-badge">Расчёт кодом · без LLM</p>
     </section>
   );
 }
@@ -1391,6 +1418,7 @@ function ObligationsChecklistBlock({
           </li>
         ))}
       </ul>
+      <p className="calc-trust-badge">Расчёт кодом · без LLM</p>
     </section>
   );
 }

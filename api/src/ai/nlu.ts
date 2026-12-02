@@ -39,6 +39,32 @@ const spokenDateRange = new RegExp(
   'iu',
 );
 
+const ORDINAL_DAYS: Record<string, number> = {
+  первого: 1, второго: 2, третьего: 3, четвёртого: 4, четвертого: 4,
+  пятого: 5, шестого: 6, седьмого: 7, восьмого: 8, девятого: 9, десятого: 10,
+  одиннадцатого: 11, двенадцатого: 12, тринадцатого: 13, четырнадцатого: 14,
+  пятнадцатого: 15, шестнадцатого: 16, семнадцатого: 17, восемнадцатого: 18,
+  девятнадцатого: 19, двадцатого: 20, тридцатого: 30,
+};
+
+function normalizeSpokenDays(text: string): string {
+  const ctxLookahead = `(?=\\s+(?:по|до|${monthGenitives.join('|')})(?!\\p{L}))`;
+  return text
+    .replace(/(\b\d{1,2})-(?:го|ого|е)(?!\p{L})/giu, '$1')
+    .replace(
+      new RegExp(`(?<!\\p{L})двадцать\\s+(первого|второго|третьего|четв[её]ртого|пятого|шестого|седьмого|восьмого|девятого)${ctxLookahead}`, 'giu'),
+      (_, unit: string) => String(20 + (ORDINAL_DAYS[unit.toLowerCase()] ?? 0)),
+    )
+    .replace(
+      new RegExp(`(?<!\\p{L})тридцать\\s+первого${ctxLookahead}`, 'giu'),
+      '31',
+    )
+    .replace(
+      new RegExp(`(?<!\\p{L})(${Object.keys(ORDINAL_DAYS).join('|')})${ctxLookahead}`, 'giu'),
+      (match) => String(ORDINAL_DAYS[match.toLowerCase()] ?? match),
+    );
+}
+
 const COMMAND_STOPWORDS = new Set([
   'покажи', 'показать', 'найди', 'найти', 'поиск', 'список', 'история', 'историю',
   'все', 'всё', 'всех', 'мои', 'мне', 'пожалуйста', 'операция', 'операции', 'операций',
@@ -59,6 +85,8 @@ const COMMAND_STOPWORDS = new Set([
   'сколько', 'какие', 'где', 'кому-нибудь', 'деньгами',
   'но', 'прошлый', 'прошлом', 'прошлая', 'раз', 'раза', 'процент', 'процента', 'процентов',
   'досье', 'профиль', 'карточка', 'карточку', 'кто', 'такой', 'такая', 'такие',
+  'увеличь', 'увеличить', 'уменьши', 'уменьшить', 'прибавь', 'добавь', 'снизь',
+  'больше', 'меньше', 'выше', 'ниже', 'год', 'года', 'году', 'лет',
 ]);
 
 export function extractDemoBankFault(text: string): string | undefined {
@@ -69,7 +97,7 @@ export function extractDemoBankFault(text: string): string | undefined {
 export const monthlyStartPattern = /(?<!\p{L})с\s+(?:(\d{1,2})\s+)?(января|февраля|марта|апреля|мая|июня|июля|августа|сентября|октября|ноября|декабря)(?:\s+(\d{4})(?!\d))?(?!\p{L})/iu;
 
 export function monthlyExpense(text: string, previous?: number): number | undefined {
-  const revision = previous !== undefined && /^(?:нет[, ]+|лучше\s+|а если\s+)?(?:по\s+|сумму\s+на\s+)(.+)$/iu.exec(text.trim());
+  const revision = previous !== undefined && /^(?:нет[, ]+|лучше\s+|а если\s+)?(?:(?:платить|тратить|плачу|переводить)\s+)?(?:по\s+|сумму\s+на\s+)(.+)$/iu.exec(text.trim());
   if (!revision && (!/(?:каждый месяц|ежемесячно|раз в месяц)/iu.test(text) || !/плачу|платить|платёж|платеж|трачу|расход|перевожу/iu.test(text))) return;
   const stopped = /(?:^|\s)(?:не|перестану|перестать)\s+(?:буду\s+)?(?:плачу|платить|трачу|тратить|перевожу|переводить)/iu.test(text);
   if (stopped && previous !== undefined) return 0;
@@ -107,7 +135,12 @@ export function analyticalFollowup(text: string, last: AiContext['lastResult']):
 export function detectIntent(text: string): Intent {
   const t = text.toLowerCase().trim();
 
-  if (/если (?:я )?(?:сегодня )?(?:заплачу|оплачу|переведу)/u.test(t)) return 'cashflow';
+  if (
+    /если\s+(?:я\s+)?(?:сегодня\s+|завтра\s+)?(?:заплачу|оплачу|переведу)/u.test(t) ||
+    (/(?:заплачу|оплачу|переведу)/u.test(t) && /хватит|останет|до конца|разрыв|календар/u.test(t))
+  ) {
+    return 'cashflow';
+  }
   if (isRunwayQuestion(t)) return 'runway';
 
   // Forecast before balance — «Прогноз баланса…» must not become a balance snapshot.
@@ -123,9 +156,9 @@ export function detectIntent(text: string): Intent {
 
   // A quoted, hypothetical or negated transfer is not an instruction to create a draft.
   if (/(?:не (?:надо |нужно )?|как |можно ли |могу ли )(?:повтор|перев[ео]|платить|оплат|заплат|отправ)/u.test(t)) return 'clarify';
-  if (/досье|профиль\s+контрагент|карточк\p{L}*\s+контрагент|кто\s+так(?:ой|ая|ие)\s+/iu.test(t)) return 'counterparty_profile';
+  if (/дос[ьъб]е|профиль\s+контрагент|карточк\p{L}*\s+контрагент|кто\s+так(?:ой|ая|ие)\s+/iu.test(t)) return 'counterparty_profile';
   if (/сравни\p{L}*\s+(?:период|месяц|расход|трат|этот\s+месяц)|сравнени\p{L}*\s+(?:период|месяц|расход|трат)|против\s+прошлого\s+(?:месяц|период)/iu.test(t)) return 'period_compare';
-  if (/налогов\p{L}*\s+(?:чеклист|чек-лист|календар|обязательств)|чеклист\s+(?:ип|налог|обязательн|платеж)|чек-лист\s+(?:ип|налог|обязательн|платеж)|обязательн\p{L}*\s+(?:платеж|списан)|фсзн\s+и\s+налог|налоги\s+и\s+аренда/iu.test(t)) return 'obligations_checklist';
+  if (/налогов\p{L}*\s+(?:чеклист|чек-лист|календар|обязательств)|чеклист\s+(?:ип|налог|обязательн|платеж)|чек-лист\s+(?:ип|налог|обязательн|платеж)|обязательн\p{L}*\s+(?:платеж|списан)|фсзн\s+и\s+налог|налоги\s+и\s+аренда|отлож\p{L}*\s+(?:\d+\s*%\s*)?(?:на\s+)?налог|сколько\s+отложить\s+на\s+налог|налогов\p{L}*\s+копилк/iu.test(t)) return 'obligations_checklist';
   if (/расход|потра[тч]|трат|сколько.*(?:заплатил|списал)|по контрагент|диаграмм|статистик/u.test(t)) return 'expenses';
   if (/баланс|остаток|сколько.*(на счет|на счёт|денег|средств)/.test(t)) return 'balance';
   if (/(?:создай|создать|активируй|пауза|приостанов)\s+правил|правил[оа]\s+платеж/u.test(t)) return 'manage_rules';
@@ -215,12 +248,14 @@ export function extractPercentAdjustment(text: string): number | null {
     const value = parseFloat(plus[1]!.replace(',', '.'));
     return Number.isFinite(value) ? value : null;
   }
-  const more = text.match(/на\s+(\d+(?:[.,]\d+)?)\s*%\s*(?:больше|выше)/iu);
+  const more = text.match(/на\s+(\d+(?:[.,]\d+)?)\s*%\s*(?:больше|выше)/iu)
+    ?? text.match(/(?:увелич\p{L}*|прибав\p{L}*|добав\p{L}*|подним\p{L}*)\s+(?:сумму\s+)?на\s+(\d+(?:[.,]\d+)?)\s*%/iu);
   if (more) {
     const value = parseFloat(more[1]!.replace(',', '.'));
     return Number.isFinite(value) ? value : null;
   }
-  const less = text.match(/на\s+(\d+(?:[.,]\d+)?)\s*%\s*(?:меньше|ниже)/iu);
+  const less = text.match(/на\s+(\d+(?:[.,]\d+)?)\s*%\s*(?:меньше|ниже)/iu)
+    ?? text.match(/(?:уменьш\p{L}*|сниз\p{L}*|убав\p{L}*)\s+(?:сумму\s+)?на\s+(\d+(?:[.,]\d+)?)\s*%/iu);
   if (less) {
     const value = parseFloat(less[1]!.replace(',', '.'));
     return Number.isFinite(value) ? -value : null;
@@ -228,7 +263,8 @@ export function extractPercentAdjustment(text: string): number | null {
   return null;
 }
 
-export function extractDateRange(text: string): DateRange | null {
+export function extractDateRange(rawText: string): DateRange | null {
+  const text = normalizeSpokenDays(rawText);
   const invalidDate = { label: 'Некорректная дата', invalid: true } as const;
   const isValid = (day: string) => {
     const date = new Date(day + 'T00:00:00Z');
@@ -325,12 +361,13 @@ export function extractDateRange(text: string): DateRange | null {
 }
 
 function stripDatesAndMeta(text: string): string {
-  let cleaned = text
+  let cleaned = normalizeSpokenDays(text)
     .replace(spokenDateRange, ' ')
     .replace(/\b\d{4}-\d{2}-\d{2}\b/g, ' ')
     .replace(/\b\d{1,2}\.\d{1,2}\.\d{4}\b/g, ' ')
     .replace(/№\s*\d+/g, ' ')
-    .replace(/\b[A-Z]{2}[A-Z0-9]{26}\b/gi, ' ');
+    .replace(/\b[A-Z]{2}[A-Z0-9]{26}\b/gi, ' ')
+    .replace(/(?:20\d{2}\s+)?года?(?!\p{L})/giu, ' ');
 
   for (const [pattern] of RU_MONTHS) {
     cleaned = cleaned.replace(new RegExp(`(?<!\\p{L})${pattern.source}(?!\\p{L})(?:\\s+20\\d{2})?`, 'giu'), ' ');
@@ -355,7 +392,7 @@ export const forecastPeriodPattern = new RegExp(
   `(?<!\\p{L})(?:на|через|за)\\s+(?:(\\d+|одну|${spokenUnderThousand})\\s+)?(день|дня|дней|недел\\p{L}*|месяц\\p{L}*)(?!\\p{L})`,
   'iu',
 );
-const currency = '(?:byn|белорусских\\s+рублей|бел\\.?\\s*руб\\.?|руб(?:ль|ля|лей)?|₽)';
+const currency = '(?:byn|бун|белорусских\\s+рублей|бел\\.?\\s*руб\\.?|руб(?:ль|ля|лей)?|₽)';
 const spokenThousands = new RegExp(
   `(?<![\\p{L}\\p{N}.,])(?<negative>минус\\s+|-\\s*)?(?:(?<count>${spokenGroup})\\s+тысяч(?:а|и|у)?|тысяч[ау])(?:\\s+(?<rest>${spokenGroup})(?=\\s+${currency}(?!\\p{L})|[\\s.!?,]*$|\\s+(?:ООО|ОАО|РУП|УП|ИП|ЗАО|ЧУП)(?!\\p{L})))?(?:\\s+${currency})?(?![\\p{L}\\p{N}])`,
   'iu',
@@ -413,7 +450,7 @@ export function extractAmount(text: string): { amount: number | null; raw?: stri
     return { amount: kopToMajor(amountKop), raw, amountKop };
   }
 
-  const posMatch = cleaned.match(/(?:^|\s)(\d+(?:[.,]\d+)?)\s*(?:byn|бел\.?\s*руб\.?|руб(?:л[яей]*)?|р\.?)?(?=$|[\s,.!?])/iu);
+  const posMatch = cleaned.match(/(?:^|\s)(\d+(?:[.,]\d+)?)\s*(?:byn|бун|бел\.?\s*руб\.?|руб(?:л[яей]*)?|р\.?)?(?=$|[\s,.!?])/iu);
   if (posMatch) {
     const raw = posMatch[1]!.replace(',', '.');
     const amountKop = toKop(raw);
@@ -427,6 +464,7 @@ export function extractCounterpartyHint(text: string): string | undefined {
     .replace(/за (?:последн(?:ие|их) )?\d+ (?:день|дня|дней)|(?:за |в )?(?:прошл(?:ый|ом)|эт(?:от|ом)|текущ(?:ий|ем)) месяц[ае]?/giu, ' ')
     .replace(/\+\s*\d+(?:[.,]\d+)?\s*%/gu, ' ')
     .replace(/на\s+\d+(?:[.,]\d+)?\s*%\s*(?:больше|выше|меньше|ниже)/giu, ' ')
+    .replace(/(?:увелич\p{L}*|уменьш\p{L}*|прибав\p{L}*|добав\p{L}*|сниз\p{L}*|убав\p{L}*)\s+(?:сумму\s+)?на\s+\d+(?:[.,]\d+)?\s*%/giu, ' ')
     .replace(/как\s+в\s+прошл[а-яё]*\s*(?:раз[аеу]?)?/giu, ' ')
     .replace(/в\s+прошл[а-яё]*\s+раз[аеу]?/giu, ' ')
     .replace(/прошл[а-яё]+/giu, ' ')

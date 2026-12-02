@@ -1,6 +1,6 @@
 import { z } from 'zod';
 import { historyMessageLimit } from './interface.js';
-import { asksAboutRisk, rehearsalEdit } from '../modules/agent/cashflow.js';
+import { asksAboutRisk, extractRehearsalFromText, rehearsalEdit } from '../modules/agent/cashflow.js';
 import { minskIsoDay } from './dates.js';
 import { createDrizzleBankDataSource } from './bankData.js';
 import { DemoAiProvider, type Intent } from './demo.js';
@@ -10,6 +10,7 @@ import { explainFromReferences, getKnowledgeReferences, isKnowledgeQuestion, kno
 import {
   analyticalFollowup,
   detectIntent,
+  forecastPeriodPattern,
   monthlyExpense,
   isVagueContinuation,
   lastBankingUserIntent,
@@ -18,7 +19,18 @@ import {
 import { getPaymentFollowup, requestedRecipientAccount } from './paymentContext.js';
 
 const llmReplySchema = z.object({ text: z.string().trim().min(1).max(4000) });
-const views = z.enum(['balance', 'search_ops', 'expenses', 'forecast', 'runway', 'cashflow', 'explain']);
+const views = z.enum([
+  'balance',
+  'search_ops',
+  'expenses',
+  'counterparty_profile',
+  'period_compare',
+  'obligations_checklist',
+  'forecast',
+  'runway',
+  'cashflow',
+  'explain',
+]);
 const explicitSearch = /^(?:пожалуйста[, ]+)?(?:покажи(?:те)?|найди(?:те)?|найти)\s+(?:(?:все|мои|последние|исполненные)\s+)*(?:операц|плат[её]ж|перевод|транзакц)/iu;
 const explicitPayment = /^(?:пожалуйста[, ]+)?(?:переведи|оплати|заплати|повтори|подготовь|создай|сделай|отправь)(?!\p{L})/iu;
 const unverifiedPaymentStatus = /(?:\bя\s+)?(?:открыл|создал|подготовил|сформировал)\s+(?:вам\s+)?черновик|черновик\s+(?:плат[её]жа\s+)?(?:открыт|создан|готов|подготовлен|сформирован)|(?:плат[её]ж|перевод)\s+(?:успешно\s+)?(?:отправлен|исполнен|провед[её]н|выполнен)|(?:отправил|пров[её]л|выполнил)\s+(?:плат[её]ж|перевод)/iu;
@@ -126,6 +138,20 @@ export class OpenAiCompatibleProvider implements AiProvider {
       if ((intent === 'create_payment' || intent === 'repeat_payment') && explicitPayment.test(request)) {
         return this.bank.respond(ctx, userMessage, intent);
       }
+      if (intent === 'counterparty_profile' || intent === 'period_compare' || intent === 'obligations_checklist') {
+        return this.bank.respond(ctx, userMessage, intent);
+      }
+      const isDefinition = /^\s*(?:а\s+)?(?:что такое|что значит|что означает)\s/iu.test(request);
+      if (!ctx.pendingAction && !ctx.pendingDocumentId && !isDefinition) {
+        const today = minskIsoDay(new Date());
+        if (
+          (ctx.lastResult?.riskExplanation && asksAboutRisk(request)) ||
+          rehearsalEdit(request, ctx.lastResult?.rehearsal, today) ||
+          (intent === 'cashflow' && extractRehearsalFromText(request, today))
+        ) {
+          return this.bank.respond(ctx, userMessage, 'cashflow');
+        }
+      }
     }
     const lastWasConversation = ctx.lastResult?.intent === 'llm.chat' || ctx.lastResult?.intent === 'knowledge';
     const bankingContext = lastWasConversation ? null : lastBankingUserIntent(ctx.history);
@@ -133,7 +159,11 @@ export class OpenAiCompatibleProvider implements AiProvider {
     const vagueBankFollowup = intent === 'clarify'
       && isVagueContinuation(userMessage)
       && Boolean(bankingContext);
-    let knowledgeQuestion = intent !== 'runway' && isKnowledgeQuestion(userMessage, ctx.history);
+    let knowledgeQuestion = intent !== 'runway'
+      && intent !== 'counterparty_profile'
+      && intent !== 'period_compare'
+      && intent !== 'obligations_checklist'
+      && isKnowledgeQuestion(userMessage, ctx.history);
     // Short banking continuations stay in the bank path, not the legal LLM.
     if (vagueBankFollowup || priorBankAsk) knowledgeQuestion = false;
 
@@ -186,7 +216,7 @@ export class OpenAiCompatibleProvider implements AiProvider {
           temperature: 0.2,
           max_tokens: 1000,
           ...(allowViews ? { tools: [{ type: 'function', function: {
-            name: 'show_view', description: 'Показать данные пользователя. balance — остатки, search_ops — поиск операций, expenses — расходы, forecast — прогноз, runway — на сколько хватит денег, cashflow — календарь и репетиция, explain — объяснение последнего расчёта.',
+            name: 'show_view', description: 'Показать данные пользователя. balance — остатки, search_ops — поиск операций, expenses — расходы, counterparty_profile — досье контрагента 360°, period_compare — сравнение периодов расходов, obligations_checklist — налоговый и обязательный чеклист ИП, forecast — прогноз, runway — на сколько хватит денег, cashflow — календарь и репетиция, explain — объяснение последнего расчёта.',
             parameters: { type: 'object', properties: { view: { type: 'string', enum: views.options } }, required: ['view'], additionalProperties: false },
           } }], tool_choice: 'auto' } : { response_format: { type: 'json_object' } }),
           messages: [
@@ -214,6 +244,11 @@ export class OpenAiCompatibleProvider implements AiProvider {
       );
       if (!parsed || !parsed.success) return fallback();
       if (this.chooseViews && unverifiedPaymentStatus.test(parsed.data.text)) return fallback();
+      if (/^ассистент показал банковские данные/iu.test(parsed.data.text.trim())) {
+        const lastBank = lastBankingUserIntent(ctx.history);
+        const rerouteIntent = forecastPeriodPattern.test(userMessage) ? 'forecast' : (lastBank ?? 'clarify');
+        return this.bank.respond(ctx, userMessage, rerouteIntent);
+      }
 
       return {
         text: sanitizeLlmCurrency(parsed.data.text),

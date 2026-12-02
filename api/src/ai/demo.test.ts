@@ -286,6 +286,32 @@ test('repeat with +10% scales amount and emits payment_diff', async () => {
     assert.equal(amountField?.status, 'changed');
     assert.match(amountField?.after ?? '', /110/);
   }
+
+  const spokenInc = await provider.respond(ctx, 'Повтори последний платёж, но увеличь сумму на 10%');
+  assert.equal(spokenInc.intent, 'repeat_payment');
+  assert.equal(savedAmount, '110.00');
+  assert.ok(spokenInc.blocks.some((block) => block.type === 'payment_diff'));
+});
+
+test('cashflow rehearsal works without "если" for spoken payment + runway question', async (t) => {
+  t.mock.timers.enable({ apis: ['Date'], now: new Date('2026-12-02T10:00:00Z') });
+  const provider = new DemoAiProvider({
+    ...bank,
+    getAccounts: async () => [{
+      iban: 'BY02BPSB30121962750139330010',
+      clientId: 1,
+      currencyCode: '933',
+      currencyAlpha: 'BYN',
+      balance: '10000.00',
+    }],
+    getScheduledPayments: async () => [],
+    getScheduledInflows: async () => [],
+  });
+  const res = await provider.respond(ctx, 'Я сегодня заплачу 2000 рублей Астрия. Хватит ли денег до конца месяца.');
+  assert.equal(res.intent, 'cashflow');
+  assert.equal(res.rehearsal?.amount, '2000.00');
+  assert.ok(res.blocks.some((b) => b.type === 'calendar_cashflow'));
+  assert.ok(res.blocks.some((b) => b.type === 'rehearsal_controls' && b.amount === '2000.00'));
 });
 
 test('answers the runway question with a date and a separate card, and includes receipts only on request', async (t) => {
@@ -388,6 +414,13 @@ test('forecast respects horizon, currency, receipts and conversational refinemen
   const recurringContext = { ...ctx, lastResult: { ...lastResult, horizonDays: 90, monthlyExpense: 4000 } };
   const shorter = await provider.respond(recurringContext, 'А на 60 дней?');
   assert.match(shorter.text, /За 60 дней: 2 × 4000,00 BYN/);
+  const revisedBun = await provider.respond(
+    { ...ctx, lastResult: { ...recurringContext.lastResult, horizonDays: 60 } },
+    'а если платить по 3000 бун',
+  );
+  assert.equal(revisedBun.blocks.find(b => b.type === 'forecast')?.horizonDays, 60);
+  assert.equal(revisedBun.monthlyExpense, 3000);
+  assert.match(revisedBun.text, /За 60 дней: 2 × 3000,00 BYN/);
   const receipts = await provider.respond(recurringContext, 'А с учётом поступлений?');
   assert.match(receipts.text, /За 90 дней: 3 × 4000,00 BYN/);
   assert.equal(receipts.includeInflows, true);
@@ -474,6 +507,7 @@ test('emits counterparty_profile, period_compare and obligations_checklist GenUI
       acceptedAt: null,
       attributes: [
         { enumName: 'COMMON_COLUMNS_CONTRAGENT', value: 'ООО «Альфа-Трейд»' },
+        { enumName: 'COMMON_COLUMNS_CONTRAGENT_ACCOUNT', value: 'BY18BPSB30124455667788990011' },
         { enumName: 'COMMON_COLUMNS_AMOUNT', value: '1200.00' },
         { enumName: 'COMMON_COLUMNS_DOC_DATE', value: '25.11.2026' },
         { enumName: 'PAYMENT_PURPOSE', value: 'Оплата за товары' },
@@ -494,6 +528,7 @@ test('emits counterparty_profile, period_compare and obligations_checklist GenUI
       acceptedAt: null,
       attributes: [
         { enumName: 'COMMON_COLUMNS_CONTRAGENT', value: 'ООО «Альфа-Трейд»' },
+        { enumName: 'COMMON_COLUMNS_CONTRAGENT_ACCOUNT', value: 'BY18BPSB30124455667788990011' },
         { enumName: 'COMMON_COLUMNS_AMOUNT', value: '800.00' },
         { enumName: 'COMMON_COLUMNS_DOC_DATE', value: '15.10.2026' },
         { enumName: 'PAYMENT_PURPOSE', value: 'Доставка' },
@@ -531,6 +566,8 @@ test('emits counterparty_profile, period_compare and obligations_checklist GenUI
   if (cpBlock?.type === 'counterparty_profile') {
     assert.equal(cpBlock.paymentsCount, 2);
     assert.match(cpBlock.totalPaidByn, /2\s*000/);
+    assert.equal(cpBlock.ibanCheck?.status, 'verified');
+    assert.equal(cpBlock.ibanCheck?.matchedPayments, 2);
   }
 
   const cmpRes = await provider.respond(ctx, 'Сравни периоды расходов');
@@ -542,12 +579,13 @@ test('emits counterparty_profile, period_compare and obligations_checklist GenUI
     assert.equal(cmpBlock.deltaPercent, 50);
   }
 
-  const oblRes = await provider.respond(ctx, 'Налоговый чеклист ИП');
+  const oblRes = await provider.respond(ctx, 'Отложи 20% на налоги');
   assert.equal(oblRes.intent, 'obligations_checklist');
   const oblBlock = oblRes.blocks.find((b) => b.type === 'obligations_checklist');
   assert.ok(oblBlock);
   if (oblBlock?.type === 'obligations_checklist') {
     assert.ok(oblBlock.items.length >= 2);
     assert.equal(oblBlock.coveragePercent, 100);
+    assert.match(oblBlock.items[0]?.title ?? '', /20%/);
   }
 });

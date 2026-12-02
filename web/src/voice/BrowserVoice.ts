@@ -1,11 +1,10 @@
 import { fetchSpeechAudio, transcribeAudio } from "../backendFetch";
 import type { VoiceSpeaker } from '@vadarod/shared';
 
-const SILENCE_MS = 2000;
+const SILENCE_MS = 2800;
 const MIN_SPEECH_MS = 300;
-const MAX_LISTEN_MS = 15_000;
-const RMS_THRESHOLD = 0.028;
-const PEAK_SILENCE_RATIO = 0.45;
+const MAX_LISTEN_MS = 30_000;
+const RMS_THRESHOLD = 0.018;
 const VAD_INTERVAL_MS = 80;
 const RECORDER_TIMESLICE_MS = 250;
 const AUDIO_BITS_PER_SECOND = 128_000;
@@ -118,7 +117,7 @@ export class BrowserVoice {
     let heardSpeech = false;
     let speechStartedAt = 0;
     let silenceStartedAt: number | null = null;
-    let peakRms = RMS_THRESHOLD;
+    let ambientRms = RMS_THRESHOLD * 0.6;
 
     this.vadTimer = setInterval(() => {
       if (listenGen !== this.listenGeneration || !this.recorder) {
@@ -157,7 +156,10 @@ export class BrowserVoice {
         }
       }
 
-      const activeFloor = Math.max(RMS_THRESHOLD, peakRms * PEAK_SILENCE_RATIO);
+      if (!heardSpeech && rms < RMS_THRESHOLD * 1.5) {
+        ambientRms = ambientRms * 0.85 + rms * 0.15;
+      }
+      const activeFloor = Math.max(RMS_THRESHOLD, Math.min(0.04, ambientRms * 2.0));
       if (rms >= activeFloor) {
         if (!heardSpeech) {
           heardSpeech = true;
@@ -165,7 +167,6 @@ export class BrowserVoice {
           startedAt = now;
           onSpeech();
         }
-        peakRms = Math.max(peakRms, rms);
         silenceStartedAt = null;
         return;
       }
