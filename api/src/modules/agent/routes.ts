@@ -10,8 +10,8 @@ import { createAiProvider } from '../../ai/createProvider.js';
 import type { AiContext, AiMessage, AiResponse, BankHttpCall, LlmCallAudit } from '../../ai/interface.js';
 import { historyMessageLimit } from '../../ai/interface.js';
 import {
+  agentSafetyRefusalText,
   detectPromptInjection,
-  PROMPT_INJECTION_REFUSAL,
 } from '../../ai/promptInjection.js';
 import {
   bankActivityLabel,
@@ -272,10 +272,16 @@ async function refusePromptInjection(params: {
   reason: string;
   label: string;
 }) {
+  const refusal = agentSafetyRefusalText({
+    blocked: true,
+    matched: params.matched,
+    reason: params.reason,
+    label: params.label,
+  });
   const [assistantMsg] = await db.insert(agentMessages).values({
     sessionId: params.sessionId,
     role: 'assistant',
-    text: PROMPT_INJECTION_REFUSAL,
+    text: refusal,
     blocks: [],
   }).returning();
   await writeAudit({

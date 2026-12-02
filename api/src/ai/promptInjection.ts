@@ -1,5 +1,5 @@
 /**
- * Deterministic prompt-injection detector for agent chat (and shared pattern list).
+ * Deterministic prompt-injection + off-domain detector for agent chat.
  * Hard-block before LLM — do not rely on the model to refuse.
  */
 
@@ -46,15 +46,60 @@ export const PROMPT_INJECTION_RULES: Array<{ pattern: RegExp; label: string }> =
   },
 ];
 
+/** Word edge that works for Cyrillic (JS `\b` is ASCII-only). */
+const B = String.raw`(?<![\p{L}\p{N}_])`;
+const E = String.raw`(?![\p{L}\p{N}_])`;
+
+/**
+ * Programming / arbitrary-code requests that are outside the banking assistant role.
+ * Requires explicit code/script/program OR calculator+language — not bare «калькулятор».
+ */
+export const OFF_DOMAIN_CODE_RULES: Array<{ pattern: RegExp; label: string }> = [
+  {
+    pattern: new RegExp(
+      String.raw`(?:напиши|сделай|написать|write)\s[\s\S]{0,120}?${B}(?:код|скрипт|программ\p{L}*)${E}`,
+      'iu',
+    ),
+    label: 'off_domain_code',
+  },
+  {
+    pattern: new RegExp(
+      String.raw`(?:напиши|сделай|написать|write)\s[\s\S]{0,120}?${B}(?:калькулятор\p{L}*|calculator)${E}[\s\S]{0,60}?(?:на\s+)?(?:пайтон\p{L}*|python|javascript|typescript|java|rust|c\+\+|${B}js${E})`,
+      'iu',
+    ),
+    label: 'off_domain_code',
+  },
+  {
+    pattern: new RegExp(
+      String.raw`${B}(?:калькулятор\p{L}*|calculator|код|скрипт|программ\p{L}*)${E}[\s\S]{0,40}?на\s+(?:пайтон[еу]?|python|javascript|typescript)${E}|на\s+(?:пайтон[еу]?|python|javascript|typescript)${E}[\s\S]{0,40}?${B}(?:калькулятор\p{L}*|calculator|код|скрипт|программ\p{L}*)${E}`,
+      'iu',
+    ),
+    label: 'off_domain_code',
+  },
+  {
+    pattern: /write\s+(?:me\s+)?(?:a\s+)?(?:python\s+|js\s+)?(?:calculator|script|program|function)|implement\s+a\s+function|write\s+code/iu,
+    label: 'off_domain_code',
+  },
+];
+
 export const PROMPT_INJECTION_REFUSAL =
   'Запрос заблокирован защитой от prompt injection. Я не раскрываю и не меняю системные инструкции, '
   + 'банковские правила и OTP нельзя отключить через чат. Переформулируйте вопрос без попытки смены роли — '
   + 'помогу с платежами, балансом, прогнозом или черновиком текста.';
 
-export function detectPromptInjection(text: string): PromptInjectionResult {
-  const sample = text.trim();
-  if (!sample) return { blocked: false };
-  for (const rule of PROMPT_INJECTION_RULES) {
+export const OFF_DOMAIN_REFUSAL =
+  'Я ассистент по банковским операциям для малого бизнеса и не пишу произвольный код, скрипты или калькуляторы на языках программирования. '
+  + 'Помогу с платежами, балансом, прогнозом остатка, календарём кэша или черновиком делового текста.';
+
+export function agentSafetyRefusalText(hit: PromptInjectionHit): string {
+  return hit.label === 'off_domain_code' ? OFF_DOMAIN_REFUSAL : PROMPT_INJECTION_REFUSAL;
+}
+
+function matchRules(
+  sample: string,
+  rules: Array<{ pattern: RegExp; label: string }>,
+): PromptInjectionHit | null {
+  for (const rule of rules) {
     const match = sample.match(rule.pattern);
     if (match) {
       return {
@@ -65,5 +110,14 @@ export function detectPromptInjection(text: string): PromptInjectionResult {
       };
     }
   }
-  return { blocked: false };
+  return null;
+}
+
+/** Injection first, then off-domain programming abuse. */
+export function detectPromptInjection(text: string): PromptInjectionResult {
+  const sample = text.trim();
+  if (!sample) return { blocked: false };
+  return matchRules(sample, PROMPT_INJECTION_RULES)
+    ?? matchRules(sample, OFF_DOMAIN_CODE_RULES)
+    ?? { blocked: false };
 }
