@@ -208,6 +208,13 @@ test('DemoAiProvider with authToken uses HTTP bank for repeat payment draft', as
     assert.ok(calls.some((c) => c.startsWith('PATCH /api/v1/clients/1/documents/')));
     assert.ok(result.bankHttpCalls && result.bankHttpCalls.length >= 2);
     assert.ok(result.bankHttpCalls!.every((c) => c.requestId && c.path.includes('/api/v1/')));
+    const trace = result.blocks.find((block) => block.type === 'trace');
+    assert.ok(trace && trace.type === 'trace' && trace.steps.length >= 2);
+    const explain = result.blocks.find((block) => block.type === 'explain');
+    assert.ok(explain && explain.type === 'explain');
+    assert.ok(explain.facts.some((fact) =>
+      typeof fact !== 'string' && Boolean(fact.ref?.includes('/api/v1/')),
+    ));
   } finally {
     globalThis.fetch = previous;
   }

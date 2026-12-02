@@ -210,6 +210,8 @@ export function Blocks({
         return onOtp ? (
           <OtpBlock key={key} message={block.message} onOtp={onOtp} disabled={disabled} cancel={cancel} />
         ) : null;
+      case "trace":
+        return <TraceBlock key={key} title={block.title} steps={block.steps} />;
       case "explain":
         return (
           <section className="block" key={key}>
@@ -428,18 +430,84 @@ function buttonStyleClass(style: AgentUiButton["style"]) {
   return "secondary";
 }
 
-function ExplanationDetails({ facts, assumptions }: { facts: string[]; assumptions: string[] }) {
+function factText(fact: string | { text: string; ref?: string; requestId?: string }) {
+  return typeof fact === "string" ? fact : fact.text;
+}
+
+function factMeta(fact: string | { text: string; ref?: string; requestId?: string }) {
+  if (typeof fact === "string") return null;
+  const bits = [fact.ref, fact.requestId ? `req ${fact.requestId.slice(0, 8)}` : null].filter(Boolean);
+  return bits.length ? bits.join(" · ") : null;
+}
+
+function ExplanationDetails({
+  facts,
+  assumptions,
+}: {
+  facts: Array<string | { text: string; ref?: string; requestId?: string }>;
+  assumptions: string[];
+}) {
   return (
     <div className="explain-groups">
       <div className="explain-group">
         <strong>Факты</strong>
-        {facts.length ? <ul>{facts.map((item, index) => <li key={index}>{item}</li>)}</ul> : <p className="muted">Нет данных.</p>}
+        {facts.length ? (
+          <ul>
+            {facts.map((item, index) => (
+              <li key={index}>
+                <span>{factText(item)}</span>
+                {factMeta(item) ? <span className="muted explain-ref"> {factMeta(item)}</span> : null}
+              </li>
+            ))}
+          </ul>
+        ) : <p className="muted">Нет данных.</p>}
       </div>
       <div className="explain-group">
         <strong>Допущения</strong>
         {assumptions.length ? <ul>{assumptions.map((item, index) => <li key={index}>{item}</li>)}</ul> : <p className="muted">Нет допущений.</p>}
       </div>
     </div>
+  );
+}
+
+function TraceBlock({
+  title,
+  steps,
+}: {
+  title?: string;
+  steps: Array<{
+    id: string;
+    kind: string;
+    title: string;
+    summary: string;
+    status: string;
+    ref?: string;
+    requestId?: string;
+    ms?: number;
+  }>;
+}) {
+  return (
+    <details className="block agent-trace" open={steps.length <= 6}>
+      <summary className="agent-trace-summary">
+        <strong>{title ?? "Ход агента"}</strong>
+        <span className="muted">{steps.length} шаг{steps.length === 1 ? "" : steps.length < 5 ? "а" : "ов"}</span>
+      </summary>
+      <ol className="agent-trace-list" aria-label="HTTP-шаги агента">
+        {steps.map((step) => (
+          <li key={step.id} data-status={step.status}>
+            <div className="agent-trace-row">
+              <span className="agent-trace-kind">{step.kind}</span>
+              <span className="agent-trace-title">{step.title}</span>
+              {step.ms !== undefined ? <span className="muted">{step.ms} ms</span> : null}
+            </div>
+            <div className="agent-trace-meta muted">
+              <span>{step.summary}</span>
+              {step.requestId ? <span> · {step.requestId.slice(0, 8)}</span> : null}
+            </div>
+          </li>
+        ))}
+      </ol>
+    </details>
   );
 }
 

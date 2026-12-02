@@ -160,7 +160,47 @@ export class DemoAiProvider implements AiProvider {
 
   private attachHttpCalls(response: AiResponse): AiResponse {
     const bankHttpCalls = this.takeHttpCalls();
-    return bankHttpCalls ? { ...response, bankHttpCalls } : response;
+    if (!bankHttpCalls?.length) return response;
+
+    const traceSteps = bankHttpCalls.map((call, index) => ({
+      id: call.requestId || `http-${index}`,
+      kind: 'api' as const,
+      title: `${call.method} ${call.path}`,
+      summary: `HTTP ${call.status}`,
+      status: call.status >= 400 ? 'error' as const : 'done' as const,
+      ref: `${call.method} ${call.path}`,
+      requestId: call.requestId,
+      ms: call.ms,
+    }));
+    const refFacts = bankHttpCalls.map((call) => ({
+      text: `${call.method} ${call.path} → ${call.status}${call.ms !== undefined ? ` (${call.ms} ms)` : ''}`,
+      ref: `${call.method} ${call.path}`,
+      requestId: call.requestId,
+    }));
+
+    const blocks = [...response.blocks];
+    if (!blocks.some((block) => block.type === 'trace')) {
+      blocks.unshift({ type: 'trace', title: 'Ход агента', steps: traceSteps });
+    }
+    const explainIdx = blocks.findIndex((block) => block.type === 'explain');
+    if (explainIdx >= 0) {
+      const explain = blocks[explainIdx]!;
+      if (explain.type === 'explain') {
+        blocks[explainIdx] = {
+          ...explain,
+          facts: [...refFacts, ...explain.facts],
+        };
+      }
+    } else {
+      blocks.push({
+        type: 'explain',
+        steps: response.explainSteps ?? [],
+        facts: refFacts,
+        assumptions: [],
+      });
+    }
+
+    return { ...response, blocks, bankHttpCalls };
   }
 
   private scopedBank(ctx: AiContext, intent: Intent) {

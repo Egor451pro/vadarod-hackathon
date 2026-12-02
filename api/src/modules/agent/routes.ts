@@ -132,6 +132,7 @@ function lastExplainFromAi(aiResp: {
 }) {
   const forecast = aiResp.blocks.find((block) => block.type === 'forecast' || block.type === 'runway');
   const explanation = aiResp.blocks.find((block) => block.type === 'explain');
+  const trace = aiResp.blocks.find((block) => block.type === 'trace');
   return {
     horizonDays: forecast?.horizonDays,
     monthlyExpense: aiResp.monthlyExpense,
@@ -144,6 +145,7 @@ function lastExplainFromAi(aiResp: {
     text: aiResp.text,
     facts: explanation?.facts ?? forecast?.facts,
     assumptions: explanation?.assumptions ?? forecast?.assumptions,
+    traceSteps: trace?.steps,
   };
 }
 
@@ -822,23 +824,29 @@ export async function registerAgentRoutes(app: FastifyInstance) {
 
       const explain = session.lastExplain as {
         steps?: string[];
-        facts?: string[];
+        facts?: AgentUiBlock extends { type: 'explain'; facts: infer F } ? F : never;
         assumptions?: string[];
         text?: string;
+        traceSteps?: Extract<AgentUiBlock, { type: 'trace' }>['steps'];
       } | null;
 
-      const block: AgentUiBlock = {
+      const blocks: AgentUiBlock[] = [];
+      if (explain?.traceSteps?.length) {
+        blocks.push({ type: 'trace', title: 'Ход агента', steps: explain.traceSteps });
+      }
+      blocks.push({
         type: 'explain',
         steps: explain?.steps?.length
           ? explain.steps
           : ['Нет данных об объяснении для этой сессии'],
         facts: explain?.facts ?? [],
         assumptions: explain?.assumptions ?? [],
-      };
+      });
 
       return reply.send({
         sessionId: id,
-        explain: block,
+        explain: blocks.find((block) => block.type === 'explain')!,
+        blocks,
       });
     },
   );

@@ -1,5 +1,5 @@
 import { backendFetch } from "./backendFetch";
-import type { AccountBalance, AgentMessage, AgentSession, BankDocument, Client, DemoFaults } from "@vadarod/shared";
+import type { AccountBalance, AgentMessage, AgentSession, AgentUiBlock, BankDocument, Client, DemoFaults } from "@vadarod/shared";
 
 const jsonHeaders = { "content-type": "application/json" };
 
@@ -124,12 +124,8 @@ export async function sendOtp(token: string, id: string, code: string): Promise<
 export async function explainSession(token: string, id: string) {
   return parse<{
     sessionId: string;
-    explain: {
-      type: "explain";
-      steps: string[];
-      facts: string[];
-      assumptions: string[];
-    };
+    explain: AgentUiBlock & { type: "explain" };
+    blocks?: AgentUiBlock[];
   }>(
     await backendFetch(`/agent/sessions/${id}/explain`, {
       headers: { authorization: `Bearer ${token}` },
