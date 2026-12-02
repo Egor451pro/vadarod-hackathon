@@ -1,7 +1,6 @@
 #!/usr/bin/env node
-const base = process.env.SMOKE_BASE_URL || process.env.API_DOMAIN
-  ? `https://${process.env.API_DOMAIN}`
-  : "http://localhost:3000";
+const base = process.env.SMOKE_BASE_URL ||
+  (process.env.API_DOMAIN ? `https://${process.env.API_DOMAIN}` : "http://localhost:3000");
 
 const url = `${base.replace(/\/$/, "")}/health`;
 
