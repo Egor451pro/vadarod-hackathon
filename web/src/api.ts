@@ -109,8 +109,8 @@ export async function sendMessageStream(
 
     const contentType = res.headers.get("content-type") ?? "";
     if (contentType.includes("application/json")) {
-      const message = await parse<AgentMessage>(res);
-      if (message.role !== "assistant" || !Array.isArray(message.blocks)) throw new IncompleteAgentReply();
+      const message = await res.json().catch(() => null) as AgentMessage | null;
+      if (message?.role !== "assistant" || !Array.isArray(message.blocks)) throw new IncompleteAgentReply();
       return message;
     }
     if (!contentType.includes("text/event-stream") || !res.body) throw new IncompleteAgentReply();

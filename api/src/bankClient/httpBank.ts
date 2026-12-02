@@ -189,7 +189,8 @@ export class HttpBankClient {
     }>>('GET', `/api/v1/clients/${clientId}/documents`, {
       query: { limit: 200, sort: 'id_desc' },
     });
-    return rows.find((doc) => doc.id === documentId) ?? null;
+    const document = rows.find((doc) => doc.id === documentId);
+    return document ? { ...document, attributes: document.attributes ?? [] } : null;
   }
 }
 
