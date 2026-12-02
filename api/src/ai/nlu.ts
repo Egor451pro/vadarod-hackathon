@@ -32,6 +32,12 @@ const RU_MONTHS: Array<[RegExp, number, number]> = [
   [/декабр[ьяею]?/i, 12, 31],
 ];
 
+const monthGenitives = 'января февраля марта апреля мая июня июля августа сентября октября ноября декабря'.split(' ');
+const spokenDateRange = new RegExp(
+  `(?<!\\p{L})с\\s+(\\d{1,2})(?:\\s+(${monthGenitives.join('|')})(?:\\s+(20\\d{2})(?:\\s+года)?)?)?\\s+по\\s+(\\d{1,2})\\s+(${monthGenitives.join('|')})(?:\\s+(20\\d{2})(?:\\s+года)?)?(?!\\p{L})`,
+  'iu',
+);
+
 const COMMAND_STOPWORDS = new Set([
   'покажи', 'показать', 'найди', 'найти', 'поиск', 'список', 'история', 'историю',
   'все', 'всё', 'всех', 'мои', 'мне', 'пожалуйста', 'операция', 'операции', 'операций',
@@ -235,6 +241,21 @@ export function extractDateRange(text: string): DateRange | null {
   }
 
   const today = minskIsoDay(new Date());
+  const spoken = spokenDateRange.exec(text);
+  if (spoken) {
+    const [, firstDay, firstMonth, firstYear, lastDay, lastMonth, lastYear] = spoken;
+    const endMonth = monthGenitives.indexOf(lastMonth!.toLowerCase()) + 1;
+    const startMonth = firstMonth ? monthGenitives.indexOf(firstMonth.toLowerCase()) + 1 : endMonth;
+    const crossesYear = Number(startMonth > endMonth);
+    const endYear = Number(lastYear ?? (firstYear ? Number(firstYear) + crossesYear : today.slice(0, 4)));
+    const startYear = Number(firstYear ?? endYear - crossesYear);
+    const from = `${startYear}-${String(startMonth).padStart(2, '0')}-${firstDay!.padStart(2, '0')}`;
+    const to = `${endYear}-${String(endMonth).padStart(2, '0')}-${lastDay!.padStart(2, '0')}`;
+    if (Number(firstDay) >= 1 && Number(firstDay) <= new Date(Date.UTC(startYear, startMonth, 0)).getUTCDate() &&
+        Number(lastDay) >= 1 && Number(lastDay) <= new Date(Date.UTC(endYear, endMonth, 0)).getUTCDate() && from <= to) {
+      return { from, to, label: `${from} — ${to}` };
+    }
+  }
   const anchor = new Date(today + 'T00:00:00Z');
   const iso = (date: Date) => date.toISOString().slice(0, 10);
   if (/сегодня|вчера/iu.test(text)) {
@@ -274,6 +295,7 @@ export function extractDateRange(text: string): DateRange | null {
 
 function stripDatesAndMeta(text: string): string {
   let cleaned = text
+    .replace(spokenDateRange, ' ')
     .replace(/\b\d{4}-\d{2}-\d{2}\b/g, ' ')
     .replace(/\b\d{1,2}\.\d{1,2}\.\d{4}\b/g, ' ')
     .replace(/№\s*\d+/g, ' ')
