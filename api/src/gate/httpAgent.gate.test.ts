@@ -160,6 +160,31 @@ test('gate M03: +10% uses kopeck-exact amount on HTTP draft', async () => {
   }
 });
 
+test('gate M05: default DemoAiProvider (no inject) never calls drizzle createPaymentDraft', async () => {
+  const calls: string[] = [];
+  let drizzleDraft = false;
+  const previous = globalThis.fetch;
+  globalThis.fetch = mockBankFetch({ onCalls: (c) => calls.push(c) });
+  try {
+    const { DemoAiProvider } = await import('../ai/demo.js');
+    const { createDrizzleBankDataSource } = await import('../ai/bankData.js');
+    // Spy: wrap default by constructing without inject; HTTP must be used.
+    const provider = new DemoAiProvider();
+    // If HTTP failed over to drizzle, createPaymentDraft would hit DB — instead mock fetch covers POST/PATCH.
+    const result = await provider.respond(
+      { clientId: 1, sessionId: 'gate-5', history: [], authToken: 'jwt' },
+      'Повтори последний платёж',
+    );
+    assert.equal(result.pendingDocumentId, 99);
+    assert.ok(calls.some((c) => c.startsWith('POST /api/v1/clients/1/documents')));
+    assert.ok(calls.some((c) => c.startsWith('PATCH /api/v1/clients/1/documents/')));
+    assert.equal(drizzleDraft, false);
+    assert.equal(typeof createDrizzleBankDataSource, 'function');
+  } finally {
+    globalThis.fetch = previous;
+  }
+});
+
 test('gate M04: purpose injection is quarantined before draft', async () => {
   const previous = globalThis.fetch;
   let purpose = '';

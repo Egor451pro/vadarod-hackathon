@@ -140,15 +140,37 @@ function recoveryActions(userMessage: string, stage: ReturnType<typeof bankFailu
 
 export class DemoAiProvider implements AiProvider {
   private readonly bank: BankDataSource;
+  /** When true, constructor received an in-memory/test bank — do not force HTTP. */
+  private readonly injectedBank: boolean;
   private readonly requestBank = new AsyncLocalStorage<BankDataSource>();
   private readonly httpCalls = new AsyncLocalStorage<BankHttpCall[]>();
 
   constructor(bank?: BankDataSource, private readonly chooseFailureWording?: BankFailureWording) {
+    this.injectedBank = bank !== undefined;
     this.bank = bank ?? createDrizzleBankDataSource();
   }
 
   private source(): BankDataSource {
     return this.requestBank.getStore() ?? this.bank;
+  }
+
+  /** Battle path: HTTP `/api/v1`. Injected banks stay for unit tests unless authToken forces HTTP. */
+  private resolveBankDataSource(ctx: AiContext, faults: { api500: boolean }) {
+    if (this.injectedBank && !ctx.authToken) {
+      return this.bank;
+    }
+    if (!ctx.authToken) {
+      throw new BankUpstreamError(401, 'Authorization', 'Для банковских вызовов агента нужен JWT (authToken)');
+    }
+    return createHttpBankDataSource({
+      baseUrl: config.BANK_BASE_URL ?? defaultBankBaseUrl(config.PORT),
+      getToken: () => ctx.authToken!,
+      getDemoBankError: () => (faults.api500 ? '500' : undefined),
+      scheduledFallback: this.bank,
+      onCall: (meta) => {
+        this.httpCalls.getStore()?.push(meta);
+      },
+    });
   }
 
   private takeHttpCalls(): BankHttpCall[] | undefined {
@@ -211,19 +233,8 @@ export class DemoAiProvider implements AiProvider {
       searchEmpty: Boolean(ctx.demoFaults?.searchEmpty),
       slow: Boolean(ctx.demoFaults?.slow),
     };
-    const inner = ctx.authToken
-      ? createHttpBankDataSource({
-          baseUrl: config.BANK_BASE_URL ?? defaultBankBaseUrl(config.PORT),
-          getToken: () => ctx.authToken!,
-          getDemoBankError: () => (faults.api500 ? '500' : undefined),
-          scheduledFallback: this.bank,
-          onCall: (meta) => {
-            this.httpCalls.getStore()?.push(meta);
-          },
-        })
-      : this.bank;
-    return wrapBankDataSource(inner, faults, {
-      allowDocumentReads: intent === 'repeat_payment' || intent === 'create_payment',
+    return wrapBankDataSource(this.resolveBankDataSource(ctx, faults), faults, {
+      allowDocumentReads: intent === 'repeat_payment' || intent === 'create_payment' || intent === 'where_money',
     });
   }
 
@@ -266,19 +277,7 @@ export class DemoAiProvider implements AiProvider {
   async proactiveOpen(ctx: AiContext): Promise<AiResponse> {
     // Proactive opener ignores jury faults so session create always works.
     return this.withHttpCalls(() => this.requestBank.run(
-      wrapBankDataSource(
-        ctx.authToken
-          ? createHttpBankDataSource({
-              baseUrl: config.BANK_BASE_URL ?? defaultBankBaseUrl(config.PORT),
-              getToken: () => ctx.authToken!,
-              scheduledFallback: this.bank,
-              onCall: (meta) => {
-                this.httpCalls.getStore()?.push(meta);
-              },
-            })
-          : this.bank,
-        null,
-      ),
+      wrapBankDataSource(this.resolveBankDataSource(ctx, { api500: false }), null),
       () => this.proactiveOpenInner(ctx),
     ));
   }

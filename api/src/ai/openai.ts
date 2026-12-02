@@ -2,6 +2,7 @@ import { z } from 'zod';
 import { historyMessageLimit } from './interface.js';
 import { asksAboutRisk, rehearsalEdit } from '../modules/agent/cashflow.js';
 import { minskIsoDay } from './dates.js';
+import { createDrizzleBankDataSource } from './bankData.js';
 import { DemoAiProvider, type Intent } from './demo.js';
 import type { BankFailureWording } from './bankFailure.js';
 import type { AiContext, AiMessage, AiProvider, AiResponse } from './interface.js';
@@ -86,7 +87,9 @@ export class OpenAiCompatibleProvider implements AiProvider {
     private readonly publicReferencesOnly = false,
     private readonly chooseViews = false,
   ) {
-    this.bank = new DemoAiProvider(undefined, chooseFailureWording);
+    // Inject a BankDataSource so unit tests without JWT stay on the mock/DB adapter;
+    // production chat passes authToken and DemoAiProvider switches to HTTP `/api/v1`.
+    this.bank = new DemoAiProvider(createDrizzleBankDataSource(), chooseFailureWording);
   }
 
   async proactiveOpen(ctx: AiContext): Promise<AiResponse> {
