@@ -10,6 +10,7 @@ import { explainFromReferences, getKnowledgeReferences, isKnowledgeQuestion, kno
 import {
   analyticalFollowup,
   detectIntent,
+  forecastPeriodPattern,
   monthlyExpense,
   isVagueContinuation,
   lastBankingUserIntent,
@@ -243,6 +244,11 @@ export class OpenAiCompatibleProvider implements AiProvider {
       );
       if (!parsed || !parsed.success) return fallback();
       if (this.chooseViews && unverifiedPaymentStatus.test(parsed.data.text)) return fallback();
+      if (/^ассистент показал банковские данные/iu.test(parsed.data.text.trim())) {
+        const lastBank = lastBankingUserIntent(ctx.history);
+        const rerouteIntent = forecastPeriodPattern.test(userMessage) ? 'forecast' : (lastBank ?? 'clarify');
+        return this.bank.respond(ctx, userMessage, rerouteIntent);
+      }
 
       return {
         text: sanitizeLlmCurrency(parsed.data.text),

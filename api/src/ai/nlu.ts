@@ -39,6 +39,32 @@ const spokenDateRange = new RegExp(
   'iu',
 );
 
+const ORDINAL_DAYS: Record<string, number> = {
+  первого: 1, второго: 2, третьего: 3, четвёртого: 4, четвертого: 4,
+  пятого: 5, шестого: 6, седьмого: 7, восьмого: 8, девятого: 9, десятого: 10,
+  одиннадцатого: 11, двенадцатого: 12, тринадцатого: 13, четырнадцатого: 14,
+  пятнадцатого: 15, шестнадцатого: 16, семнадцатого: 17, восемнадцатого: 18,
+  девятнадцатого: 19, двадцатого: 20, тридцатого: 30,
+};
+
+function normalizeSpokenDays(text: string): string {
+  const ctxLookahead = `(?=\\s+(?:по|до|${monthGenitives.join('|')})(?!\\p{L}))`;
+  return text
+    .replace(/(\b\d{1,2})-(?:го|ого|е)(?!\p{L})/giu, '$1')
+    .replace(
+      new RegExp(`(?<!\\p{L})двадцать\\s+(первого|второго|третьего|четв[её]ртого|пятого|шестого|седьмого|восьмого|девятого)${ctxLookahead}`, 'giu'),
+      (_, unit: string) => String(20 + (ORDINAL_DAYS[unit.toLowerCase()] ?? 0)),
+    )
+    .replace(
+      new RegExp(`(?<!\\p{L})тридцать\\s+первого${ctxLookahead}`, 'giu'),
+      '31',
+    )
+    .replace(
+      new RegExp(`(?<!\\p{L})(${Object.keys(ORDINAL_DAYS).join('|')})${ctxLookahead}`, 'giu'),
+      (match) => String(ORDINAL_DAYS[match.toLowerCase()] ?? match),
+    );
+}
+
 const COMMAND_STOPWORDS = new Set([
   'покажи', 'показать', 'найди', 'найти', 'поиск', 'список', 'история', 'историю',
   'все', 'всё', 'всех', 'мои', 'мне', 'пожалуйста', 'операция', 'операции', 'операций',
@@ -60,7 +86,7 @@ const COMMAND_STOPWORDS = new Set([
   'но', 'прошлый', 'прошлом', 'прошлая', 'раз', 'раза', 'процент', 'процента', 'процентов',
   'досье', 'профиль', 'карточка', 'карточку', 'кто', 'такой', 'такая', 'такие',
   'увеличь', 'увеличить', 'уменьши', 'уменьшить', 'прибавь', 'добавь', 'снизь',
-  'больше', 'меньше', 'выше', 'ниже',
+  'больше', 'меньше', 'выше', 'ниже', 'год', 'года', 'году', 'лет',
 ]);
 
 export function extractDemoBankFault(text: string): string | undefined {
@@ -71,7 +97,7 @@ export function extractDemoBankFault(text: string): string | undefined {
 export const monthlyStartPattern = /(?<!\p{L})с\s+(?:(\d{1,2})\s+)?(января|февраля|марта|апреля|мая|июня|июля|августа|сентября|октября|ноября|декабря)(?:\s+(\d{4})(?!\d))?(?!\p{L})/iu;
 
 export function monthlyExpense(text: string, previous?: number): number | undefined {
-  const revision = previous !== undefined && /^(?:нет[, ]+|лучше\s+|а если\s+)?(?:по\s+|сумму\s+на\s+)(.+)$/iu.exec(text.trim());
+  const revision = previous !== undefined && /^(?:нет[, ]+|лучше\s+|а если\s+)?(?:(?:платить|тратить|плачу|переводить)\s+)?(?:по\s+|сумму\s+на\s+)(.+)$/iu.exec(text.trim());
   if (!revision && (!/(?:каждый месяц|ежемесячно|раз в месяц)/iu.test(text) || !/плачу|платить|платёж|платеж|трачу|расход|перевожу/iu.test(text))) return;
   const stopped = /(?:^|\s)(?:не|перестану|перестать)\s+(?:буду\s+)?(?:плачу|платить|трачу|тратить|перевожу|переводить)/iu.test(text);
   if (stopped && previous !== undefined) return 0;
@@ -237,7 +263,8 @@ export function extractPercentAdjustment(text: string): number | null {
   return null;
 }
 
-export function extractDateRange(text: string): DateRange | null {
+export function extractDateRange(rawText: string): DateRange | null {
+  const text = normalizeSpokenDays(rawText);
   const invalidDate = { label: 'Некорректная дата', invalid: true } as const;
   const isValid = (day: string) => {
     const date = new Date(day + 'T00:00:00Z');
@@ -334,12 +361,13 @@ export function extractDateRange(text: string): DateRange | null {
 }
 
 function stripDatesAndMeta(text: string): string {
-  let cleaned = text
+  let cleaned = normalizeSpokenDays(text)
     .replace(spokenDateRange, ' ')
     .replace(/\b\d{4}-\d{2}-\d{2}\b/g, ' ')
     .replace(/\b\d{1,2}\.\d{1,2}\.\d{4}\b/g, ' ')
     .replace(/№\s*\d+/g, ' ')
-    .replace(/\b[A-Z]{2}[A-Z0-9]{26}\b/gi, ' ');
+    .replace(/\b[A-Z]{2}[A-Z0-9]{26}\b/gi, ' ')
+    .replace(/(?:20\d{2}\s+)?года?(?!\p{L})/giu, ' ');
 
   for (const [pattern] of RU_MONTHS) {
     cleaned = cleaned.replace(new RegExp(`(?<!\\p{L})${pattern.source}(?!\\p{L})(?:\\s+20\\d{2})?`, 'giu'), ' ');
@@ -364,7 +392,7 @@ export const forecastPeriodPattern = new RegExp(
   `(?<!\\p{L})(?:на|через|за)\\s+(?:(\\d+|одну|${spokenUnderThousand})\\s+)?(день|дня|дней|недел\\p{L}*|месяц\\p{L}*)(?!\\p{L})`,
   'iu',
 );
-const currency = '(?:byn|белорусских\\s+рублей|бел\\.?\\s*руб\\.?|руб(?:ль|ля|лей)?|₽)';
+const currency = '(?:byn|бун|белорусских\\s+рублей|бел\\.?\\s*руб\\.?|руб(?:ль|ля|лей)?|₽)';
 const spokenThousands = new RegExp(
   `(?<![\\p{L}\\p{N}.,])(?<negative>минус\\s+|-\\s*)?(?:(?<count>${spokenGroup})\\s+тысяч(?:а|и|у)?|тысяч[ау])(?:\\s+(?<rest>${spokenGroup})(?=\\s+${currency}(?!\\p{L})|[\\s.!?,]*$|\\s+(?:ООО|ОАО|РУП|УП|ИП|ЗАО|ЧУП)(?!\\p{L})))?(?:\\s+${currency})?(?![\\p{L}\\p{N}])`,
   'iu',
@@ -422,7 +450,7 @@ export function extractAmount(text: string): { amount: number | null; raw?: stri
     return { amount: kopToMajor(amountKop), raw, amountKop };
   }
 
-  const posMatch = cleaned.match(/(?:^|\s)(\d+(?:[.,]\d+)?)\s*(?:byn|бел\.?\s*руб\.?|руб(?:л[яей]*)?|р\.?)?(?=$|[\s,.!?])/iu);
+  const posMatch = cleaned.match(/(?:^|\s)(\d+(?:[.,]\d+)?)\s*(?:byn|бун|бел\.?\s*руб\.?|руб(?:л[яей]*)?|р\.?)?(?=$|[\s,.!?])/iu);
   if (posMatch) {
     const raw = posMatch[1]!.replace(',', '.');
     const amountKop = toKop(raw);

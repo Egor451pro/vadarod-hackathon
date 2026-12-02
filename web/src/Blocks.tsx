@@ -216,9 +216,11 @@ export function Blocks({
         return <TraceBlock key={key} title={block.title} steps={block.steps} />;
       case "explain": {
         const steps = block.steps.map(friendlyStep).filter((step) => !isTechnicalExplanation(step));
-        return (
-          <section className="block" key={key}>
-            <h3>Почему такой результат</h3>
+        const inlineWithPrimaryCard = blocks.some(
+          (item) => item.type === "forecast" || item.type === "calendar_cashflow" || item.type === "operations" || item.type === "balance",
+        );
+        const explainBody = (
+          <>
             {steps.length > 0 && (
               <ol className="chat-steps" aria-label="Шаги агента">
                 {steps.map((step, i) => <li key={i}>{step}</li>)}
@@ -232,6 +234,23 @@ export function Blocks({
               decision={block.decision}
               error={block.error}
             />
+          </>
+        );
+        if (inlineWithPrimaryCard) {
+          return (
+            <details className="block agent-trace" key={key}>
+              <summary className="agent-trace-summary">
+                <strong>Почему такой результат</strong>
+                <span className="muted">подробнее</span>
+              </summary>
+              {explainBody}
+            </details>
+          );
+        }
+        return (
+          <section className="block" key={key}>
+            <h3>Почему такой результат</h3>
+            {explainBody}
           </section>
         );
       }

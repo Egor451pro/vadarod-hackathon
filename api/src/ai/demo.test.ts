@@ -414,6 +414,13 @@ test('forecast respects horizon, currency, receipts and conversational refinemen
   const recurringContext = { ...ctx, lastResult: { ...lastResult, horizonDays: 90, monthlyExpense: 4000 } };
   const shorter = await provider.respond(recurringContext, 'А на 60 дней?');
   assert.match(shorter.text, /За 60 дней: 2 × 4000,00 BYN/);
+  const revisedBun = await provider.respond(
+    { ...ctx, lastResult: { ...recurringContext.lastResult, horizonDays: 60 } },
+    'а если платить по 3000 бун',
+  );
+  assert.equal(revisedBun.blocks.find(b => b.type === 'forecast')?.horizonDays, 60);
+  assert.equal(revisedBun.monthlyExpense, 3000);
+  assert.match(revisedBun.text, /За 60 дней: 2 × 3000,00 BYN/);
   const receipts = await provider.respond(recurringContext, 'А с учётом поступлений?');
   assert.match(receipts.text, /За 90 дней: 3 × 4000,00 BYN/);
   assert.equal(receipts.includeInflows, true);
