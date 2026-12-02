@@ -78,6 +78,82 @@ export async function sendMessage(token: string, id: string, text: string): Prom
   );
 }
 
+export type LiveAgentStep = {
+  id: string;
+  kind: string;
+  title: string;
+  summary: string;
+  status: string;
+  ref?: string;
+  requestId?: string;
+  ms?: number;
+};
+
+/** Stream agent turn (`?stream=1`); updates live steps; returns final assistant message. */
+export async function sendMessageStream(
+  token: string,
+  id: string,
+  text: string,
+  onEvent: (event: { type: string; step?: LiveAgentStep; text?: string; blocks?: AgentUiBlock[] }) => void,
+  signal?: AbortSignal,
+): Promise<AgentMessage | null> {
+  const res = await backendFetch(`/agent/sessions/${id}/messages?stream=1`, {
+    method: "POST",
+    headers: {
+      authorization: `Bearer ${token}`,
+      ...jsonHeaders,
+      accept: "text/event-stream",
+    },
+    body: JSON.stringify({ text }),
+    signal,
+  });
+  if (!res.ok) {
+    const body = await res.json().catch(() => null);
+    throw new Error(body?.error?.message ?? "Не удалось выполнить запрос.");
+  }
+  if (!res.body) {
+    return sendMessage(token, id, text);
+  }
+  const reader = res.body.getReader();
+  const decoder = new TextDecoder();
+  let buffer = "";
+  let finalMessage: AgentMessage | null = null;
+  while (true) {
+    const { done, value } = await reader.read();
+    if (done) break;
+    buffer += decoder.decode(value, { stream: true });
+    const chunks = buffer.split("\n\n");
+    buffer = chunks.pop() ?? "";
+    for (const chunk of chunks) {
+      const dataLine = chunk.split("\n").find((line) => line.startsWith("data: "));
+      if (!dataLine) continue;
+      let event: {
+        type: string;
+        step?: LiveAgentStep;
+        text?: string;
+        blocks?: AgentUiBlock[];
+        role?: string;
+      };
+      try {
+        event = JSON.parse(dataLine.slice(6));
+      } catch {
+        continue;
+      }
+      onEvent(event);
+      if (event.type === "message" && event.role === "assistant") {
+        finalMessage = {
+          id: crypto.randomUUID(),
+          role: "assistant",
+          text: event.text ?? "",
+          blocks: event.blocks ?? [],
+          createdAt: new Date().toISOString(),
+        };
+      }
+    }
+  }
+  return finalMessage;
+}
+
 export async function confirmSession(token: string, id: string): Promise<AgentMessage> {
   return parse(
     await backendFetch(`/agent/sessions/${id}/confirm`, {

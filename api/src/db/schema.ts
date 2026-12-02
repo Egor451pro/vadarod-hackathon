@@ -122,3 +122,14 @@ export const agentMessages = pgTable('agent_messages', {
   blocks: jsonb('blocks').notNull().default([]),
   createdAt: timestamp('created_at', { withTimezone: true }).notNull().defaultNow(),
 });
+
+/** Durable per-turn explain/trace for «Почему?» after reload (parity Phase 2). */
+export const agentRuns = pgTable('agent_runs', {
+  id: uuid('id').primaryKey().defaultRandom(),
+  sessionId: uuid('session_id').notNull(),
+  intent: text('intent'),
+  status: text('status').notNull().default('ok'),
+  explanation: jsonb('explanation'),
+  ms: integer('ms'),
+  createdAt: timestamp('created_at', { withTimezone: true }).notNull().defaultNow(),
+});

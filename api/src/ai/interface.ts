@@ -51,6 +51,8 @@ export interface AiContext {
   simulateBankError?: number;
   /** Session-scoped jury panel faults (DEMO_MODE). */
   demoFaults?: DemoFaultFlags | null;
+  /** Live SSE / UI: each bank HTTP call (or db_fallback) during the turn. */
+  onBankCall?: (call: BankHttpCall) => void;
 }
 
 export interface AiProvider {

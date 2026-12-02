@@ -265,6 +265,7 @@ export function ChatSheet({ token, loadingProfile = false, initialPrompt, autoSt
   const [explanations, setExplanations] = useState<AgentMessage[]>([]);
   const [text, setText] = useState(initialPrompt === paymentRehearsalPrompt ? "" : initialPrompt ?? "");
   const [busy, setBusy] = useState<string | null>(null);
+  const [liveSteps, setLiveSteps] = useState<api.LiveAgentStep[]>([]);
   const [error, setError] = useState<string | null>(null);
   const [needsRefresh, setNeedsRefresh] = useState(false);
   const [sessionAttempt, setSessionAttempt] = useState(0);
@@ -775,11 +776,24 @@ export function ChatSheet({ token, loadingProfile = false, initialPrompt, autoSt
     // Banking and account-specific forecasts use the online session.
     if (token && sessionId && canSend) {
       void run("Анализирую запрос…", async (signal) => {
-        const result = await api.sendMessage(token, sessionId, trimmed);
+        setLiveSteps([]);
+        const streamed = await api.sendMessageStream(
+          token,
+          sessionId,
+          trimmed,
+          (event) => {
+            if (signal.aborted) return;
+            if (event.type === "step" && event.step) {
+              setLiveSteps((current) => [...current, event.step!]);
+            }
+          },
+          signal,
+        );
         if (signal.aborted) return;
         setText("");
+        setLiveSteps([]);
         await refresh(sessionId);
-        speakReply(result.text, fromVoice, signal);
+        if (streamed) speakReply(streamed.text, fromVoice, signal);
       });
       return;
     }
@@ -1251,6 +1265,26 @@ export function ChatSheet({ token, loadingProfile = false, initialPrompt, autoSt
             </section>
           </div>
         )}
+
+        {liveSteps.length > 0 ? (
+          <section className="live-trace" aria-live="polite" aria-label="Ход агента">
+            <h3>Ход агента</h3>
+            <ol>
+              {liveSteps.map((step) => (
+                <li key={step.id}>
+                  <strong>{step.title}</strong>
+                  <span className="muted">
+                    {" "}
+                    {step.summary}
+                    {step.ref ? ` · ${step.ref}` : ""}
+                    {typeof step.ms === "number" ? ` · ${step.ms} мс` : ""}
+                    {step.requestId ? ` · ${step.requestId.slice(0, 8)}` : ""}
+                  </span>
+                </li>
+              ))}
+            </ol>
+          </section>
+        ) : null}
 
         <div ref={logRef} className="chat-log" role="log" aria-label="Сообщения">
           {messages.length === 0 && !busy && (

@@ -187,6 +187,7 @@ export class DemoAiProvider implements AiProvider {
       scheduledFallback: this.bank,
       onCall: (meta) => {
         this.httpCalls.getStore()?.push(meta);
+        ctx.onBankCall?.(meta);
       },
     });
   }
@@ -1709,6 +1710,14 @@ export class DemoAiProvider implements AiProvider {
     const facts = [`Текущий остаток — ${formatByn(opening)}`, `Платежи за период — ${formatByn(outflow)}`];
     if (includeInflows) facts.push(`Ожидаемые поступления — ${formatByn(inflow)}`);
     const assumptions = ['Учтены известные платежи со счетов в BYN.', includeInflows ? 'Поступления ожидаются по графику.' : 'Будущие поступления исключены из расчёта.'];
+    const gaps = [
+      'Внутридневное время операций не моделируется.',
+      ...(includeInflows ? [] : ['Будущие поступления не включены — фактический остаток может быть выше.']),
+      'Курсы валют и не-BYN счета не входят в прогноз.',
+    ];
+    const formula = includeInflows
+      ? 'projected = opening - scheduledOutflows + scheduledInflows - monthlyExtra'
+      : 'projected = opening - scheduledOutflows - monthlyExtra';
     steps.push('Сложены остатки на счетах в BYN.', `Учтён график с ${today} по ${end} включительно.`);
     if (monthly) {
       facts.push(`Дополнительные расходы — ${payments} × ${formatByn(monthly)} = ${formatByn(extra)}.`);
@@ -1716,7 +1725,26 @@ export class DemoAiProvider implements AiProvider {
       steps.push('Дополнительные ежемесячные расходы вычтены из прогнозного остатка.');
     }
     if (monthly === 0) facts.push('Дополнительные ежемесячные расходы — 0 BYN.');
-    return { text: rationale, blocks: withWhyButton([{ type: 'forecast', horizonDays, projectedBalance: projected.toFixed(2), rationale, facts, assumptions }]), intent: 'forecast', includeInflows, monthlyExpense: monthly, monthlyStart, explainSteps: steps };
+    return {
+      text: rationale,
+      blocks: withWhyButton([
+        { type: 'forecast', horizonDays, projectedBalance: projected.toFixed(2), rationale, facts, assumptions },
+        {
+          type: 'explain',
+          steps,
+          facts,
+          assumptions,
+          formula,
+          gaps,
+          decision: rationale,
+        },
+      ]),
+      intent: 'forecast',
+      includeInflows,
+      monthlyExpense: monthly,
+      monthlyStart,
+      explainSteps: steps,
+    };
   }
 
   private async handleCashflow(

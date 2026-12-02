@@ -2,14 +2,23 @@ import type { FastifyInstance, FastifyRequest } from 'fastify';
 import { z } from 'zod';
 import { and, eq, ne, asc, desc, inArray, sql } from 'drizzle-orm';
 import { db } from '../../db/client.js';
-import { agentSessions, agentMessages, documents, idempotencyKeys } from '../../db/schema.js';
+import { agentSessions, agentMessages, agentRuns, documents, idempotencyKeys } from '../../db/schema.js';
 import { ApiError } from '../../errors.js';
 import { requireAuth } from '../../auth/jwt.js';
 import { writeAudit } from '../../audit.js';
 import { createAiProvider } from '../../ai/createProvider.js';
 import type { AiContext, AiMessage, AiResponse } from '../../ai/interface.js';
 import { historyMessageLimit } from '../../ai/interface.js';
-import { demoFaultsSchema, documentStatusIds, type AgentUiBlock, type DemoFaults } from '@vadarod/shared';
+import {
+  bankActivityLabel,
+  bankActivityResult,
+  demoFaultsSchema,
+  documentStatusIds,
+  type AgentSseEvent,
+  type AgentUiBlock,
+  type DemoFaults,
+} from '@vadarod/shared';
+import { randomUUID } from 'node:crypto';
 import { config } from '../../config.js';
 import { isActionRecall, summarizeActions } from '../../ai/actionMemory.js';
 import { extractDemoBankFault } from '../../ai/nlu.js';
@@ -155,13 +164,43 @@ function lastExplainFromAi(aiResp: {
     rehearsal: aiResp.rehearsal,
     riskExplanation: aiResp.riskExplanation,
     includeInflows: aiResp.includeInflows,
-    steps: aiResp.explainSteps ?? [],
+    steps: aiResp.explainSteps ?? explanation?.steps ?? [],
     intent: aiResp.intent ?? null,
     text: aiResp.text,
     facts: explanation?.facts ?? forecast?.facts ?? accountFacts ?? operationFacts,
     assumptions: explanation?.assumptions ?? forecast?.assumptions,
+    formula: explanation?.formula,
+    gaps: explanation?.gaps ?? [],
+    decision: explanation?.decision,
+    error: explanation?.error,
     traceSteps: trace?.steps,
   };
+}
+
+function wantsAgentStream(request: FastifyRequest): boolean {
+  const q = request.query as { stream?: string };
+  if (q.stream === '1' || q.stream === 'true') return true;
+  return String(request.headers.accept ?? '').includes('text/event-stream');
+}
+
+function writeSse(reply: { raw: { write: (chunk: string) => boolean } }, event: AgentSseEvent) {
+  reply.raw.write(`data: ${JSON.stringify(event)}\n\n`);
+}
+
+async function persistAgentRun(params: {
+  sessionId: string;
+  aiResp: AiResponse;
+  ms: number;
+  status?: string;
+}) {
+  const explanation = lastExplainFromAi(params.aiResp);
+  await db.insert(agentRuns).values({
+    sessionId: params.sessionId,
+    intent: params.aiResp.intent ?? null,
+    status: params.status ?? 'ok',
+    explanation,
+    ms: params.ms,
+  });
 }
 
 export async function registerAgentRoutes(app: FastifyInstance) {
@@ -469,8 +508,28 @@ export async function registerAgentRoutes(app: FastifyInstance) {
 
       // Build history for context
       const history = await recentHistory(id, currentMessage!.id);
+      const stream = wantsAgentStream(request);
+      const runId = randomUUID();
+      const startedAt = Date.now();
 
-      const aiCtx = {
+      if (stream) {
+        reply.hijack();
+        reply.raw.writeHead(200, {
+          'Content-Type': 'text/event-stream; charset=utf-8',
+          'Cache-Control': 'no-cache, no-transform',
+          Connection: 'keep-alive',
+          'X-Accel-Buffering': 'no',
+        });
+        writeSse(reply, {
+          type: 'run',
+          runId,
+          sessionId: id,
+          startedAt: new Date(startedAt).toISOString(),
+        });
+      }
+
+      let stepIndex = 0;
+      const aiCtx: AiContext = {
         lastResult: session.lastExplain as AiContext['lastResult'],
         simulateBankError: faultQuery === undefined ? undefined : 500,
         demoFaults: config.DEMO_MODE ? parseDemoFaults(session.demoFaults) : null,
@@ -480,6 +539,31 @@ export async function registerAgentRoutes(app: FastifyInstance) {
         pendingDocumentId: session.pendingDocumentId,
         pendingAction: session.pendingAction,
         authToken: bearerToken(request),
+        onBankCall: stream
+          ? (call) => {
+              const fallback = call.path.includes('/db_fallback/');
+              writeSse(reply, {
+                type: 'step',
+                runId,
+                step: {
+                  id: `live-${stepIndex++}`,
+                  kind: fallback ? 'check' : 'api',
+                  title: fallback
+                    ? `DB fallback: ${call.path.replace('/db_fallback/', '')}`
+                    : bankActivityLabel(call.method, call.path),
+                  summary: fallback
+                    ? 'schedule via Drizzle until HTTP routes exist'
+                    : bankActivityResult(call.status),
+                  status: fallback
+                    ? 'warn'
+                    : call.status < 200 || call.status >= 300 ? 'error' : 'done',
+                  ref: `${call.method} ${call.path}`,
+                  requestId: call.requestId,
+                  ms: call.ms,
+                },
+              });
+            }
+          : undefined,
       };
 
       const aiResp = faultQuery === undefined && isActionRecall(text)
@@ -491,7 +575,6 @@ export async function registerAgentRoutes(app: FastifyInstance) {
       if (aiResp.bankHttpCalls?.length) {
         request.log.info({ bankHttpCalls: aiResp.bankHttpCalls }, 'Agent bank HTTP chain');
       }
-
 
       // Save assistant message
       const [assistantMsg] = await db
@@ -512,6 +595,9 @@ export async function registerAgentRoutes(app: FastifyInstance) {
         });
       }
 
+      const elapsed = Date.now() - startedAt;
+      await persistAgentRun({ sessionId: id, aiResp, ms: elapsed, status: aiResp.bankFailure ? 'error' : 'ok' });
+
       await writeAudit({
         clientId: request.clientId,
         action: 'agent.message.assistant',
@@ -519,8 +605,52 @@ export async function registerAgentRoutes(app: FastifyInstance) {
         objectId: id,
         result: 'ok',
         requestId: request.id,
-        meta: { intent: aiResp.intent },
+        meta: { intent: aiResp.intent, runId, stream },
       });
+
+      if (stream) {
+        writeSse(reply, {
+          type: 'message',
+          runId,
+          role: 'assistant',
+          text: aiResp.text,
+          blocks: aiResp.blocks,
+        });
+        const explanationBlock = aiResp.blocks.find((b) => b.type === 'explain');
+        if (explanationBlock && explanationBlock.type === 'explain') {
+          writeSse(reply, {
+            type: 'explanation',
+            runId,
+            explanation: {
+              summary: aiResp.text,
+              facts: explanationBlock.facts,
+              steps: (aiResp.bankHttpCalls ?? []).map((call, index) => ({
+                id: `bank-step-${index}`,
+                kind: 'api' as const,
+                title: bankActivityLabel(call.method, call.path),
+                summary: bankActivityResult(call.status),
+                status: call.status < 200 || call.status >= 300 ? 'error' as const : 'done' as const,
+                ref: `${call.method} ${call.path}`,
+                requestId: call.requestId,
+                ms: call.ms,
+              })),
+              formula: explanationBlock.formula,
+              assumptions: explanationBlock.assumptions,
+              gaps: explanationBlock.gaps ?? [],
+              decision: explanationBlock.decision,
+              error: explanationBlock.error,
+            },
+          });
+        }
+        writeSse(reply, {
+          type: 'done',
+          runId,
+          status: aiResp.bankFailure ? 'error' : 'ok',
+          ms: elapsed,
+        });
+        reply.raw.end();
+        return;
+      }
 
       return reply.send(msgToDto(assistantMsg!));
     },
@@ -875,10 +1005,21 @@ export async function registerAgentRoutes(app: FastifyInstance) {
       const { id } = request.params as { id: string };
       const session = await getSession(id, request);
 
-      const explain = session.lastExplain as {
+      const [latestRun] = await db
+        .select()
+        .from(agentRuns)
+        .where(eq(agentRuns.sessionId, id))
+        .orderBy(desc(agentRuns.createdAt))
+        .limit(1);
+
+      const explain = (latestRun?.explanation ?? session.lastExplain) as {
         steps?: string[];
         facts?: AgentUiBlock extends { type: 'explain'; facts: infer F } ? F : never;
         assumptions?: string[];
+        formula?: string;
+        gaps?: string[];
+        decision?: string;
+        error?: string;
         text?: string;
         traceSteps?: Extract<AgentUiBlock, { type: 'trace' }>['steps'];
       } | null;
@@ -894,10 +1035,15 @@ export async function registerAgentRoutes(app: FastifyInstance) {
           : ['Нет данных об объяснении для этой сессии'],
         facts: explain?.facts ?? [],
         assumptions: explain?.assumptions ?? [],
+        formula: explain?.formula,
+        gaps: explain?.gaps ?? [],
+        decision: explain?.decision,
+        error: explain?.error,
       });
 
       return reply.send({
         sessionId: id,
+        runId: latestRun?.id ?? null,
         explain: blocks.find((block) => block.type === 'explain')!,
         blocks,
       });
