@@ -1,5 +1,7 @@
 import { useEffect, useState } from "react";
 import {
+  bankActivityLabel,
+  bankActivityResult,
   documentStatusIds,
   formatByn,
   type AgentAction,
@@ -218,7 +220,7 @@ export function Blocks({
             <h3>Почему такой результат</h3>
             {block.steps.length > 0 && (
               <ol className="chat-steps" aria-label="Шаги агента">
-                {block.steps.map((step, i) => <li key={i}>{step}</li>)}
+                {block.steps.map((step, i) => <li key={i}>{friendlyStep(step)}</li>)}
               </ol>
             )}
             <ExplanationDetails facts={block.facts} assumptions={block.assumptions} />
@@ -431,13 +433,22 @@ function buttonStyleClass(style: AgentUiButton["style"]) {
 }
 
 function factText(fact: string | { text: string; ref?: string; requestId?: string }) {
-  return typeof fact === "string" ? fact : fact.text;
+  const text = typeof fact === "string" ? fact : fact.text;
+  const call = parseBankActivity(text);
+  return call ? `${call.label} — ${bankActivityResult(call.status ?? 0)}` : text;
 }
 
-function factMeta(fact: string | { text: string; ref?: string; requestId?: string }) {
-  if (typeof fact === "string") return null;
-  const bits = [fact.ref, fact.requestId ? `req ${fact.requestId.slice(0, 8)}` : null].filter(Boolean);
-  return bits.length ? bits.join(" · ") : null;
+function parseBankActivity(text: string) {
+  const match = /^(GET|POST|PATCH|PUT|DELETE)\s+(\/\S+)(?:\s*→\s*(\d+))?/.exec(text);
+  if (!match) return;
+  return { label: bankActivityLabel(match[1]!, match[2]!), status: match[3] ? Number(match[3]) : undefined };
+}
+
+function friendlyStep(text: string) {
+  if (text === "Проактивный осмотр сессии") return "Проверил остатки и ближайшие платежи";
+  if (text === "Детект: крупный scheduled payment") return "Нашёл крупный запланированный платёж";
+  if (text === "Детект: ближайший scheduled payment") return "Нашёл ближайший запланированный платёж";
+  return parseBankActivity(text)?.label ?? text;
 }
 
 function ExplanationDetails({
@@ -456,7 +467,6 @@ function ExplanationDetails({
             {facts.map((item, index) => (
               <li key={index}>
                 <span>{factText(item)}</span>
-                {factMeta(item) ? <span className="muted explain-ref"> {factMeta(item)}</span> : null}
               </li>
             ))}
           </ul>
@@ -492,17 +502,14 @@ function TraceBlock({
         <strong>{title ?? "Ход агента"}</strong>
         <span className="muted">{steps.length} шаг{steps.length === 1 ? "" : steps.length < 5 ? "а" : "ов"}</span>
       </summary>
-      <ol className="agent-trace-list" aria-label="HTTP-шаги агента">
+      <ol className="agent-trace-list" aria-label="Шаги агента">
         {steps.map((step) => (
           <li key={step.id} data-status={step.status}>
             <div className="agent-trace-row">
-              <span className="agent-trace-kind">{step.kind}</span>
-              <span className="agent-trace-title">{step.title}</span>
-              {step.ms !== undefined ? <span className="muted">{step.ms} ms</span> : null}
+              <span className="agent-trace-title">{friendlyStep(step.title)}</span>
             </div>
             <div className="agent-trace-meta muted">
-              <span>{step.summary}</span>
-              {step.requestId ? <span> · {step.requestId.slice(0, 8)}</span> : null}
+              <span>{/^HTTP \d+$/.test(step.summary) ? bankActivityResult(Number(step.summary.slice(5))) : step.summary}</span>
             </div>
           </li>
         ))}

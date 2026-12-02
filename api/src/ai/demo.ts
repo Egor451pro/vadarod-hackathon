@@ -5,7 +5,7 @@
 import { AsyncLocalStorage } from 'node:async_hooks';
 import { randomUUID } from 'node:crypto';
 import type { AiContext, AiMessage, AiProvider, AiResponse } from './interface.js';
-import { addPercentKop, formatByn, fromKop, toKop, type AgentUiBlock } from '@vadarod/shared';
+import { addPercentKop, bankActivityLabel, bankActivityResult, formatByn, fromKop, toKop, type AgentUiBlock } from '@vadarod/shared';
 import { runPaymentGuards } from '../modules/bank/guard.js';
 import { formatMinskDate, formatMinskDateTime, minskIsoDay } from './dates.js';
 import { addDays, calculateRunway, HISTORY_DAYS, monthlyExpenseStart, runwayOptions } from './runway.js';
@@ -189,15 +189,15 @@ export class DemoAiProvider implements AiProvider {
     const traceSteps = bankHttpCalls.map((call, index) => ({
       id: call.requestId || `http-${index}`,
       kind: 'api' as const,
-      title: `${call.method} ${call.path}`,
-      summary: `HTTP ${call.status}`,
-      status: call.status >= 400 ? 'error' as const : 'done' as const,
+      title: bankActivityLabel(call.method, call.path),
+      summary: bankActivityResult(call.status),
+      status: call.status < 200 || call.status >= 300 ? 'error' as const : 'done' as const,
       ref: `${call.method} ${call.path}`,
       requestId: call.requestId,
       ms: call.ms,
     }));
     const refFacts = bankHttpCalls.map((call) => ({
-      text: `${call.method} ${call.path} → ${call.status}${call.ms !== undefined ? ` (${call.ms} ms)` : ''}`,
+      text: `${bankActivityLabel(call.method, call.path)} — ${bankActivityResult(call.status)}`,
       ref: `${call.method} ${call.path}`,
       requestId: call.requestId,
     }));
@@ -216,11 +216,12 @@ export class DemoAiProvider implements AiProvider {
         };
       }
     } else {
+      const calculation = response.blocks.find(block => block.type === 'forecast' || block.type === 'runway');
       blocks.push({
         type: 'explain',
         steps: response.explainSteps ?? [],
-        facts: refFacts,
-        assumptions: [],
+        facts: [...(calculation?.facts ?? []), ...refFacts],
+        assumptions: calculation?.assumptions ?? [],
       });
     }
 
@@ -283,7 +284,7 @@ export class DemoAiProvider implements AiProvider {
   }
 
   private async proactiveOpenInner(ctx: AiContext): Promise<AiResponse> {
-    const steps: string[] = ['Проактивный осмотр сессии'];
+    const steps: string[] = ['Проверил остатки и ближайшие платежи'];
 
     const accs = await this.callBank(ctx, 'GET /api/v1/clients/{id}', () =>
       this.source().getAccounts(ctx.clientId),
@@ -336,7 +337,7 @@ export class DemoAiProvider implements AiProvider {
         `На ${largeUpcoming.date} запланирован платёж ${largeUpcoming.amount} BYN контрагенту «${largeUpcoming.counterpartyName}». ` +
         'Проверьте, хватит ли остатка, или откройте календарь кэша для репетиции.';
       tags.push('scheduled');
-      steps.push('Детект: крупный scheduled payment');
+      steps.push('Нашёл крупный запланированный платёж');
     } else if (dupName) {
       severity = 'warning';
       title = 'Дубли контрагента в справочнике';
@@ -352,7 +353,7 @@ export class DemoAiProvider implements AiProvider {
         `Ближайший план: ${upcoming.date}, ${upcoming.amount} BYN → «${upcoming.counterpartyName}». ` +
         'Могу показать календарь кэша или подготовить повтор похожего платежа.';
       tags.push('план');
-      steps.push('Детект: ближайший scheduled payment');
+      steps.push('Нашёл ближайший запланированный платёж');
     } else {
       steps.push('Явных рисков нет — общий greeting');
     }
