@@ -1,12 +1,23 @@
 import assert from 'node:assert/strict';
 import test from 'node:test';
 import { correctVoiceTranscript, normalizeVoiceTranscript } from './voiceNormalize.js';
+import { detectIntent, extractPaymentParams } from '../ai/nlu.js';
 
 test('rewrites stretched О-о-о into ООО and drops trailing bangs on Альфа', () => {
   assert.equal(normalizeVoiceTranscript('О-о-о, Альфа!'), 'ООО, Альфа');
   assert.equal(normalizeVoiceTranscript('о о о Альфа'), 'ООО Альфа');
   assert.equal(normalizeVoiceTranscript('Переведи ООО Альфа 2000 BYN'), 'Переведи ООО Альфа 2000 BYN');
   assert.equal(normalizeVoiceTranscript('  Покажи баланс  '), 'Покажи баланс');
+});
+
+test('recovers the spoken five-hundred-ruble draft request', () => {
+  const text = normalizeVoiceTranscript('Приведи пятихатку ООО «Айфа».');
+  assert.equal(text, 'Переведи пятихатку ООО «Альфа».');
+  assert.equal(detectIntent(text), 'create_payment');
+  const payment = extractPaymentParams(text);
+  assert.equal(payment.amount, 500);
+  assert.match(payment.recipientHint ?? '', /Альфа/u);
+  assert.equal(normalizeVoiceTranscript('Приведи пример для ООО Астра.'), 'Приведи пример для ООО Астра.');
 });
 
 test('fixes the calendar phrase locally even if DeepSeek is unavailable', async () => {

@@ -59,6 +59,9 @@ export function normalizeVoiceTranscript(text: string): string {
   // Spoken "О-о-о" / "о о о" / "OOO" → legal form ООО
   value = value.replace(/(?<!\p{L})[oо](?:[\s\-–—]*[oо]){2}(?!\p{L})/giu, 'ООО');
   value = value.replace(/(?<!\p{L})ООО[\s\-–—]+/giu, 'ООО ');
+  // Repair a known Whisper confusion only when a spoken payment amount follows.
+  value = value.replace(/^приведи(?=\s+пятихат(?:к[ау]|ку)(?!\p{L}))/iu, 'Переведи');
+  value = value.replace(/(?<=ООО\s+[«"„]?)[аa]йфа(?!\p{L})/giu, 'Альфа');
   value = value.replace(/(?<!\p{L})а[\s\-–—]*льф([аеуы])(?!\p{L})/giu, 'Альф$1');
   value = value.replace(/(?<!\p{L})а[\s\-–—]*стр([аеуы])(?!\p{L})/giu, 'Астр$1');
 

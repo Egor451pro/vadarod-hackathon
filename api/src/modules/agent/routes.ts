@@ -456,6 +456,15 @@ export async function registerAgentRoutes(app: FastifyInstance) {
           sessionStatus: session.status,
           hasPendingDocument: Boolean(session.pendingDocumentId),
         });
+        if (textConfirm === 'no_pending') {
+          const [assistantMsg] = await db.insert(agentMessages).values({
+            sessionId: id,
+            role: 'assistant',
+            text: 'Пока нет черновика для подтверждения. Укажите сумму и получателя платежа.',
+            blocks: [],
+          }).returning();
+          return reply.send(msgToDto(assistantMsg!));
+        }
         if (textConfirm === 'button_only') {
           const [assistantMsg] = await db.insert(agentMessages).values({
             sessionId: id,
