@@ -229,17 +229,25 @@ export function extractDateRange(text: string): DateRange | null {
     const date = new Date(day + 'T00:00:00Z');
     return Number.isFinite(date.getTime()) && date.toISOString().slice(0, 10) === day;
   };
-  const isoMatches = [...text.matchAll(/\b(\d{4}-\d{2}-\d{2})\b/g)].map((m) => m[1]!);
+  const singleDay = (day: string, index: number): DateRange => {
+    const qualifier = /(?:^|[^\p{L}])(начиная с|с|по|до)\s+$/iu.exec(text.slice(0, index))?.[1]?.toLowerCase();
+    if (qualifier === 'с' || qualifier === 'начиная с') return { from: day, label: `с ${day}` };
+    if (qualifier === 'по' || qualifier === 'до') return { to: day, label: `по ${day}` };
+    return { from: day, to: day, label: day };
+  };
+  const isoPattern = /\b(\d{4}-\d{2}-\d{2})\b/g;
+  const isoMatches = [...text.matchAll(isoPattern)].map((m) => m[1]!);
   if (isoMatches.some(day => !isValid(day))) return invalidDate;
   if (isoMatches.length >= 2) {
     const [a, b] = isoMatches[0]! <= isoMatches[1]! ? [isoMatches[0]!, isoMatches[1]!] : [isoMatches[1]!, isoMatches[0]!];
     return { from: a, to: b, label: `${a} — ${b}` };
   }
   if (isoMatches.length === 1) {
-    return { from: isoMatches[0], to: isoMatches[0], label: isoMatches[0]! };
+    return singleDay(isoMatches[0]!, text.indexOf(isoMatches[0]!));
   }
 
-  const ruMatches = [...text.matchAll(/\b(\d{1,2})\.(\d{1,2})\.(\d{4})\b/g)].map(
+  const ruDates = [...text.matchAll(/\b(\d{1,2})\.(\d{1,2})\.(\d{4})\b/g)];
+  const ruMatches = ruDates.map(
     (m) => `${m[3]}-${m[2]!.padStart(2, '0')}-${m[1]!.padStart(2, '0')}`,
   );
   if (ruMatches.some(day => !isValid(day))) return invalidDate;
@@ -248,7 +256,7 @@ export function extractDateRange(text: string): DateRange | null {
     return { from: a, to: b, label: `${a} — ${b}` };
   }
   if (ruMatches.length === 1) {
-    return { from: ruMatches[0], to: ruMatches[0], label: ruMatches[0]! };
+    return singleDay(ruMatches[0]!, ruDates[0]!.index);
   }
 
   const today = minskIsoDay(new Date());
@@ -272,7 +280,7 @@ export function extractDateRange(text: string): DateRange | null {
   if (exactDay) {
     const month = monthGenitives.indexOf(exactDay[2]!.toLowerCase()) + 1;
     const day = `${exactDay[3] ?? today.slice(0, 4)}-${String(month).padStart(2, '0')}-${exactDay[1]!.padStart(2, '0')}`;
-    return isValid(day) ? { from: day, to: day, label: day } : invalidDate;
+    return isValid(day) ? singleDay(day, exactDay.index) : invalidDate;
   }
   const anchor = new Date(today + 'T00:00:00Z');
   const iso = (date: Date) => date.toISOString().slice(0, 10);

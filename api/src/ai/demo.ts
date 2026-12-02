@@ -799,9 +799,10 @@ export class DemoAiProvider implements AiProvider {
     const rows = documents.filter(({ attributes }) => {
       const currency = getAttr(attributes, 'COMMON_COLUMNS_CUSTOMER_CURRENCY_CODE');
       const date = docDateToIso(getAttr(attributes, 'COMMON_COLUMNS_DOC_DATE'));
-      return (!currency || currency === '933') && (!period || (date && date >= period.from! && date <= period.to!));
+      return (!currency || currency === '933') &&
+        (!period || (date && (!period.from || date >= period.from) && (!period.to || date <= period.to)));
     });
-    const scope = period ? ` за период ${period.from} — ${period.to}` : ' в доступной истории';
+    const scope = period ? ` (${period.label})` : ' в доступной истории';
     if (!rows.length) {
       return {
         text:

@@ -32,6 +32,9 @@ test('search combines dates and counterparty without making a payment', () => {
   assert.equal(matchesCounterparty('ООО «АСТРА»', 'Астре'), true);
   assert.equal(matchesCounterparty('ООО «АСТРА»', 'Астроном'), false);
   assert.equal(extractDateRange('за февраль 2024')?.to, '2024-02-29');
+  assert.deepEqual(extractDateRange('Операции с 15 ноября 2026'), { from: '2026-11-15', label: 'с 2026-11-15' });
+  assert.deepEqual(extractDateRange('Расходы по 20.11.2026'), { to: '2026-11-20', label: 'по 2026-11-20' });
+  assert.deepEqual(extractDateRange('Операции до 2026-11-20'), { to: '2026-11-20', label: 'по 2026-11-20' });
   assert.deepEqual(extractDateRange('Найди операции с 1 по 14 ноября 2026 года'), {
     from: '2026-11-01', to: '2026-11-14', label: '2026-11-01 — 2026-11-14',
   });
