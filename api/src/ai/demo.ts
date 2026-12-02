@@ -503,6 +503,7 @@ export class DemoAiProvider implements AiProvider {
 
     steps.push('Поиск в истории операций');
     const dateRange = extractDateRange(userMessage);
+    if (dateRange?.invalid) return { text: 'Уточните даты поиска операций.', blocks: [], intent: 'clarify', preserveLastResult: true };
     const hint = extractCounterpartyHint(userMessage);
     if (hint) steps.push(`Фильтр по контрагенту: «${hint}»`);
     if (dateRange) steps.push(`Фильтр по периоду: ${dateRange.label}`);
@@ -687,6 +688,7 @@ export class DemoAiProvider implements AiProvider {
 
   private async handleExpenses(ctx: AiContext, query: string, steps: string[]): Promise<AiResponse> {
     const period = extractDateRange(query);
+    if (period?.invalid) return { text: 'Уточните даты расчёта расходов.', blocks: [], intent: 'clarify', preserveLastResult: true };
     steps.push('Подсчёт исполненных расходов в BYN');
     const documents = await this.callBank(ctx, 'GET /api/v1/clients/{id}/documents', () =>
       this.source().getDocuments(ctx.clientId, { statusId: 17041, limit: 500 }),

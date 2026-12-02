@@ -8,6 +8,7 @@ export type DateRange = {
   from?: string;
   to?: string;
   label: string;
+  invalid?: true;
 };
 
 export type ParsedPaymentRequest = {
@@ -220,7 +221,13 @@ export function extractPercentAdjustment(text: string): number | null {
 }
 
 export function extractDateRange(text: string): DateRange | null {
+  const invalidDate = { label: 'Некорректная дата', invalid: true } as const;
+  const isValid = (day: string) => {
+    const date = new Date(day + 'T00:00:00Z');
+    return Number.isFinite(date.getTime()) && date.toISOString().slice(0, 10) === day;
+  };
   const isoMatches = [...text.matchAll(/\b(\d{4}-\d{2}-\d{2})\b/g)].map((m) => m[1]!);
+  if (isoMatches.some(day => !isValid(day))) return invalidDate;
   if (isoMatches.length >= 2) {
     const [a, b] = isoMatches[0]! <= isoMatches[1]! ? [isoMatches[0]!, isoMatches[1]!] : [isoMatches[1]!, isoMatches[0]!];
     return { from: a, to: b, label: `${a} — ${b}` };
@@ -232,6 +239,7 @@ export function extractDateRange(text: string): DateRange | null {
   const ruMatches = [...text.matchAll(/\b(\d{1,2})\.(\d{1,2})\.(\d{4})\b/g)].map(
     (m) => `${m[3]}-${m[2]!.padStart(2, '0')}-${m[1]!.padStart(2, '0')}`,
   );
+  if (ruMatches.some(day => !isValid(day))) return invalidDate;
   if (ruMatches.length >= 2) {
     const [a, b] = ruMatches[0]! <= ruMatches[1]! ? [ruMatches[0]!, ruMatches[1]!] : [ruMatches[1]!, ruMatches[0]!];
     return { from: a, to: b, label: `${a} — ${b}` };
@@ -255,6 +263,13 @@ export function extractDateRange(text: string): DateRange | null {
         Number(lastDay) >= 1 && Number(lastDay) <= new Date(Date.UTC(endYear, endMonth, 0)).getUTCDate() && from <= to) {
       return { from, to, label: `${from} — ${to}` };
     }
+    return invalidDate;
+  }
+  const exactDay = new RegExp(`(?<![\\p{L}\\d])(\\d{1,2})\\s+(${monthGenitives.join('|')})(?:\\s+(20\\d{2})(?!\\d))?(?!\\p{L})`, 'iu').exec(text);
+  if (exactDay) {
+    const month = monthGenitives.indexOf(exactDay[2]!.toLowerCase()) + 1;
+    const day = `${exactDay[3] ?? today.slice(0, 4)}-${String(month).padStart(2, '0')}-${exactDay[1]!.padStart(2, '0')}`;
+    return isValid(day) ? { from: day, to: day, label: day } : invalidDate;
   }
   const anchor = new Date(today + 'T00:00:00Z');
   const iso = (date: Date) => date.toISOString().slice(0, 10);

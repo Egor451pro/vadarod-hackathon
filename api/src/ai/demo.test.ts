@@ -75,6 +75,10 @@ test('search filters by counterparty and date and offers a retry after an empty 
   const empty = await provider.respond(ctx, 'Найди платежи для ООО АСТРА за декабрь 2026');
   assert.match(empty.text, /операции не найдены/);
   assert.ok(empty.blocks.some((block) => block.type === 'actions'));
+  for (const phrase of ['Найди операции с 1 по 31 ноября 2026', 'Покажи расходы за 2026-02-31', 'Найди операции за 31 февраля 2026']) {
+    const invalid = await new DemoAiProvider({ ...bank, getDocuments: async () => { assert.fail('Invalid date reached bank'); } }).respond(ctx, phrase);
+    assert.match(invalid.text, /уточните даты/i);
+  }
 });
 
 test('a demo fault stops the selected bank call and gives a recovery action', async () => {
