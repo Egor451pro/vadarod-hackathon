@@ -499,7 +499,7 @@ export class DemoAiProvider implements AiProvider {
               response = await this.handlePeriodCompare(effectiveCtx, steps);
               break;
             case 'obligations_checklist':
-              response = await this.handleObligationsChecklist(effectiveCtx, steps);
+              response = await this.handleObligationsChecklist(effectiveCtx, userMessage, steps);
               break;
             case 'repeat_payment': {
               const operation = /^повтори плат[её]ж по операции №(\d+)$/iu.exec(userMessage.trim());
@@ -2107,13 +2107,40 @@ export class DemoAiProvider implements AiProvider {
     const avgCheckKop = paymentsCount > 0 ? Math.round(totalPaidKop / paymentsCount) : 0;
     const latest = cpDocs[0];
     const latestKop = latest ? toKop(getAttr(latest.attributes, 'COMMON_COLUMNS_AMOUNT') || '0') : 0;
+    const docsWithAccount = cpDocs
+      .map((d) => (getAttr(d.attributes, 'COMMON_COLUMNS_CONTRAGENT_ACCOUNT') || getAttr(d.attributes, 'PAYDOC_RECEIVER_ACCOUNT')).trim())
+      .filter(Boolean);
+    const matchedPayments = docsWithAccount.filter((acc) => acc === chosen.account.trim()).length;
+    const ibanCheck = cpDocs.length === 0
+      ? {
+          status: 'new_account' as const,
+          label: 'Новый контрагент — платежей на этот счёт ещё не было',
+          matchedPayments: 0,
+        }
+      : matchedPayments > 0
+        ? {
+            status: 'verified' as const,
+            label: `Счёт подтверждён · совпадает с ${matchedPayments} прошлыми платежами`,
+            matchedPayments,
+          }
+        : docsWithAccount.length > 0
+          ? {
+              status: 'changed' as const,
+              label: 'Внимание: счёт отличается от прошлых платежей — сверьте с поставщиком',
+              matchedPayments: 0,
+            }
+          : {
+              status: 'new_account' as const,
+              label: 'Реквизиты взяты из справочника контрагентов',
+              matchedPayments: 0,
+            };
 
     steps.push(`Собрано досье по ${chosen.name}: платежей ${paymentsCount}, оборот ${formatByn(fromKop(totalPaidKop))}`);
 
     return {
       text: paymentsCount > 0
-        ? `Карточка 360° по контрагенту ${chosen.name}: всего оплачено ${formatByn(fromKop(totalPaidKop))} за ${paymentsCount} платёж(ей), средний чек ${formatByn(fromKop(avgCheckKop))}.`
-        : `Карточка 360° по контрагенту ${chosen.name}: исполненных платежей в истории пока нет.`,
+        ? `Досье ${chosen.name}: ${paymentsCount} платёж(ей) на ${formatByn(fromKop(totalPaidKop))}.`
+        : `Досье ${chosen.name}: исполненных платежей пока нет.`,
       blocks: withWhyButton([
         {
           type: 'counterparty_profile',
@@ -2129,6 +2156,7 @@ export class DemoAiProvider implements AiProvider {
           lastPaymentId: latest?.id,
           lastPaymentAmountByn: latest ? formatByn(fromKop(latestKop)) : undefined,
           lastPurpose: latest ? (getAttr(latest.attributes, 'PAYMENT_PURPOSE') || undefined) : undefined,
+          ibanCheck,
         },
         {
           type: 'actions',
@@ -2243,7 +2271,7 @@ export class DemoAiProvider implements AiProvider {
     steps.push(`Текущий период (${currentLabel}): ${formatByn(fromKop(currentTotalKop))}`, `Предыдущий период (${previousLabel}): ${formatByn(fromKop(previousTotalKop))}`);
 
     return {
-      text: `${summary} Детализация по ключевым контрагентам — в карточке ниже.`,
+      text: summary,
       blocks: withWhyButton([
         {
           type: 'period_compare',
@@ -2281,7 +2309,7 @@ export class DemoAiProvider implements AiProvider {
     };
   }
 
-  private async handleObligationsChecklist(ctx: AiContext, steps: string[]): Promise<AiResponse> {
+  private async handleObligationsChecklist(ctx: AiContext, userMessage: string, steps: string[]): Promise<AiResponse> {
     steps.push('Проверка остатков BYN, истории расходов и графика списаний');
     const bank = this.source();
     const [accs, docs, scheduled] = await Promise.all([
@@ -2299,7 +2327,9 @@ export class DemoAiProvider implements AiProvider {
       return !curr || curr === '933';
     });
     const recentTurnoverKop = bynDocs.slice(0, 10).reduce((s, d) => s + toKop(getAttr(d.attributes, 'COMMON_COLUMNS_AMOUNT') || '0'), 0);
-    const taxKop = Math.max(toKop('420.00'), Math.round(recentTurnoverKop * 0.06));
+    const pctMatch = /(\d{1,2})\s*%/u.exec(userMessage);
+    const taxPct = pctMatch ? Math.min(50, Math.max(1, Number(pctMatch[1]))) : 6;
+    const taxKop = Math.max(toKop('420.00'), Math.round((recentTurnoverKop * taxPct) / 100));
     const fsznKop = Math.max(toKop('285.00'), Math.round(taxKop * 0.65));
 
     const candidates: Array<{
@@ -2312,7 +2342,7 @@ export class DemoAiProvider implements AiProvider {
     }> = [
       {
         id: 'obl-tax',
-        title: 'Налог УСН за квартал',
+        title: pctMatch ? `Налоговый резерв (${taxPct}%)` : 'Налог УСН (6%)',
         counterparty: 'ИМНС по г. Минску',
         dueDate: addDays(today, 7),
         kop: taxKop,

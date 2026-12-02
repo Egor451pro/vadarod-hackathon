@@ -329,6 +329,11 @@ export const agentUiBlockSchema = z.discriminatedUnion("type", [
     lastPaymentId: z.number().optional(),
     lastPaymentAmountByn: z.string().optional(),
     lastPurpose: z.string().optional(),
+    ibanCheck: z.object({
+      status: z.enum(["verified", "new_account", "changed"]),
+      label: z.string(),
+      matchedPayments: z.number(),
+    }).optional(),
   }),
   z.object({
     type: z.literal("period_compare"),

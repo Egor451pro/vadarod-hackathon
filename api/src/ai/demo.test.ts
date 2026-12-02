@@ -474,6 +474,7 @@ test('emits counterparty_profile, period_compare and obligations_checklist GenUI
       acceptedAt: null,
       attributes: [
         { enumName: 'COMMON_COLUMNS_CONTRAGENT', value: 'ООО «Альфа-Трейд»' },
+        { enumName: 'COMMON_COLUMNS_CONTRAGENT_ACCOUNT', value: 'BY18BPSB30124455667788990011' },
         { enumName: 'COMMON_COLUMNS_AMOUNT', value: '1200.00' },
         { enumName: 'COMMON_COLUMNS_DOC_DATE', value: '25.11.2026' },
         { enumName: 'PAYMENT_PURPOSE', value: 'Оплата за товары' },
@@ -494,6 +495,7 @@ test('emits counterparty_profile, period_compare and obligations_checklist GenUI
       acceptedAt: null,
       attributes: [
         { enumName: 'COMMON_COLUMNS_CONTRAGENT', value: 'ООО «Альфа-Трейд»' },
+        { enumName: 'COMMON_COLUMNS_CONTRAGENT_ACCOUNT', value: 'BY18BPSB30124455667788990011' },
         { enumName: 'COMMON_COLUMNS_AMOUNT', value: '800.00' },
         { enumName: 'COMMON_COLUMNS_DOC_DATE', value: '15.10.2026' },
         { enumName: 'PAYMENT_PURPOSE', value: 'Доставка' },
@@ -531,6 +533,8 @@ test('emits counterparty_profile, period_compare and obligations_checklist GenUI
   if (cpBlock?.type === 'counterparty_profile') {
     assert.equal(cpBlock.paymentsCount, 2);
     assert.match(cpBlock.totalPaidByn, /2\s*000/);
+    assert.equal(cpBlock.ibanCheck?.status, 'verified');
+    assert.equal(cpBlock.ibanCheck?.matchedPayments, 2);
   }
 
   const cmpRes = await provider.respond(ctx, 'Сравни периоды расходов');
@@ -542,12 +546,13 @@ test('emits counterparty_profile, period_compare and obligations_checklist GenUI
     assert.equal(cmpBlock.deltaPercent, 50);
   }
 
-  const oblRes = await provider.respond(ctx, 'Налоговый чеклист ИП');
+  const oblRes = await provider.respond(ctx, 'Отложи 20% на налоги');
   assert.equal(oblRes.intent, 'obligations_checklist');
   const oblBlock = oblRes.blocks.find((b) => b.type === 'obligations_checklist');
   assert.ok(oblBlock);
   if (oblBlock?.type === 'obligations_checklist') {
     assert.ok(oblBlock.items.length >= 2);
     assert.equal(oblBlock.coveragePercent, 100);
+    assert.match(oblBlock.items[0]?.title ?? '', /20%/);
   }
 });

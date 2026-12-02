@@ -82,7 +82,9 @@ type Props = {
 const QUICK_PROMPTS = [
   "Где мои деньги?",
   "Повтори последний платёж",
-  paymentRehearsalPrompt,
+  "Покажи досье по Альфа",
+  "Налоговый чеклист ИП",
+  "Сравни периоды расходов",
   "Покажи календарь кэша",
   "Прогноз на 30 дней",
 ];
@@ -327,6 +329,7 @@ export function ChatSheet({
   });
   const submitTextRef = useRef<(query: string, options?: { fromVoice?: boolean }) => void>(() => {});
   const animatedIdsRef = useRef(new Set<string>());
+  const initialProactiveIdRef = useRef<string | null>(null);
   const sessionSeededRef = useRef(false);
   const sheetRef = useRef<HTMLDivElement>(null);
   const panelRef = useRef<HTMLDivElement>(null);
@@ -532,6 +535,9 @@ export function ChatSheet({
       if (controller.signal.aborted) return;
       if (!sessionSeededRef.current) {
         sessionSeededRef.current = true;
+        if (created.messages.length === 1 && created.messages[0]?.role === "assistant") {
+          initialProactiveIdRef.current = created.messages[0].id;
+        }
         for (const msg of created.messages) {
           animatedIdsRef.current.add(msg.id);
         }
@@ -707,6 +713,7 @@ export function ChatSheet({
 
   const messages = [...(session?.messages ?? []), ...localMessages, ...explanations]
     .sort((a, b) => a.createdAt.localeCompare(b.createdAt));
+  const visibleMessages = messages.filter((message) => message.id !== initialProactiveIdRef.current);
   const lastMessage = messages.at(-1);
   useEffect(() => {
     scrollChatToEnd();
@@ -1391,7 +1398,7 @@ export function ChatSheet({
         ) : null}
 
         <div ref={logRef} className="chat-log" role="log" aria-label="Сообщения">
-          {messages.length === 0 && !busy && (
+          {visibleMessages.length === 0 && !busy && (
             <div className="chat-welcome">
               <div className={`welcome-logo${listening ? " active" : ""}`} aria-hidden="true">
                 <AiLogo size={58} />
@@ -1417,7 +1424,7 @@ export function ChatSheet({
             </div>
           )}
 
-          {messages.map((message) => (
+          {visibleMessages.map((message) => (
             message.role === "user" ? (
               <div key={message.id} className="bubble user">
                 {message.text && <div className="chat-message">{message.text}</div>}

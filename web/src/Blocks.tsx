@@ -177,6 +177,7 @@ export function Blocks({
             <strong className="forecast-kpi">{formatByn(block.projectedBalance)}</strong>
             <p className="forecast-rationale">{block.rationale}</p>
             <ExplanationDetails facts={block.facts} assumptions={block.assumptions} />
+            <p className="calc-trust-badge">Расчёт кодом · без LLM</p>
           </section>
         );
       case "runway":
@@ -1244,6 +1245,11 @@ function CounterpartyProfileBlock({
           <strong>{block.avgCheckByn}</strong>
         </div>
       </div>
+      {block.ibanCheck && (
+        <div className={`iban-check-badge status-${block.ibanCheck.status}`}>
+          {block.ibanCheck.label}
+        </div>
+      )}
       <dl className="cp-meta">
         <div>
           <dt>Банк</dt>
@@ -1271,6 +1277,7 @@ function CounterpartyProfileBlock({
           </button>
         </div>
       )}
+      <p className="calc-trust-badge">Расчёт кодом · без LLM</p>
     </section>
   );
 }
@@ -1313,6 +1320,7 @@ function PeriodCompareBlock({
           ))}
         </ul>
       )}
+      <p className="calc-trust-badge">Расчёт кодом · без LLM</p>
     </section>
   );
 }
@@ -1391,6 +1399,7 @@ function ObligationsChecklistBlock({
           </li>
         ))}
       </ul>
+      <p className="calc-trust-badge">Расчёт кодом · без LLM</p>
     </section>
   );
 }
