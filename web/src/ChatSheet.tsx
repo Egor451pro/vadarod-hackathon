@@ -13,7 +13,8 @@ import {
 } from "@vadarod/shared";
 import * as api from "./api";
 import { AiLogo } from "./AiLogo";
-import { Blocks, type UiActionEvent } from "./Blocks";
+import { Blocks, readableBankStep, type UiActionEvent } from "./Blocks";
+import { ChatAudit } from "./ChatAudit";
 import { HomeIcon } from "./HomeIcon";
 import { matchKillerFeatureIntent } from "./killerFeatures";
 import { paymentRehearsalAmount, paymentRehearsalPeriod, paymentRehearsalPrompt } from "./paymentRehearsal";
@@ -21,6 +22,7 @@ import { BrowserVoice } from "./voice/BrowserVoice";
 import { DemoVoice, type VoiceEngine } from "./voice/DemoVoice";
 
 const voicePreference = "assistant-voice";
+const messageLimit = 2_000;
 const voiceLabels: Record<VoiceSpeaker, string> = {
   xenia: "Ксения",
   aidar: "Айдар",
@@ -52,14 +54,9 @@ function isCancelPhrase(text: string) {
   return /^(нет|не|отмена|отменить|отклонить|cancel|no)$/u.test(t) || isPaymentRefusal(text);
 }
 
-function isConfirmPhrase(text: string) {
-  return /^(да|подтверждаю|подтвердить|отправляй|отправь|yes|ok|ок)$/u.test(normalizePhrase(text));
-}
-
 type VoiceGate = {
   canCompose: boolean;
   awaitingOtp: boolean;
-  canConfirm: boolean;
   canCancel: boolean;
   online: boolean;
 };
@@ -252,7 +249,7 @@ function buildLocalAssistantReply(query: string): { text: string; blocks: AgentU
       blocks: [
         {
           type: "text",
-          text: "Войдите и откройте чат ещё раз: календарь строится на сервере из баланса и расписания `/api/v1`.",
+          text: "Войдите и откройте чат ещё раз, чтобы увидеть календарь по своим счетам и запланированным операциям.",
         },
       ],
     };
@@ -272,7 +269,8 @@ export function ChatSheet({ token, loadingProfile = false, initialPrompt, autoSt
   const [explanations, setExplanations] = useState<AgentMessage[]>([]);
   const [text, setText] = useState(initialPrompt === paymentRehearsalPrompt ? "" : initialPrompt ?? "");
   const [busy, setBusy] = useState<string | null>(null);
-  const [liveSteps, setLiveSteps] = useState<api.LiveAgentStep[]>([]);
+  const [liveSteps, setLiveSteps] = useState<Array<{ id: string; title: string; summary?: string }>>([]);
+  const [auditEvents, setAuditEvents] = useState<api.AuditEvent[] | null>(null);
   const [error, setError] = useState<string | null>(null);
   const [needsRefresh, setNeedsRefresh] = useState(false);
   const [sessionAttempt, setSessionAttempt] = useState(0);
@@ -298,16 +296,13 @@ export function ChatSheet({ token, loadingProfile = false, initialPrompt, autoSt
   const voiceGateRef = useRef<VoiceGate>({
     canCompose: false,
     awaitingOtp: false,
-    canConfirm: false,
     canCancel: false,
     online: false,
   });
   const voiceActionsRef = useRef<{
     cancelDraft: (refusal?: string, fromVoice?: boolean) => void;
-    onConfirm: (fromVoice?: boolean) => void;
   }>({
     cancelDraft: () => undefined,
-    onConfirm: () => undefined,
   });
   const submitTextRef = useRef<(query: string, options?: { fromVoice?: boolean }) => void>(() => {});
   const animatedIdsRef = useRef(new Set<string>());
@@ -338,6 +333,7 @@ export function ChatSheet({ token, loadingProfile = false, initialPrompt, autoSt
     }
     busyRef.current = false;
     setBusy(null);
+    setLiveSteps([]);
     voice.interrupt();
   }
 
@@ -507,6 +503,10 @@ export function ChatSheet({ token, loadingProfile = false, initialPrompt, autoSt
   useEffect(() => {
     if (!token) return;
     const controller = new AbortController();
+    const timer = window.setTimeout(() => {
+      controller.abort();
+      setError("Чат не успел открыться. Попробуйте подключиться ещё раз.");
+    }, 12_000);
     api.createSession(token, controller.signal).then((created) => {
       if (controller.signal.aborted) return;
       if (!sessionSeededRef.current) {
@@ -519,8 +519,11 @@ export function ChatSheet({ token, loadingProfile = false, initialPrompt, autoSt
       syncDemoFaults(created);
     }).catch((err) => {
       if (!controller.signal.aborted) setError(errorMessage(err));
-    });
-    return () => controller.abort();
+    }).finally(() => window.clearTimeout(timer));
+    return () => {
+      window.clearTimeout(timer);
+      controller.abort();
+    };
   }, [token, sessionAttempt]);
 
   useEffect(() => {
@@ -552,12 +555,7 @@ export function ChatSheet({ token, loadingProfile = false, initialPrompt, autoSt
       // OTP form: non-cancel speech must not become ordinary chat text.
       if (gate.awaitingOtp) return;
 
-      // Pending draft: confirm phrases use the same confirm path as the button.
-      if (gate.canConfirm && isConfirmPhrase(value)) {
-        voiceActionsRef.current.onConfirm(true);
-        return;
-      }
-
+      // Voice transcripts use the same server confirmation policy as typed messages.
       submitTextRef.current(value, { fromVoice: true });
     });
     const offError = voice.onError(setError);
@@ -641,13 +639,29 @@ export function ChatSheet({ token, loadingProfile = false, initialPrompt, autoSt
     }
   }
 
-  async function refresh(id: string) {
+  async function refresh(id: string, signal?: AbortSignal) {
     if (!token) return;
     setNeedsRefresh(true);
-    const next = await api.getSession(token, id);
-    setSession(next);
-    syncDemoFaults(next);
-    setNeedsRefresh(false);
+    const controller = new AbortController();
+    const cancel = () => controller.abort();
+    signal?.addEventListener("abort", cancel, { once: true });
+    if (signal?.aborted) cancel();
+    const timer = window.setTimeout(cancel, 12_000);
+    try {
+      const next = await api.getSession(token, id, controller.signal);
+      if (controller.signal.aborted) return;
+      setSession(next);
+      syncDemoFaults(next);
+      setNeedsRefresh(false);
+    } catch (error) {
+      if (!signal?.aborted && controller.signal.aborted) {
+        throw new Error("Не удалось обновить чат вовремя. Попробуйте ещё раз.");
+      }
+      throw error;
+    } finally {
+      window.clearTimeout(timer);
+      signal?.removeEventListener("abort", cancel);
+    }
   }
 
   async function toggleDemoFault(key: keyof DemoFaults) {
@@ -695,8 +709,9 @@ export function ChatSheet({ token, loadingProfile = false, initialPrompt, autoSt
     ? Boolean(session && session.status !== "closed" && !blocked)
     : !loadingProfile && !token && !blocked;
   const trimmedText = text.trim();
+  const messageTooLong = text.length > messageLimit;
   const canCancelByText = canCancel && isCancelPhrase(trimmedText);
-  const canSubmit = canCompose && Boolean(trimmedText) && (!awaitingOtp || canCancelByText);
+  const canSubmit = canCompose && Boolean(trimmedText) && !messageTooLong && (!awaitingOtp || canCancelByText);
   const canListen = online
     ? Boolean(session && session.status !== "closed" && !needsRefresh && (canCompose || speaking || listening))
     : !loadingProfile && !token && !awaitingOtp;
@@ -704,7 +719,6 @@ export function ChatSheet({ token, loadingProfile = false, initialPrompt, autoSt
   voiceGateRef.current = {
     canCompose,
     awaitingOtp,
-    canConfirm: Boolean(confirmMessage),
     canCancel,
     online,
   };
@@ -718,6 +732,11 @@ export function ChatSheet({ token, loadingProfile = false, initialPrompt, autoSt
       return;
     }
     if (!canCompose || awaitingOtp) return;
+    if (query.length > messageLimit) {
+      setText(query);
+      setVoiceFlowActive(false);
+      return;
+    }
     const fromVoice = options?.fromVoice === true;
     voice.interrupt();
     setLastVoiceRequest(fromVoice && online ? trimmed : "");
@@ -784,23 +803,29 @@ export function ChatSheet({ token, loadingProfile = false, initialPrompt, autoSt
     if (token && sessionId && canSend) {
       void run("Анализирую запрос…", async (signal) => {
         setLiveSteps([]);
-        const streamed = await api.sendMessageStream(
-          token,
-          sessionId,
-          trimmed,
-          (event) => {
-            if (signal.aborted) return;
-            if (event.type === "step" && event.step) {
-              setLiveSteps((current) => [...current, event.step!]);
-            }
-          },
-          signal,
-        );
-        if (signal.aborted) return;
-        setText("");
-        setLiveSteps([]);
-        await refresh(sessionId);
-        if (streamed) speakReply(streamed.text, fromVoice, signal);
+        try {
+          const streamed = await api.sendMessageStream(
+            token,
+            sessionId,
+            trimmed,
+            (event) => {
+              if (signal.aborted || event.type !== "step" || !event.step) return;
+              const { id } = event.step;
+              const step = readableBankStep(event.step);
+              if (step) setLiveSteps((current) => [...current, { id, ...step }]);
+            },
+            signal,
+          );
+          if (signal.aborted) return;
+          setText("");
+          await refresh(sessionId, signal);
+          speakReply(streamed.text, fromVoice, signal);
+        } catch (error) {
+          if (!signal.aborted && error instanceof api.IncompleteAgentReply) setNeedsRefresh(true);
+          throw error;
+        } finally {
+          if (!signal.aborted) setLiveSteps([]);
+        }
       });
       return;
     }
@@ -860,7 +885,7 @@ export function ChatSheet({ token, loadingProfile = false, initialPrompt, autoSt
     submitText(text, { fromVoice: false });
   }
 
-  function onConfirm(fromVoice = false) {
+  function onConfirm() {
     if (!confirmMessage || blocked) return;
     setVoiceFlowActive(false);
     stopListening();
@@ -890,7 +915,6 @@ export function ChatSheet({ token, loadingProfile = false, initialPrompt, autoSt
       await api.confirmSession(token, sessionId);
       if (signal.aborted) return;
       await refresh(sessionId);
-      speakReply("Проверьте карточку платежа и введите код подписи.", fromVoice === true, signal);
     });
   }
 
@@ -997,7 +1021,7 @@ export function ChatSheet({ token, loadingProfile = false, initialPrompt, autoSt
   }
 
   function onUiAction(event: UiActionEvent) {
-    if (blocked) return;
+    if (blocked || awaitingOtp) return;
     if (event.action.type === "confirm" || event.action.type === "cancel") return;
     // Harden forged ids like "pay.confirm": never route them as a plain ui-action.
     if (event.actionId === "confirm" || event.actionId.endsWith(".confirm")) {
@@ -1035,7 +1059,7 @@ export function ChatSheet({ token, loadingProfile = false, initialPrompt, autoSt
     setLiveTranscript("");
   }
 
-  voiceActionsRef.current = { cancelDraft: onCancel, onConfirm };
+  voiceActionsRef.current = { cancelDraft: onCancel };
 
   async function startListening() {
     if (awaitingOtp && !canCancel) return;
@@ -1101,7 +1125,7 @@ export function ChatSheet({ token, loadingProfile = false, initialPrompt, autoSt
             <div className="sheet-brand-text">
               <strong>ИИ-ассистент</strong>
               <span className="sheet-sub">
-                {listening ? "Слушаю голос…" : busy ? busy : "Онлайн"}
+                {listening ? "Слушаю голос…" : busy ?? (online ? "Онлайн" : error ? "Не подключено" : "Подключаемся…")}
               </span>
             </div>
           </div>
@@ -1230,44 +1254,9 @@ export function ChatSheet({ token, loadingProfile = false, initialPrompt, autoSt
                   onClick={() => {
                     if (!token) return;
                     setVoiceSettingsOpen(false);
-                    void run("Загружаем журнал…", async () => {
-                      const rows = await api.fetchAudit(token, 50);
-                      const lines = rows.length
-                        ? rows.map((row) => {
-                          const when = row.createdAt ? new Date(row.createdAt).toLocaleString("ru-BY") : "—";
-                          return `• ${when} · ${row.action} · ${row.result ?? "—"} · ${row.objectId ?? ""}`;
-                        })
-                        : ["Пока нет событий аудита для этого клиента."];
-                      if (rows.length) {
-                        const stamp = new Date().toISOString().slice(0, 10);
-                        const maskIban = (value: string) =>
-                          value.replace(/\bBY\d{2}[A-Z0-9]{24}\b/g, (iban) => `${iban.slice(0, 4)}…${iban.slice(-4)}`);
-                        const jsonl = rows
-                          .map((row) => maskIban(JSON.stringify(row)))
-                          .join("\n");
-                        const blob = new Blob([jsonl], { type: "application/x-ndjson" });
-                        const url = URL.createObjectURL(blob);
-                        const a = document.createElement("a");
-                        a.href = url;
-                        a.download = `audit-${stamp}.jsonl`;
-                        a.click();
-                        URL.revokeObjectURL(url);
-                      }
-                      setLocalMessages((current) => [
-                        ...current,
-                        {
-                          id: crypto.randomUUID(),
-                          role: "assistant",
-                          text: "Журнал действий (без секретов)",
-                          blocks: [{
-                            type: "text",
-                            text: rows.length
-                              ? `${lines.join("\n")}\n\nСкачан audit-${new Date().toISOString().slice(0, 10)}.jsonl (${rows.length} событий, IBAN замаскированы).`
-                              : lines.join("\n"),
-                          }],
-                          createdAt: new Date().toISOString(),
-                        },
-                      ]);
+                    void run("Загружаем журнал…", async (signal) => {
+                      const rows = await api.fetchAudit(token, 50, signal);
+                      if (!signal.aborted) setAuditEvents(rows);
                     });
                   }}
                 >
@@ -1278,6 +1267,11 @@ export function ChatSheet({ token, loadingProfile = false, initialPrompt, autoSt
           </div>
         )}
 
+        {auditEvents && <ChatAudit events={auditEvents} onClose={() => {
+          setAuditEvents(null);
+          setVoiceSettingsOpen(true);
+        }} />}
+
         {liveSteps.length > 0 ? (
           <section className="live-trace" aria-live="polite" aria-label="Ход агента">
             <h3>Ход агента</h3>
@@ -1285,13 +1279,7 @@ export function ChatSheet({ token, loadingProfile = false, initialPrompt, autoSt
               {liveSteps.map((step) => (
                 <li key={step.id}>
                   <strong>{step.title}</strong>
-                  <span className="muted">
-                    {" "}
-                    {step.summary}
-                    {step.ref ? ` · ${step.ref}` : ""}
-                    {typeof step.ms === "number" ? ` · ${step.ms} мс` : ""}
-                    {step.requestId ? ` · ${step.requestId.slice(0, 8)}` : ""}
-                  </span>
+                  {step.summary && <span className="muted"> {step.summary}</span>}
                 </li>
               ))}
             </ol>
@@ -1343,7 +1331,7 @@ export function ChatSheet({ token, loadingProfile = false, initialPrompt, autoSt
                 activeRecipientSelection={recipientSelection}
                 onCancelRecipientSelection={() => onCancel()}
                 onOtp={message.id === otpMessage?.id ? onOtp : undefined}
-                onUiAction={onUiAction}
+                onUiAction={awaitingOtp ? undefined : onUiAction}
                 onPaymentRehearsalChange={(changes) => updatePaymentRehearsal(message.id, changes)}
               />
             )
@@ -1368,7 +1356,7 @@ export function ChatSheet({ token, loadingProfile = false, initialPrompt, autoSt
           )}
           {sessionId && token && needsRefresh && !busy && (
             <button className="secondary" type="button" onClick={() => {
-              void run("Обновляем чат…", () => refresh(sessionId));
+              void run("Обновляем чат…", (signal) => refresh(sessionId, signal));
             }}>Обновить чат</button>
           )}
           <div ref={end} />
@@ -1403,6 +1391,11 @@ export function ChatSheet({ token, loadingProfile = false, initialPrompt, autoSt
             </div>
           )}
 
+          {messageTooLong && (
+            <p className="chat-input-limit" id="assistant-message-limit" role="status">
+              Сократите сообщение до 2 000 символов.
+            </p>
+          )}
           <form className={`chat-input${listening ? " listening" : ""}`} onSubmit={onSend}>
             <button
               className={`mic-btn${listening ? " active" : ""}`}
@@ -1418,6 +1411,8 @@ export function ChatSheet({ token, loadingProfile = false, initialPrompt, autoSt
             <input
               ref={composerInput}
               aria-label="Сообщение для ассистента"
+              aria-invalid={messageTooLong}
+              aria-describedby={messageTooLong ? "assistant-message-limit" : undefined}
               value={text}
               onChange={(event) => setText(event.target.value)}
               placeholder={
@@ -1473,7 +1468,12 @@ function ProgressiveMessage({
   activeRecipientSelection?: string;
   onCancelRecipientSelection?: () => void;
 }) {
-  const fullText = hideText ? "" : (message.text ?? "");
+  const text = message.text ?? "";
+  const missingBankData = message.blocks.length === 0
+    && /^ассистент показал банковские данные в (?:интерфейсе|интерпретации)\.?$/iu.test(text.trim());
+  const fullText = hideText ? "" : missingBankData
+    ? "Не удалось показать банковские данные. Уточните запрос или попробуйте ещё раз."
+    : text;
   const words = fullText ? fullText.split(/(\s+)/) : [];
   const totalWords = words.length;
   const totalBlocks = message.blocks.length;

@@ -1736,6 +1736,12 @@ body:has(.sheet-ios) {
   background: var(--composer-fade);
 }
 
+.chat-input-limit {
+  margin: 0 0 6px 12px;
+  color: var(--ink);
+  font-size: 13px;
+}
+
 .break-me-panel {
   position: relative;
   margin: 0;
@@ -4286,6 +4292,42 @@ body:has(.sheet-ios) {
   margin: 0;
   font-size: 16px;
   font-weight: 700;
+}
+
+.chat-audit-filter {
+  display: grid;
+  gap: 6px;
+  font-size: 13px;
+}
+
+.chat-audit-filter select {
+  padding: 8px;
+  border: 1px solid var(--line);
+  border-radius: 10px;
+  color: var(--ink);
+  background: var(--card);
+}
+
+.chat-audit-events {
+  display: grid;
+  gap: 8px;
+  margin: 0;
+  padding: 0;
+  list-style: none;
+}
+
+.chat-audit-events li {
+  display: grid;
+  gap: 3px;
+  padding: 10px;
+  border: 1px solid var(--border-subtle);
+  border-radius: 12px;
+  font-size: 13px;
+}
+
+.chat-audit-events time {
+  font-size: 12px;
+  opacity: 0.75;
 }
 
 .chat-settings-group {

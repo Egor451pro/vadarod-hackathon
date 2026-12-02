@@ -68,16 +68,6 @@ export async function getSession(token: string, id: string, signal?: AbortSignal
   );
 }
 
-export async function sendMessage(token: string, id: string, text: string): Promise<AgentMessage> {
-  return parse(
-    await backendFetch(`/agent/sessions/${id}/messages`, {
-      method: "POST",
-      headers: { authorization: `Bearer ${token}`, ...jsonHeaders },
-      body: JSON.stringify({ text }),
-    }),
-  );
-}
-
 export type LiveAgentStep = {
   id: string;
   kind: string;
@@ -96,37 +86,43 @@ export async function sendMessageStream(
   text: string,
   onEvent: (event: { type: string; step?: LiveAgentStep; text?: string; blocks?: AgentUiBlock[] }) => void,
   signal?: AbortSignal,
-): Promise<AgentMessage | null> {
-  const res = await backendFetch(`/agent/sessions/${id}/messages?stream=1`, {
-    method: "POST",
-    headers: {
-      authorization: `Bearer ${token}`,
-      ...jsonHeaders,
-      accept: "text/event-stream",
-    },
-    body: JSON.stringify({ text }),
-    signal,
-  });
-  if (!res.ok) {
-    const body = await res.json().catch(() => null);
-    throw new Error(body?.error?.message ?? "Не удалось выполнить запрос.");
-  }
-  if (!res.body) {
-    return sendMessage(token, id, text);
-  }
-  const reader = res.body.getReader();
-  const decoder = new TextDecoder();
-  let buffer = "";
-  let finalMessage: AgentMessage | null = null;
-  while (true) {
-    const { done, value } = await reader.read();
-    if (done) break;
-    buffer += decoder.decode(value, { stream: true });
-    const chunks = buffer.split("\n\n");
-    buffer = chunks.pop() ?? "";
-    for (const chunk of chunks) {
-      const dataLine = chunk.split("\n").find((line) => line.startsWith("data: "));
-      if (!dataLine) continue;
+): Promise<AgentMessage> {
+  const controller = new AbortController();
+  const cancel = () => controller.abort(signal?.reason);
+  signal?.addEventListener("abort", cancel, { once: true });
+  if (signal?.aborted) cancel();
+  const timer = window.setTimeout(() => controller.abort(), 30_000);
+
+  try {
+    const res = await backendFetch(`/agent/sessions/${id}/messages?stream=1`, {
+      method: "POST",
+      headers: {
+        authorization: `Bearer ${token}`,
+        ...jsonHeaders,
+        accept: "text/event-stream",
+      },
+      body: JSON.stringify({ text }),
+      signal: controller.signal,
+    });
+    if (res.status >= 500) throw new IncompleteAgentReply();
+    if (!res.ok) return await parse<AgentMessage>(res);
+
+    const contentType = res.headers.get("content-type") ?? "";
+    if (contentType.includes("application/json")) {
+      const message = await parse<AgentMessage>(res);
+      if (message.role !== "assistant" || !Array.isArray(message.blocks)) throw new IncompleteAgentReply();
+      return message;
+    }
+    if (!contentType.includes("text/event-stream") || !res.body) throw new IncompleteAgentReply();
+
+    const reader = res.body.getReader();
+    const decoder = new TextDecoder();
+    let buffer = "";
+    let finalMessage: AgentMessage | null = null;
+    function handleChunk(chunk: string) {
+      const data = chunk.split(/\r?\n/u).filter((line) => line.startsWith("data:"))
+        .map((line) => line.slice(5).replace(/^ /u, "")).join("\n");
+      if (!data) return;
       let event: {
         type: string;
         step?: LiveAgentStep;
@@ -135,9 +131,9 @@ export async function sendMessageStream(
         role?: string;
       };
       try {
-        event = JSON.parse(dataLine.slice(6));
+        event = JSON.parse(data);
       } catch {
-        continue;
+        return;
       }
       onEvent(event);
       if (event.type === "message" && event.role === "assistant") {
@@ -150,8 +146,37 @@ export async function sendMessageStream(
         };
       }
     }
+
+    try {
+      while (true) {
+        const { done, value } = await reader.read();
+        buffer += done ? decoder.decode() : decoder.decode(value, { stream: true });
+        const chunks = buffer.split(/\r?\n\r?\n/u);
+        buffer = chunks.pop() ?? "";
+        for (const chunk of chunks) handleChunk(chunk);
+        if (done) break;
+      }
+      if (buffer.trim()) handleChunk(buffer);
+    } catch (error) {
+      if (!finalMessage) throw new IncompleteAgentReply();
+    } finally {
+      reader.releaseLock();
+    }
+    if (!finalMessage) throw new IncompleteAgentReply();
+    return finalMessage;
+  } catch (error) {
+    if (!signal?.aborted && (controller.signal.aborted || error instanceof TypeError)) throw new IncompleteAgentReply();
+    throw error;
+  } finally {
+    window.clearTimeout(timer);
+    signal?.removeEventListener("abort", cancel);
   }
-  return finalMessage;
+}
+
+export class IncompleteAgentReply extends Error {
+  constructor() {
+    super("Ответ прервался. Обновите чат, чтобы проверить результат перед повторной отправкой.");
+  }
 }
 
 export async function confirmSession(token: string, id: string): Promise<AgentMessage> {
@@ -252,9 +277,10 @@ export type AuditEvent = {
   createdAt?: string | null;
 };
 
-export async function fetchAudit(token: string, limit = 30) {
+export async function fetchAudit(token: string, limit = 30, signal?: AbortSignal) {
   return parse<AuditEvent[]>(
     await backendFetch(`/agent/audit?limit=${limit}`, {
+      signal,
       headers: { authorization: `Bearer ${token}` },
     }),
   );

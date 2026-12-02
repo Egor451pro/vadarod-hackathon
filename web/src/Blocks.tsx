@@ -42,6 +42,7 @@ export function Blocks({
   blocks, disabled, onPaymentRehearsalChange, onConfirm, onCancel, onOtp, onUiAction, activeRecipientSelection, onCancelRecipientSelection,
 }: Props) {
   const calendar = blocks.find((block) => block.type === "calendar_cashflow");
+  const calculation = blocks.find((block) => block.type === "forecast" || block.type === "runway");
   const hasConfirmPrompt = blocks.some((block) => block.type === "confirm_prompt");
   const hasActionsConfirm = blocks.some(
     (block) => block.type === "actions" && block.buttons.some((button) => button.action.type === "confirm"),
@@ -225,8 +226,8 @@ export function Blocks({
               </ol>
             )}
             <ExplanationDetails
-              facts={block.facts}
-              assumptions={block.assumptions}
+              facts={block.facts.length ? block.facts : calculation?.facts ?? []}
+              assumptions={block.assumptions.length ? block.assumptions : calculation?.assumptions ?? []}
               formula={block.formula}
               gaps={block.gaps}
               decision={block.decision}
@@ -461,6 +462,28 @@ function isTechnicalExplanation(text: string) {
   return /\b(?:GET|POST|PUT|PATCH|DELETE)\s+\/|\bHTTP\s+\d{3}|\/api\/v\d+|\bdocumentId=|\bsignType=|смотрит статусы \d|\bdoc #|статус 17010|\bDEMO_MODE\b/u.test(text);
 }
 
+function explainFormula(formula: string | undefined) {
+  if (!formula) return undefined;
+  const simplified = formula.replace(/Kop\b/gu, "").replace(/\s+/gu, "");
+  const forecast = /^projected=opening-scheduledOutflows(\+scheduledInflows)?-monthlyExtra$/u.exec(simplified);
+  if (forecast) {
+    const receipts = forecast[1] ? " + ожидаемые поступления" : "";
+    return `Остаток по плану = текущий остаток − запланированные платежи${receipts} − дополнительные расходы.`;
+  }
+  return /^[А-ЯЁ]/iu.test(formula) && !isTechnicalExplanation(formula) ? formula : undefined;
+}
+
+export function readableBankStep(step: { title: string; summary: string }) {
+  const title = /^DB fallback:/iu.test(step.title) ? "Получение данных о плановых операциях" : friendlyStep(step.title);
+  const match = /^HTTP (\d{3})$/u.exec(step.summary);
+  const summary = match ? bankActivityResult(Number(match[1])) : step.summary;
+  if (isTechnicalExplanation(title)) return null;
+  return {
+    title,
+    summary: /Drizzle|\/db_fallback\//iu.test(summary) || isTechnicalExplanation(summary) ? undefined : summary,
+  };
+}
+
 function ExplanationDetails({
   facts,
   assumptions,
@@ -476,8 +499,12 @@ function ExplanationDetails({
   decision?: string;
   error?: string;
 }) {
-  const visibleFacts = facts.map(factText).filter((fact) => !isTechnicalExplanation(fact));
+  const visibleFacts = facts
+    .filter((fact) => typeof fact === "string" || !fact.ref || !isTechnicalExplanation(fact.ref))
+    .map(factText)
+    .filter((fact) => !isTechnicalExplanation(fact));
   const visibleAssumptions = assumptions.filter((item) => !isTechnicalExplanation(item));
+  const readableFormula = explainFormula(formula);
   return (
     <div className="explain-groups">
       {error ? (
@@ -492,10 +519,10 @@ function ExplanationDetails({
           <p>{decision}</p>
         </div>
       ) : null}
-      {formula ? (
+      {readableFormula ? (
         <div className="explain-group">
-          <strong>Формула</strong>
-          <p className="explain-formula">{formula}</p>
+          <strong>Расчёт</strong>
+          <p className="explain-formula">{readableFormula}</p>
         </div>
       ) : null}
       <div className="explain-group">
@@ -506,11 +533,11 @@ function ExplanationDetails({
       </div>
       <div className="explain-group">
         <strong>Допущения</strong>
-        {visibleAssumptions.length ? <ul>{visibleAssumptions.map((item, index) => <li key={index}>{item}</li>)}</ul> : <p className="muted">Нет допущений.</p>}
+        {visibleAssumptions.length ? <ul>{visibleAssumptions.map((item, index) => <li key={index}>{item}</li>)}</ul> : <p className="muted">Допущения не указаны.</p>}
       </div>
       {gaps && gaps.length > 0 ? (
         <div className="explain-group">
-          <strong>Пробелы</strong>
+          <strong>Ограничения расчёта</strong>
           <ul>{gaps.map((item, index) => <li key={index}>{item}</li>)}</ul>
         </div>
       ) : null}
@@ -530,11 +557,10 @@ function TraceBlock({
     status: string;
   }>;
 }) {
-  const visibleSteps = steps.map((step) => ({
-    ...step,
-    title: friendlyStep(step.title),
-    summary: /^HTTP \d+$/.test(step.summary) ? bankActivityResult(Number(step.summary.slice(5))) : step.summary,
-  })).filter((step) => !isTechnicalExplanation(step.title) && !isTechnicalExplanation(step.summary));
+  const visibleSteps = steps.flatMap((step) => {
+    const description = readableBankStep(step);
+    return description ? [{ ...step, ...description }] : [];
+  });
   if (!visibleSteps.length) return null;
   return (
     <details className="block agent-trace" open={visibleSteps.length <= 6}>
