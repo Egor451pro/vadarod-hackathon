@@ -2,6 +2,7 @@
  * Idempotent seed – synthetic data from Хакатон/ materials.
  * Intentional data inconsistencies are PRESERVED as-is (duplicate CP-007/010,
  * missing CP-008/011, IBAN mismatches in balance file for 0022/0030).
+ * CP-002 «ООО Бета» keeps an INVALID IBAN (mod97 fail) for demo INVALID_IBAN.
  */
 import pg from 'pg';
 import { loadEnv } from '../loadEnv.js';

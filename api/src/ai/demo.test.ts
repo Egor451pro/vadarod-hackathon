@@ -36,7 +36,7 @@ test('creates only a draft from a spoken amount and leaves a clipped amount unre
   const payer = { iban: 'BY02BPSB30121962750139330010', clientId: 1, currencyCode: '933', currencyAlpha: 'BYN', balance: '5000' };
   const recipient = {
     rowId: 1, id: 'romashka', clientId: 1, name: 'ООО Ромашка', unp: '191234567',
-    account: 'BY18BPSB30124455667788990011', bank: 'Банк', bic: 'BPSBBY2X',
+    account: 'BY19BPSB30124455667788990011', bank: 'Банк', bic: 'BPSBBY2X',
   };
   let draftCount = 0;
   const provider = new DemoAiProvider({
@@ -204,10 +204,10 @@ test('keeps the payment details through short answers and disambiguates by accou
   const payer = { iban: 'BY02BPSB30121962750139330010', clientId: 1, currencyCode: '933', currencyAlpha: 'BYN', balance: '5000' };
   const recipient = {
     rowId: 1, id: 'romashka', clientId: 1, name: 'ООО Ромашка', unp: '191234567',
-    account: 'BY18BPSB30124455667788990011', bank: 'Банк', bic: 'BPSBBY2X',
+    account: 'BY19BPSB30124455667788990011', bank: 'Банк', bic: 'BPSBBY2X',
   };
-  const alternative = { ...recipient, rowId: 2, account: 'BY18BPSB30124455667788990012' };
-  const anotherCompany = { ...recipient, rowId: 3, name: 'ООО Вектор', account: 'BY18BPSB30124455667788990014' };
+  const alternative = { ...recipient, rowId: 2, account: 'BY89BPSB30124455667788990012' };
+  const anotherCompany = { ...recipient, rowId: 3, name: 'ООО Вектор', account: 'BY35BPSB30124455667788990014' };
   const provider = new DemoAiProvider({
     ...bank,
     getClient: async () => ({ id: 1, name: 'Плательщик', unp: '191234568' }),

@@ -1,28 +1,13 @@
-export type MoneyString = string;
+import { addPercentKop, fromKop, toKop, type MoneyString } from '@vadarod/shared';
 
-export function toCents(value: string | number): number {
-  if (typeof value === 'number') {
-    return Math.round(value * 100);
-  }
-  const normalized = value.trim().replace(/\s+/g, '').replace(',', '.');
-  const sign = normalized.startsWith('-') ? -1 : 1;
-  const unsigned = normalized.replace(/^[+-]/, '');
-  const [wholePart = '0', fracPart = ''] = unsigned.split('.');
-  const cents = Number(wholePart) * 100 + Number((fracPart + '00').slice(0, 2));
-  return sign * cents;
-}
+export type { MoneyString };
 
-export function fromCents(cents: number): string {
-  const sign = cents < 0 ? '-' : '';
-  const abs = Math.abs(Math.round(cents));
-  const whole = Math.floor(abs / 100);
-  const frac = String(abs % 100).padStart(2, '0');
-  return `${sign}${whole}.${frac}`;
-}
-
-export function addPercentCents(cents: number, pct: number): number {
-  return Math.round((cents * (100 + pct)) / 100);
-}
+/** @deprecated Prefer toKop — alias kept for matrix harness. */
+export const toCents = toKop;
+/** @deprecated Prefer fromKop — alias kept for matrix harness. */
+export const fromCents = fromKop;
+/** @deprecated Prefer addPercentKop — alias kept for matrix harness. */
+export const addPercentCents = addPercentKop;
 
 export type MockCounterparty = {
   id: string;

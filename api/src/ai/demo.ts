@@ -5,7 +5,8 @@
 import { AsyncLocalStorage } from 'node:async_hooks';
 import { randomUUID } from 'node:crypto';
 import type { AiContext, AiMessage, AiProvider, AiResponse } from './interface.js';
-import { formatByn, type AgentUiBlock } from '@vadarod/shared';
+import { addPercentKop, formatByn, fromKop, toKop, type AgentUiBlock } from '@vadarod/shared';
+import { runPaymentGuards } from '../modules/bank/guard.js';
 import { formatMinskDate, formatMinskDateTime, minskIsoDay } from './dates.js';
 import { addDays, calculateRunway, HISTORY_DAYS, monthlyExpenseStart, runwayOptions } from './runway.js';
 import { bankFailureIntroduction, bankFailureStage, type BankFailureWording } from './bankFailure.js';
@@ -1128,7 +1129,7 @@ export class DemoAiProvider implements AiProvider {
       ),
     ]);
     const uniqueAccs = deduplicateAccounts(accs);
-    const payerAcc = uniqueAccs.find((a) => parseFloat(a.balance) > 0) ?? uniqueAccs[0];
+    const payerAcc = uniqueAccs.find((a) => toKop(a.balance) > 0) ?? uniqueAccs[0];
     if (!payerAcc) {
       steps.push('У клиента нет открытых счетов для списания');
       return {
@@ -1140,8 +1141,32 @@ export class DemoAiProvider implements AiProvider {
     }
 
     const today = new Date().toLocaleDateString('ru-BY');
-    const amountStr = amount.toFixed(2);
-    const finalPurpose = purpose || 'Оплата по договору';
+    const amountStr = fromKop(toKop(amount));
+    const guard = runPaymentGuards({
+      iban: recipient.account,
+      unp: recipient.unp,
+      balance: payerAcc.balance,
+      amount: amountStr,
+      purpose: purpose || 'Оплата по договору',
+    });
+    if (!guard.ok) {
+      const failed = guard.checks.filter((c) => !c.ok);
+      steps.push(...failed.map((c) => c.text));
+      return {
+        text: failed.map((c) => c.text).join(' '),
+        blocks: [
+          {
+            type: 'explain',
+            steps,
+            facts: guard.checks.map((c) => c.text),
+            assumptions: ['Черновик не создан, деньги не списаны.'],
+          },
+        ],
+        intent: 'create_payment',
+        explainSteps: steps,
+      };
+    }
+    const finalPurpose = guard.purpose || purpose || 'Оплата по договору';
     const attrs: BankDocumentAttr[] = [
       { enumName: 'PAYMENT_TYPE', value: '1' },
       { enumName: 'COMMON_COLUMNS_CUSTOMER_UNP', value: client?.unp ?? '' },
@@ -1384,14 +1409,14 @@ export class DemoAiProvider implements AiProvider {
     }
 
     const sourceAmountRaw = getAttr(attrs, 'COMMON_COLUMNS_AMOUNT');
-    const sourceAmount = parseFloat(sourceAmountRaw.replace(/\s/g, '').replace(',', '.'));
+    const sourceKop = toKop(sourceAmountRaw);
     const percentAdj = selection ? null : extractPercentAdjustment(userMessage);
-    let amountAfter = sourceAmountRaw;
+    let amountAfter = fromKop(sourceKop);
     let amountChanged = false;
-    if (percentAdj !== null && Number.isFinite(sourceAmount) && sourceAmount > 0) {
-      const next = Math.round(sourceAmount * (1 + percentAdj / 100) * 100) / 100;
-      amountAfter = next.toFixed(2);
-      amountChanged = amountAfter !== Number(sourceAmount).toFixed(2);
+    if (percentAdj !== null && sourceKop > 0) {
+      const nextKop = addPercentKop(sourceKop, percentAdj);
+      amountAfter = fromKop(nextKop);
+      amountChanged = nextKop !== sourceKop;
       const amountField = draftAttrs.find((attr) => attr.enumName === 'COMMON_COLUMNS_AMOUNT');
       if (amountField) amountField.value = amountAfter;
       else draftAttrs.push({ enumName: 'COMMON_COLUMNS_AMOUNT', value: amountAfter });
@@ -1401,14 +1426,39 @@ export class DemoAiProvider implements AiProvider {
     } else if (!selection) {
       const { amount, raw } = extractAmount(userMessage);
       if (amount !== null && Number.isFinite(amount) && amount > 0) {
-        amountAfter = amount.toFixed(2);
-        amountChanged = amountAfter !== Number(sourceAmount).toFixed(2);
+        const nextKop = toKop(amount);
+        amountAfter = fromKop(nextKop);
+        amountChanged = nextKop !== sourceKop;
         const amountField = draftAttrs.find((attr) => attr.enumName === 'COMMON_COLUMNS_AMOUNT');
         if (amountField) amountField.value = amountAfter;
         else draftAttrs.push({ enumName: 'COMMON_COLUMNS_AMOUNT', value: amountAfter });
         steps.push(`Сумма взята из запроса пользователя: ${raw ?? amountAfter} BYN`);
       }
     }
+
+    const purposeField = draftAttrs.find((a) => a.enumName === 'PAYMENT_PURPOSE');
+    const repeatGuard = runPaymentGuards({
+      iban: get('COMMON_COLUMNS_CONTRAGENT_ACCOUNT'),
+      unp: get('COMMON_COLUMNS_CONTRAGENT_IDENTIFICATION_NUMBER'),
+      amount: amountAfter,
+      purpose: purposeField?.value,
+    });
+    if (!repeatGuard.ok) {
+      const failed = repeatGuard.checks.filter((c) => !c.ok);
+      steps.push(...failed.map((c) => c.text));
+      return {
+        text: failed.map((c) => c.text).join(' '),
+        blocks: [{
+          type: 'explain',
+          steps,
+          facts: repeatGuard.checks.map((c) => c.text),
+          assumptions: ['Черновик не создан, деньги не списаны.'],
+        }],
+        intent: 'repeat_payment',
+        explainSteps: steps,
+      };
+    }
+    if (purposeField && repeatGuard.purpose) purposeField.value = repeatGuard.purpose;
 
     const created = await this.callBank(ctx, 'POST /api/v1/clients/{id}/documents', () =>
       this.source().createPaymentDraft({ clientId: ctx.clientId, attributes: draftAttrs }),
@@ -1430,11 +1480,7 @@ export class DemoAiProvider implements AiProvider {
     steps.push(`Платёж-источник: doc #${source.id}, контрагент: ${get('COMMON_COLUMNS_CONTRAGENT')}`);
 
     const sourceDate = getAttr(attrs, 'COMMON_COLUMNS_DOC_DATE') || undefined;
-    const formatMoney = (value: string) => {
-      const num = parseFloat(value.replace(/\s/g, '').replace(',', '.'));
-      if (!Number.isFinite(num)) return `${value} BYN`;
-      return `${num.toLocaleString('ru-BY', { minimumFractionDigits: 2, maximumFractionDigits: 2 })} BYN`;
-    };
+    const formatMoney = (value: string) => formatByn(value);
 
     const diffBlock: AgentUiBlock = {
       type: 'payment_diff',

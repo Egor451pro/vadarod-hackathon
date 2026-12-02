@@ -240,27 +240,11 @@ function buildLocalAssistantReply(query: string): { text: string; blocks: AgentU
 
   if (/прогноз|баланс|остат|график|динамик|14\s*дн|хватит|деньг/u.test(lower)) {
     return {
-      text: "Проверил текущий остаток и динамику списаний за последние 14 дней.",
+      text: "Нет связи с банком — прогноз и календарь кэша доступны только в онлайн-сессии агента.",
       blocks: [
         {
-          type: "forecast",
-          horizonDays: 14,
-          projectedBalance: "31450.00",
-          rationale: "Поступления перекрывают регулярные обязательства с запасом +6 500 BYN.",
-          facts: ["Средний дневной остаток: 24 950 BYN", "Крупные списания до 15-го числа не запланированы"],
-          assumptions: ["Поступления от постоянных контрагентов придут по графику"],
-        },
-        {
-          type: "chart",
-          title: "Прогноз остатка, BYN",
-          kind: "line",
-          unit: "14 дн.",
-          series: [
-            { label: "Сегодня", value: 24950 },
-            { label: "День 5", value: 26400 },
-            { label: "День 10", value: 28900 },
-            { label: "День 14", value: 31450 },
-          ],
+          type: "text",
+          text: "Войдите и откройте чат ещё раз: календарь строится на сервере из баланса и расписания `/api/v1`.",
         },
       ],
     };
@@ -751,8 +735,7 @@ export function ChatSheet({ token, loadingProfile = false, initialPrompt, autoSt
       return;
     }
 
-    if (normalizePhrase(trimmed) === normalizePhrase(paymentRehearsalPrompt) ||
-        (!token && demoFault === "none" && isCashflowPrompt(trimmed))) {
+    if (normalizePhrase(trimmed) === normalizePhrase(paymentRehearsalPrompt)) {
       const reply = paymentRehearsalMessage();
       setLocalMessages((current) => [
         ...current,
@@ -761,6 +744,22 @@ export function ChatSheet({ token, loadingProfile = false, initialPrompt, autoSt
       ]);
       setText("");
       if (fromVoice) speakReply(reply.text, true);
+      return;
+    }
+    if (!token && demoFault === "none" && isCashflowPrompt(trimmed)) {
+      const now = new Date().toISOString();
+      setLocalMessages((current) => [
+        ...current,
+        { id: crypto.randomUUID(), role: "user", text: trimmed, blocks: [], createdAt: now },
+        {
+          id: crypto.randomUUID(),
+          role: "assistant",
+          text: "Календарь кэша строится на сервере из баланса банка. Войдите, чтобы продолжить.",
+          blocks: [],
+          createdAt: now,
+        },
+      ]);
+      setText("");
       return;
     }
     const amount = parseRehearsalAmount(trimmed);
