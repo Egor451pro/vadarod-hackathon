@@ -660,11 +660,15 @@ Seed идемпотентен (фиксированные id), повторны�
 E2E жюри (нужен поднятый стек):
 
 - Локально (Vite + API): `PLAYWRIGHT_BASE_URL=http://127.0.0.1:5173 npm run test:e2e -w web`
-- Docker/Caddy (как у жюри): `PLAYWRIGHT_BASE_URL=http://127.0.0.1 npm run test:e2e -w web`
+- Docker split bank+agent: `docker compose up -d --build` затем `PLAYWRIGHT_BASE_URL=http://127.0.0.1:3000 npm run test:e2e -w web`
+- Docker/Caddy (prod-like): `PLAYWRIGHT_BASE_URL=http://127.0.0.1 npm run test:e2e -w web`
 
-Без `PLAYWRIGHT_BASE_URL` сценарии skip. `npm test -w api` — боевой gate (HTTP sign, confirm, money, operator).
-Отчёт gate → `npm run test:report -w api` пишет `reports/hackathon-test-report.json` (`source: "gate"`).
+Без `PLAYWRIGHT_BASE_URL` сценарии skip. CI: `.github/workflows/gate.yml` гоняет `npm test -w api` и Playwright против compose.
+`npm test -w api` — боевой gate (HTTP sign, confirm, money, rules, operator).
+Отчёт gate → `npm run test:report -w api` → `reports/hackathon-test-report.json` (`source: "gate"`).
 Matrix 1500 вторичен: `npm run test:matrix -w api`.
+
+Киллер-прототипы на фронте (`web/src/killerFeatures.ts`) — **не** live API; только с `localStorage vadarod.killer=1`.
 
 Чек-лист для ручной проверки на демо (`npm test` покрывает matrix + nlu/demo):
 

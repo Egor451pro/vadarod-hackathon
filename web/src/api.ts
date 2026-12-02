@@ -179,12 +179,16 @@ export class IncompleteAgentReply extends Error {
   }
 }
 
-export async function confirmSession(token: string, id: string): Promise<AgentMessage> {
+export async function confirmSession(
+  token: string,
+  id: string,
+  binding?: { documentId?: number; version?: number; documentHash?: string },
+): Promise<AgentMessage> {
   return parse(
     await backendFetch(`/agent/sessions/${id}/confirm`, {
       method: "POST",
       headers: { authorization: `Bearer ${token}`, ...jsonHeaders },
-      body: "{}",
+      body: JSON.stringify(binding ?? {}),
     }),
   );
 }

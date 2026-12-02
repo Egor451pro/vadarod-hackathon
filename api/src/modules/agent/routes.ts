@@ -610,6 +610,25 @@ export async function registerAgentRoutes(app: FastifyInstance) {
         });
       }
 
+      // Bind confirm card to hash/version from pending confirmation (client must echo them).
+      const [freshSession] = await db.select().from(agentSessions).where(eq(agentSessions.id, id)).limit(1);
+      const pending = freshSession?.pendingConfirmation as PendingConfirmation | null | undefined;
+      if (pending && assistantMsg) {
+        const enriched = (aiResp.blocks as AgentUiBlock[]).map((block) => {
+          if (block.type === 'payment_draft' || block.type === 'payment_diff') {
+            return {
+              ...block,
+              documentId: pending.documentId,
+              version: pending.version,
+              documentHash: pending.documentHash,
+            };
+          }
+          return block;
+        });
+        await db.update(agentMessages).set({ blocks: enriched }).where(eq(agentMessages.id, assistantMsg.id));
+        (assistantMsg as { blocks: unknown }).blocks = enriched;
+      }
+
       const elapsed = Date.now() - startedAt;
       await persistAgentRun({ sessionId: id, aiResp, ms: elapsed, status: aiResp.bankFailure ? 'error' : 'ok' });
 
@@ -686,10 +705,36 @@ export async function registerAgentRoutes(app: FastifyInstance) {
         );
       }
 
+      const confirmBody = z.object({
+        documentId: z.number().int().positive().optional(),
+        version: z.number().int().positive().optional(),
+        documentHash: z.string().min(8).optional(),
+      }).safeParse(request.body ?? {});
+      const clientBinding = confirmBody.success ? confirmBody.data : {};
+      const pendingGate = session.pendingConfirmation as PendingConfirmation | null;
+      if (pendingGate && (clientBinding.documentHash || clientBinding.version || clientBinding.documentId)) {
+        if (
+          (clientBinding.documentId !== undefined && clientBinding.documentId !== pendingGate.documentId)
+          || (clientBinding.version !== undefined && clientBinding.version !== pendingGate.version)
+          || (clientBinding.documentHash !== undefined && clientBinding.documentHash !== pendingGate.documentHash)
+        ) {
+          await writeAudit({
+            clientId: request.clientId,
+            action: 'agent.confirm_rejected_stale',
+            objectType: 'session',
+            objectId: id,
+            result: 'blocked',
+            requestId: request.id,
+            meta: { via: 'confirm', code: 'STALE_CLIENT', clientBinding },
+          });
+          throw new ApiError('DOCUMENT_WRONG_STATUS', t('ru', 'staleConfirm'));
+        }
+      }
+
       const idemKey =
         (request.headers['x-idempotency-key'] as string | undefined) ??
         `agent-confirm:${id}:${session.pendingDocumentId}`;
-      const hash = idempHash({ sessionId: id, documentId: session.pendingDocumentId, action: 'confirm' });
+      const hash = idempHash({ sessionId: id, documentId: session.pendingDocumentId, action: 'confirm', ...clientBinding });
       const cached = await loadIdempotentResponse({
         key: idemKey,
         clientId: request.clientId,
@@ -1124,6 +1169,7 @@ export async function registerAgentRoutes(app: FastifyInstance) {
 
     const { auditLog } = await import('../../db/schema.js');
     const { desc } = await import('drizzle-orm');
+    const { maskAuditValue } = await import('../../audit.js');
 
     const rows = await db
       .select()
@@ -1132,7 +1178,15 @@ export async function registerAgentRoutes(app: FastifyInstance) {
       .orderBy(desc(auditLog.createdAt))
       .limit(limit);
 
-    return reply.send(rows);
+    return reply.send(maskAuditValue(rows));
+  });
+
+  app.get('/audit/export', { preHandler: auth }, async (request, reply) => {
+    const { exportAuditJsonl } = await import('../../audit.js');
+    const body = await exportAuditJsonl(500);
+    reply.header('content-type', 'application/x-ndjson; charset=utf-8');
+    reply.header('content-disposition', 'attachment; filename="audit-export.jsonl"');
+    return reply.send(body);
   });
 }
 

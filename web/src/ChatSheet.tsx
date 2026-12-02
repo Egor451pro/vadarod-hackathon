@@ -269,7 +269,14 @@ export function ChatSheet({ token, loadingProfile = false, initialPrompt, autoSt
   const [explanations, setExplanations] = useState<AgentMessage[]>([]);
   const [text, setText] = useState(initialPrompt === paymentRehearsalPrompt ? "" : initialPrompt ?? "");
   const [busy, setBusy] = useState<string | null>(null);
-  const [liveSteps, setLiveSteps] = useState<Array<{ id: string; title: string; summary?: string }>>([]);
+  const [liveSteps, setLiveSteps] = useState<Array<{
+    id: string;
+    title: string;
+    summary?: string;
+    requestId?: string;
+    ms?: number;
+    ref?: string;
+  }>>([]);
   const [auditEvents, setAuditEvents] = useState<api.AuditEvent[] | null>(null);
   const [error, setError] = useState<string | null>(null);
   const [needsRefresh, setNeedsRefresh] = useState(false);
@@ -815,7 +822,15 @@ export function ChatSheet({ token, loadingProfile = false, initialPrompt, autoSt
               if (signal.aborted || event.type !== "step" || !event.step) return;
               const { id } = event.step;
               const step = readableBankStep(event.step);
-              if (step) setLiveSteps((current) => [...current, { id, ...step }]);
+              if (step) {
+                setLiveSteps((current) => [...current, {
+                  id,
+                  ...step,
+                  requestId: event.step?.requestId,
+                  ms: event.step?.ms,
+                  ref: event.step?.ref,
+                }]);
+              }
             },
             signal,
           );
@@ -826,8 +841,6 @@ export function ChatSheet({ token, loadingProfile = false, initialPrompt, autoSt
         } catch (error) {
           if (!signal.aborted && error instanceof api.IncompleteAgentReply) setNeedsRefresh(true);
           throw error;
-        } finally {
-          if (!signal.aborted) setLiveSteps([]);
         }
       });
       return;
@@ -915,7 +928,14 @@ export function ChatSheet({ token, loadingProfile = false, initialPrompt, autoSt
       return;
     }
     void run("Подтверждаем платёж…", async (signal) => {
-      await api.confirmSession(token, sessionId);
+      const draft = [...messages].reverse().flatMap((m) => m.blocks ?? []).find(
+        (b) => b.type === "payment_draft" || b.type === "payment_diff",
+      ) as { documentId?: number; version?: number; documentHash?: string } | undefined;
+      await api.confirmSession(token, sessionId, draft ? {
+        documentId: draft.documentId,
+        version: draft.version,
+        documentHash: draft.documentHash,
+      } : undefined);
       if (signal.aborted) return;
       await refresh(sessionId);
     });
@@ -1210,6 +1230,26 @@ export function ChatSheet({ token, loadingProfile = false, initialPrompt, autoSt
 
               <div className="chat-settings-group">
                 <div className="voice-settings-header">
+                  <h3>Язык / Language</h3>
+                  <div style={{ display: "flex", gap: 8 }}>
+                    {(["ru", "be", "en"] as const).map((locale) => (
+                      <button
+                        key={locale}
+                        type="button"
+                        className="voice-preview"
+                        onClick={() => {
+                          void import("./i18n").then(({ setUiLocale }) => {
+                            setUiLocale(locale);
+                            setError(null);
+                          });
+                        }}
+                      >
+                        {locale.toUpperCase()}
+                      </button>
+                    ))}
+                  </div>
+                </div>
+                <div className="voice-settings-header">
                   <h3>Голос ассистента</h3>
                   <button
                     type="button"
@@ -1295,19 +1335,28 @@ export function ChatSheet({ token, loadingProfile = false, initialPrompt, autoSt
           setVoiceSettingsOpen(true);
         }} />}
 
-        {liveSteps.length > 0 ? (
-          <section className="live-trace" aria-live="polite" aria-label="Ход агента">
-            <h3>Ход агента</h3>
-            <ol>
+        <aside className="agent-rail" aria-live="polite" aria-label="Ход агента">
+          <h3>Ход агента</h3>
+          {liveSteps.length > 0 ? (
+            <ol className="live-trace">
               {liveSteps.map((step) => (
                 <li key={step.id}>
                   <strong>{step.title}</strong>
                   {step.summary && <span className="muted"> {step.summary}</span>}
+                  {(step.ref || step.requestId || step.ms !== undefined) && (
+                    <div className="agent-rail-meta muted">
+                      {step.ref && <code>{step.ref}</code>}
+                      {step.requestId && <span> id={step.requestId.slice(0, 8)}</span>}
+                      {step.ms !== undefined && <span> {step.ms}ms</span>}
+                    </div>
+                  )}
                 </li>
               ))}
             </ol>
-          </section>
-        ) : null}
+          ) : (
+            <p className="muted agent-rail-empty">Шаги HTTP появятся во время ответа агента.</p>
+          )}
+        </aside>
 
         <div ref={logRef} className="chat-log" role="log" aria-label="Сообщения">
           {messages.length === 0 && !busy && (

@@ -4,6 +4,7 @@ import { createBankFailureWording } from './bankFailure.js';
 import type { AiProvider } from './interface.js';
 import { DeepSeekAiProvider } from './deepseek.js';
 import { OpenAiCompatibleProvider } from './openai.js';
+import { assertPublicLlmAllowed, isAllowPublicLlm } from './publicLlm.js';
 
 /**
  * Factory for chat/agent AI. Real HTTP LLM providers plug in here
@@ -16,7 +17,8 @@ export function createAiProvider(
 ): AiProvider {
   const name = (cfg.AI_PROVIDER || 'demo').toLowerCase().trim();
   /** When false (default), public LLM sees only sanitized/public references — no raw bank history. */
-  const publicOnly = cfg.ALLOW_PUBLIC_LLM !== true;
+  const allowPublic = cfg.ALLOW_PUBLIC_LLM === true || isAllowPublicLlm();
+  const publicOnly = !allowPublic;
 
   const failureWording = cfg.DEEPSEEK_API_KEY
     ? createBankFailureWording('https://api.deepseek.com', cfg.DEEPSEEK_API_KEY, 'deepseek-flash', true)
@@ -29,10 +31,12 @@ export function createAiProvider(
         : new DemoAiProvider();
     case 'deepseek':
       if (!cfg.DEEPSEEK_API_KEY) throw new Error('DEEPSEEK_API_KEY is required for DeepSeek');
+      assertPublicLlmAllowed({ baseUrl: 'https://api.deepseek.com', allowPublic });
       return new DeepSeekAiProvider(cfg.DEEPSEEK_API_KEY, publicOnly);
     case 'openai':
     case 'aiai':
       if (cfg.AI_BASE_URL && cfg.AI_API_KEY) {
+        assertPublicLlmAllowed({ baseUrl: cfg.AI_BASE_URL, allowPublic });
         const model = cfg.AI_MODEL || 'deepseek-v4-pro';
         return new OpenAiCompatibleProvider(
           cfg.AI_BASE_URL,

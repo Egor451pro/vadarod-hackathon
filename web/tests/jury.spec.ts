@@ -2,9 +2,10 @@ import { test, expect, type Page } from '@playwright/test';
 
 /**
  * Jury smoke against a live stack.
- * Skips unless PLAYWRIGHT_BASE_URL is set (e.g. http://127.0.0.1:5173 with API proxied).
+ * Skips unless PLAYWRIGHT_BASE_URL is set.
  *
  *   PLAYWRIGHT_BASE_URL=http://127.0.0.1:5173 npm run test:e2e -w web
+ *   PLAYWRIGHT_BASE_URL=http://127.0.0.1 npm run test:e2e -w web   # Docker/Caddy
  */
 const live = Boolean(process.env.PLAYWRIGHT_BASE_URL);
 
@@ -28,10 +29,18 @@ test.describe('jury smoke', () => {
   test('login surface and open agent FAB with proactive reply', async ({ page }) => {
     await openAgent(page);
     await expect(page.locator('.chat-log, [role="log"]').first()).toBeVisible();
-    // Proactive insight or welcome / assistant bubble
     await expect(page.getByText(/остат|календар|помощ|платеж|расход|баланс/i).first()).toBeVisible({
       timeout: 25_000,
     });
+  });
+
+  test('desktop rail «Ход агента» is present', async ({ page }) => {
+    await openAgent(page);
+    await expect(page.getByRole('complementary', { name: /Ход агента/i }).or(page.locator('.agent-rail'))).toBeVisible({
+      timeout: 15_000,
+    });
+    await sendChat(page, 'Покажи баланс');
+    await expect(page.getByText(/баланс|остат|BYN|счёт|Ход агента/i).first()).toBeVisible({ timeout: 45_000 });
   });
 
   test('repeat payment → Confirm button (Variant A) → OTP; live Ход агента', async ({ page }) => {
@@ -41,11 +50,9 @@ test.describe('jury smoke', () => {
       page.getByText(/черновик|подтверд|подписан|Ход агента|OTP|отмен/i).first(),
     ).toBeVisible({ timeout: 45_000 });
 
-    // Live/final trace panel for jury explainability
     const steps = page.getByText(/Ход агента|GET \/api\/v1|POST \/api\/v1/i).first();
     await expect(steps).toBeVisible({ timeout: 45_000 }).catch(() => undefined);
 
-    // Variant A: confirm is a button, not chat «да»
     const confirm = page.getByRole('button', { name: /Подтверд|Перейти к подписан/i }).first();
     if (await confirm.isVisible().catch(() => false)) {
       await confirm.click();
@@ -75,6 +82,14 @@ test.describe('jury smoke', () => {
     }
   });
 
+  test('where_money path', async ({ page }) => {
+    await openAgent(page);
+    await sendChat(page, 'Где мои деньги?');
+    await expect(page.getByText(/деньг|статус|резерв|исполнен|черновик|платеж/i).first()).toBeVisible({
+      timeout: 45_000,
+    });
+  });
+
   test('break-me /bank-500 shows recovery copy', async ({ page }) => {
     await openAgent(page);
     await sendChat(page, '/bank-500 Покажи все операции');
@@ -98,6 +113,7 @@ test.describe('jury smoke', () => {
 
   test('mobile viewport renders chat chrome', async ({ page }, testInfo) => {
     test.skip(testInfo.project.name !== 'mobile', 'mobile project only');
+    await page.setViewportSize({ width: 390, height: 844 });
     await page.goto('/');
     await expect(page.locator('body')).toBeVisible();
     const fab = page.getByRole('button', { name: /ИИ-ассистент|ИИ агент|агент/i }).first();

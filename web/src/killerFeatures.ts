@@ -1,3 +1,8 @@
+/**
+ * Client-only prototypes for optional demos.
+ * NOT live Bank `/api/v1` — enable with localStorage `vadarod.killer=1`.
+ * Do not present these as jury API capabilities.
+ */
 import type { AgentUiBlock } from "@vadarod/shared";
 import {
   clearSafeMemory,

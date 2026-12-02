@@ -37,6 +37,12 @@ export function startOperatorBackground(intervalMs?: number): NodeJS.Timeout {
       if (ready.length > 0) {
         console.log(`[operator] ABS settled ${ready.length} document(s):`, ready.map((r) => r.id));
       }
+
+      const { runDuePaymentRules } = await import('../bank/rules.js');
+      const rulesCreated = await runDuePaymentRules();
+      if (rulesCreated > 0) {
+        console.log(`[operator] payment rules materialized ${rulesCreated} draft(s)`);
+      }
     } catch (err) {
       console.error('[operator] Background promotion error:', err);
     }

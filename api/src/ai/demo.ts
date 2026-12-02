@@ -5,7 +5,7 @@
 import { AsyncLocalStorage } from 'node:async_hooks';
 import { randomUUID } from 'node:crypto';
 import type { AiContext, AiMessage, AiProvider, AiResponse } from './interface.js';
-import { addPercentKop, bankActivityLabel, bankActivityResult, formatByn, fromKop, toKop, type AgentUiBlock } from '@vadarod/shared';
+import { addPercentKop, bankActivityLabel, bankActivityResult, formatByn, fromKop, kopToMajor, toKop, type AgentUiBlock } from '@vadarod/shared';
 import { runPaymentGuards } from '../modules/bank/guard.js';
 import { formatMinskDate, formatMinskDateTime, minskIsoDay } from './dates.js';
 import { addDays, calculateRunway, HISTORY_DAYS, monthlyExpenseStart, runwayOptions } from './runway.js';
@@ -51,6 +51,7 @@ export type Intent =
   | 'runway'
   | 'cashflow'
   | 'where_money'
+  | 'manage_rules'
   | 'explain'
   | 'clarify';
 
@@ -305,8 +306,8 @@ export class DemoAiProvider implements AiProvider {
     const scheduled = plan.filter(p => accounts.has(p.account) && p.date >= today);
     const totalPlannedKop = scheduled.reduce((s, p) => s + toKop(p.amount), 0);
     const projectedKop = balanceKop - totalPlannedKop;
-    const balance = Number(fromKop(balanceKop)); // display majors from kop once
-    const projected = Number(fromKop(projectedKop));
+    const balance = kopToMajor(balanceKop); // display majors from kop once
+    const projected = kopToMajor(projectedKop);
     const upcoming = [...scheduled].sort((a, b) => a.date.localeCompare(b.date))[0];
     const largeUpcoming = scheduled
       .filter((p) => toKop(p.amount) >= 500_000)
@@ -483,6 +484,9 @@ export class DemoAiProvider implements AiProvider {
             case 'where_money':
               response = await this.handleWhereMoney(effectiveCtx, steps);
               break;
+            case 'manage_rules':
+              response = await this.handleManageRules(effectiveCtx, userMessage, steps);
+              break;
             case 'explain':
               response = this.handleExplain(effectiveCtx);
               break;
@@ -568,7 +572,7 @@ export class DemoAiProvider implements AiProvider {
       series: unique.map((a) => ({
         label: a.iban.slice(-4),
         // chart UI: major units for renderer (business math stays in kop above)
-        value: toKop(a.balance) / 100,
+        value: kopToMajor(toKop(a.balance)),
       })),
     };
 
@@ -750,7 +754,7 @@ export class DemoAiProvider implements AiProvider {
     const chartSeries = [...byCpKop.entries()]
       .sort((a, b) => b[1] - a[1])
       .slice(0, 6)
-      .map(([label, kop]) => ({ label: label.slice(0, 18), value: Number(fromKop(kop)) }));
+      .map(([label, kop]) => ({ label: label.slice(0, 18), value: kopToMajor(kop) }));
 
     const blocks: AgentUiBlock[] = [
       { type: 'operations', title: 'Найденные операции', items },
@@ -855,11 +859,11 @@ export class DemoAiProvider implements AiProvider {
     const cpSeries = [...byCpKop.entries()]
       .sort((a, b) => b[1] - a[1])
       .slice(0, 6)
-      .map(([label, kop]) => ({ label: label.slice(0, 16), value: Number(fromKop(kop)) }));
+      .map(([label, kop]) => ({ label: label.slice(0, 16), value: kopToMajor(kop) }));
     const daySeries = [...byDayKop.entries()]
       .sort(([a], [b]) => a.localeCompare(b))
       .slice(-8)
-      .map(([label, kop]) => ({ label, value: Number(fromKop(kop)) }));
+      .map(([label, kop]) => ({ label, value: kopToMajor(kop) }));
 
     steps.push(`Контрагентов: ${byCpKop.size}, дней в выборке: ${byDayKop.size}`);
     const expensesTotalKop = [...byCpKop.values()].reduce((sum, amount) => sum + amount, 0);
@@ -1154,7 +1158,7 @@ export class DemoAiProvider implements AiProvider {
     }
 
     const today = new Date().toLocaleDateString('ru-BY');
-    const amountStr = fromKop(toKop(amount));
+    const amountStr = fromKop(toKop(typeof amount === 'number' ? String(amount) : amount));
     const guard = runPaymentGuards({
       iban: recipient.account,
       unp: recipient.unp,
@@ -1440,7 +1444,7 @@ export class DemoAiProvider implements AiProvider {
     } else if (!selection) {
       const { amount, raw } = extractAmount(userMessage);
       if (amount !== null && Number.isFinite(amount) && amount > 0) {
-        const nextKop = toKop(amount);
+        const nextKop = toKop(typeof amount === 'number' ? String(amount) : amount);
         amountAfter = fromKop(nextKop);
         amountChanged = nextKop !== sourceKop;
         const amountField = draftAttrs.find((attr) => attr.enumName === 'COMMON_COLUMNS_AMOUNT');
@@ -1590,8 +1594,6 @@ export class DemoAiProvider implements AiProvider {
       return { text: 'Не вижу доступного остатка на счетах в BYN, поэтому не могу оценить, на сколько хватит денег.', blocks: [], intent: 'runway' };
     }
     const openingKop = accounts.reduce((total, { balance }) => total + toKop(balance), 0);
-    // runway engine takes major units; derived from kop once
-    const opening = Number(fromKop(openingKop));
     if (openingKop <= 0 && !includeInflows) {
       return { text: 'На счетах в BYN сейчас нет положительного общего остатка. Без поступлений денег на расходы уже не хватит.', blocks: [], intent: 'runway' };
     }
@@ -1606,19 +1608,17 @@ export class DemoAiProvider implements AiProvider {
       const account = getAttr(attributes, 'COMMON_COLUMNS_CUSTOMER_ACCOUNT');
       const execution = getAttr(attributes, 'COMMON_COLUMNS_DATE_EXECUTION').slice(0, 10);
       const date = docDateToIso(execution) ?? docDateToIso(getAttr(attributes, 'COMMON_COLUMNS_DOC_DATE'));
-      // runway engine majors from kop
-      const amount = Number(fromKop(toKop(getAttr(attributes, 'COMMON_COLUMNS_AMOUNT'))));
+      const amountKop = toKop(getAttr(attributes, 'COMMON_COLUMNS_AMOUNT') || '0');
       return date && (currency ? currency === '933' : accountNumbers.has(account))
-        ? [{ date, amount, counterparty: getAttr(attributes, 'COMMON_COLUMNS_CONTRAGENT') }]
+        ? [{ date, amountKop, counterparty: getAttr(attributes, 'COMMON_COLUMNS_CONTRAGENT') }]
         : [];
     });
     const onBynAccounts = (records: typeof scheduled) => records.flatMap(({ date, amount, counterpartyName, account }) =>
       accountNumbers.has(account)
-        // runway/calendar UI units from kop
-        ? [{ date, amount: Number(fromKop(toKop(amount))), counterparty: counterpartyName }]
+        ? [{ date, amountKop: toKop(amount), counterparty: counterpartyName }]
         : []);
     const result = calculateRunway({
-      today, opening, horizonDays, history, outflows: onBynAccounts(scheduled), inflows: onBynAccounts(expected),
+      today, openingKop, horizonDays, history, outflows: onBynAccounts(scheduled), inflows: onBynAccounts(expected),
     });
     const daysLabel = (days: number) => {
       const form = new Intl.PluralRules('ru').select(days);
@@ -1646,7 +1646,7 @@ export class DemoAiProvider implements AiProvider {
       ...(requested && requested > horizonDays ? [`Запрошенный период превышает горизонт расчёта в ${daysLabel(horizonDays)}.`] : []),
     ];
     const facts = [
-      `Текущий остаток на счетах в BYN — ${formatByn(opening)}.`,
+      `Текущий остаток на счетах в BYN — ${formatByn(fromKop(openingKop))}.`,
       canEstimate
         ? `Средние расходы по истории — ${formatByn(typicalDaily)} в день. Учтено платежей: ${historyCount}.`
         : `За последние ${HISTORY_DAYS} дней не найдено исполненных платежей в BYN.`,
@@ -1710,13 +1710,13 @@ export class DemoAiProvider implements AiProvider {
         payments++;
       }
     }
-    const monthlyKop = monthly !== undefined ? toKop(monthly) : 0;
+    const monthlyKop = monthly !== undefined ? toKop(typeof monthly === 'number' ? String(monthly) : monthly) : 0;
     const extraKop = monthlyKop * payments;
     const projectedKop = openingKop - outflowKop + inflowKop - extraKop;
     const schedule = firstPayment
       ? `Первый платёж в прогнозе — ${formatMinskDate(new Date(firstPayment + 'T12:00:00Z'))}. Расходы ежемесячные, сверх уже запланированных.`
       : 'Дополнительные платежи начинаются за пределами периода прогноза.';
-    const scenario = monthly ? ` За ${horizonDays} дней: ${payments} × ${formatByn(monthly)} = ${formatByn(fromKop(extraKop))} дополнительных расходов. ${schedule}` : monthly === 0 ? ' Дополнительные ежемесячные расходы исключены из сценария.' : '';
+    const scenario = monthly ? ` За ${horizonDays} дней: ${payments} × ${formatByn(fromKop(monthlyKop))} = ${formatByn(fromKop(extraKop))} дополнительных расходов. ${schedule}` : monthly === 0 ? ' Дополнительные ежемесячные расходы исключены из сценария.' : '';
     const rationale = `По плану на ${formatMinskDate(new Date(end + 'T12:00:00Z'))} ${projectedKop < 0 ? 'не хватит' : 'останется'} ${formatByn(fromKop(Math.abs(projectedKop)))}.` + scenario;
     const facts = [`Текущий остаток — ${formatByn(fromKop(openingKop))}`, `Платежи за период — ${formatByn(fromKop(outflowKop))}`];
     if (includeInflows) facts.push(`Ожидаемые поступления — ${formatByn(fromKop(inflowKop))}`);
@@ -1731,7 +1731,7 @@ export class DemoAiProvider implements AiProvider {
       : 'projectedKop = openingKop - scheduledOutflowsKop - monthlyExtraKop';
     steps.push('Сложены остатки на счетах в BYN.', `Учтён график с ${today} по ${end} включительно.`);
     if (monthly) {
-      facts.push(`Дополнительные расходы — ${payments} × ${formatByn(monthly)} = ${formatByn(fromKop(extraKop))}.`);
+      facts.push(`Дополнительные расходы — ${payments} × ${formatByn(fromKop(monthlyKop))} = ${formatByn(fromKop(extraKop))}.`);
       assumptions.push(schedule);
       steps.push('Дополнительные ежемесячные расходы вычтены из прогнозного остатка.');
     }
@@ -1773,8 +1773,7 @@ export class DemoAiProvider implements AiProvider {
     const ibans = new Set(unique.map(a => a.iban));
     const today = minskIsoDay(new Date());
     const openingKop = unique.reduce((s, a) => s + toKop(a.balance), 0);
-    // calendar UI: major units derived from kop once
-    const openingBalance = Number(fromKop(openingKop));
+    const openingBalance = fromKop(openingKop);
     steps.push(`Стартовый баланс: ${fromKop(openingKop)} BYN`);
 
     const [outflows, inflows] = await Promise.all([
@@ -1785,15 +1784,13 @@ export class DemoAiProvider implements AiProvider {
     const events = [
       ...inflows.filter(row => ibans.has(row.account) && row.date >= today).map((row) => ({
         date: row.date,
-        // chart/calendar UI units from kop
-        amount: Number(fromKop(toKop(row.amount))),
+        amount: fromKop(toKop(row.amount)),
         title: `${row.counterpartyName}: ${row.purpose}`,
         type: 'inflow' as const,
       })),
       ...outflows.filter(row => ibans.has(row.account) && row.date >= today).map((row) => ({
         date: row.date,
-        // chart/calendar UI units from kop
-        amount: Number(fromKop(toKop(row.amount))),
+        amount: fromKop(toKop(row.amount)),
         title: `${row.counterpartyName}: ${row.purpose}`,
         type: 'outflow' as const,
       })),
@@ -1887,6 +1884,106 @@ export class DemoAiProvider implements AiProvider {
       intent: 'cashflow',
       rehearsal: rehearsal ?? undefined,
       riskExplanation: riskDay && `${riskDay.date}. В начале дня ${riskDay.opening} BYN. ${movements?.join('. ') || 'Движений по счёту нет'}. Остаток ${riskDay.closing} BYN.`,
+      explainSteps: steps,
+    };
+  }
+
+  private async handleManageRules(ctx: AiContext, userMessage: string, steps: string[]): Promise<AiResponse> {
+    steps.push('Правила платежей через HTTP /api/v1/clients/{id}/rules');
+    if (!ctx.authToken) {
+      return {
+        text: 'Для управления правилами нужен JWT сессии.',
+        blocks: [],
+        intent: 'manage_rules',
+        explainSteps: steps,
+      };
+    }
+    const { HttpBankClient, defaultBankBaseUrl } = await import('../bankClient/httpBank.js');
+    const { config } = await import('../config.js');
+    const bankPort = config.SERVICE_MODE === 'agent' ? config.BANK_PORT : config.PORT;
+    const client = new HttpBankClient({
+      baseUrl: config.BANK_BASE_URL ?? defaultBankBaseUrl(bankPort),
+      getToken: () => ctx.authToken!,
+      onCall: (meta) => {
+        this.httpCalls.getStore()?.push(meta);
+        ctx.onBankCall?.(meta);
+      },
+    });
+
+    const pause = /пауза|приостанов/u.test(userMessage);
+    const activate = /активируй|включи/u.test(userMessage);
+    const ruleIdMatch = userMessage.match(/№?\s*(\d{1,8})/);
+    if ((pause || activate) && ruleIdMatch) {
+      const ruleId = Number(ruleIdMatch[1]);
+      const path = `/api/v1/clients/${ctx.clientId}/rules/${ruleId}/${pause ? 'pause' : 'activate'}`;
+      await client.request('POST', path);
+      steps.push(`${pause ? 'Пауза' : 'Активация'} правила ${ruleId}`);
+      return {
+        text: pause
+          ? `Правило №${ruleId} на паузе — авточерновики не создаются.`
+          : `Правило №${ruleId} активировано — при наступлении даты ABS создаст черновик.`,
+        blocks: withWhyButton([{ type: 'explain', steps, facts: [`POST ${path}`], assumptions: [] }]),
+        intent: 'manage_rules',
+        explainSteps: steps,
+      };
+    }
+
+    const amount = extractAmount(userMessage);
+    const hint = extractCounterpartyHint(userMessage);
+    if (amount.raw && hint) {
+      const accounts = await this.callBank(ctx, 'GET /api/v1/clients/{id}', () =>
+        this.source().getAccounts(ctx.clientId),
+      );
+      const account = accounts.find((a) => a.currencyAlpha === 'BYN')?.iban;
+      if (!account) {
+        return { text: 'Нет счёта BYN для правила.', blocks: [], intent: 'manage_rules', explainSteps: steps };
+      }
+      const today = minskIsoDay(new Date());
+      const body = {
+        title: `Правило: ${hint}`,
+        amount: fromKop(toKop(amount.raw.replace(',', '.'))),
+        counterpartyName: hint,
+        account,
+        nextDate: today,
+        intervalDays: 30,
+      };
+      const created = await client.request<{ id: number }>('POST', `/api/v1/clients/${ctx.clientId}/rules`, { body });
+      steps.push(`Создано правило #${created.id}`);
+      return {
+        text: `Создал правило №${created.id}: ${formatByn(body.amount)} → «${hint}» каждые 30 дней с ${today}. Скажите «активируй правило ${created.id}» или «пауза правила ${created.id}».`,
+        blocks: withWhyButton([{
+          type: 'explain',
+          steps,
+          facts: [`POST /api/v1/clients/${ctx.clientId}/rules → id ${created.id}`],
+          assumptions: ['Черновик появится после ABS tick, когда next_date ≤ сегодня и правило active.'],
+        }]),
+        intent: 'manage_rules',
+        explainSteps: steps,
+      };
+    }
+
+    const rules = await client.request<Array<{ id: number; title: string; active: boolean; nextDate: string; amount: string }>>(
+      'GET',
+      `/api/v1/clients/${ctx.clientId}/rules`,
+    );
+    steps.push(`Загружено правил: ${rules.length}`);
+    if (!rules.length) {
+      return {
+        text: 'Правил пока нет. Пример: «Создай правило 500 BYN ООО Альфа».',
+        blocks: [],
+        intent: 'manage_rules',
+        explainSteps: steps,
+      };
+    }
+    return {
+      text: `Ваши правила:\n${rules.map((r) => `№${r.id} ${r.active ? 'active' : 'paused'} ${r.amount} — ${r.title}, next ${r.nextDate}`).join('\n')}`,
+      blocks: withWhyButton([{
+        type: 'explain',
+        steps,
+        facts: rules.map((r) => `GET rules #${r.id} ${r.active ? 'active' : 'paused'}`),
+        assumptions: [],
+      }]),
+      intent: 'manage_rules',
       explainSteps: steps,
     };
   }

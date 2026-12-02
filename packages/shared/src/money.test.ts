@@ -21,3 +21,7 @@ test('sumKop aggregates list without float drift', () => {
   assert.equal(fromKop(sumKop(['0.01', '0.02', '0.10'])), '0.13');
   assert.equal(formatByn('24950.00'), '24950,00 BYN');
 });
+
+test('toKop rejects number inputs', () => {
+  assert.throws(() => (toKop as (v: unknown) => number)(100.5));
+});

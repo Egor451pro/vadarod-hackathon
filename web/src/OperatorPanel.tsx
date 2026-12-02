@@ -18,6 +18,7 @@ async function opFetch(path: string, token: string, init?: RequestInit) {
 export function OperatorPanel() {
   const [token, setToken] = useState(() => localStorage.getItem("operatorToken") ?? "");
   const [clientId, setClientId] = useState("2000000020");
+  const [profile, setProfile] = useState("demo");
   const [log, setLog] = useState<string>("");
   const [busy, setBusy] = useState(false);
 
@@ -54,6 +55,14 @@ export function OperatorPanel() {
           style={{ display: "block", width: "100%", marginTop: 4 }}
         />
       </label>
+      <label style={{ display: "block", marginTop: 12 }}>
+        Model profile
+        <input
+          value={profile}
+          onChange={(e) => setProfile(e.target.value)}
+          style={{ display: "block", width: "100%", marginTop: 4 }}
+        />
+      </label>
       <div style={{ display: "flex", flexWrap: "wrap", gap: 8, marginTop: 16 }}>
         <button type="button" disabled={busy} onClick={() => void run("health", () => opFetch("/operator/health", token))}>
           Health
@@ -84,6 +93,16 @@ export function OperatorPanel() {
         <button
           type="button"
           disabled={busy || !token}
+          onClick={() => void run("fail-next 504", () => opFetch("/operator/fail-next", token, {
+            method: "POST",
+            body: JSON.stringify({ status: 504, count: 1 }),
+          }))}
+        >
+          Fail-next 504
+        </button>
+        <button
+          type="button"
+          disabled={busy || !token}
           onClick={() => void run("AI stop", () => opFetch("/operator/ai-stop", token, {
             method: "POST",
             body: JSON.stringify({ stopped: true }),
@@ -104,6 +123,36 @@ export function OperatorPanel() {
         <button
           type="button"
           disabled={busy || !token}
+          onClick={() => void run("allow_public on", () => opFetch("/operator/allow-public", token, {
+            method: "POST",
+            body: JSON.stringify({ allowPublic: true }),
+          }))}
+        >
+          Allow public LLM
+        </button>
+        <button
+          type="button"
+          disabled={busy || !token}
+          onClick={() => void run("allow_public off", () => opFetch("/operator/allow-public", token, {
+            method: "POST",
+            body: JSON.stringify({ allowPublic: false }),
+          }))}
+        >
+          Deny public LLM
+        </button>
+        <button
+          type="button"
+          disabled={busy || !token}
+          onClick={() => void run("model profile", () => opFetch("/operator/model-profile", token, {
+            method: "POST",
+            body: JSON.stringify({ profile }),
+          }))}
+        >
+          Set model profile
+        </button>
+        <button
+          type="button"
+          disabled={busy || !token}
           onClick={() => void run("client", () => opFetch("/operator/client", token, {
             method: "POST",
             body: JSON.stringify({ clientId: Number(clientId) || null }),
@@ -114,7 +163,10 @@ export function OperatorPanel() {
         <button
           type="button"
           disabled={busy || !token}
-          onClick={() => void run("seed reset", () => opFetch("/operator/seed/reset", token, { method: "POST", body: "{}" }))}
+          onClick={() => {
+            if (!window.confirm("Запросить seed reset? Это отметит запрос в аудите.")) return;
+            void run("seed reset", () => opFetch("/operator/seed/reset", token, { method: "POST", body: "{}" }));
+          }}
         >
           Request seed reset
         </button>
