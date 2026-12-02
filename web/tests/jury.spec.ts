@@ -59,17 +59,15 @@ test.describe('jury smoke', () => {
     await expect(steps).toBeVisible({ timeout: 45_000 }).catch(() => undefined);
 
     const confirm = page.getByRole('button', { name: /Подтверд|Перейти к подписан/i }).first();
-    if (await confirm.isVisible().catch(() => false)) {
-      await confirm.click();
-      const otp = page.getByRole('textbox').last();
-      if (await otp.isVisible().catch(() => false)) {
-        await otp.fill('000000');
-        await otp.press('Enter');
-        await expect(page.getByText(/принят|исполнен|отправлен|OTP/i).first()).toBeVisible({
-          timeout: 30_000,
-        });
-      }
-    }
+    await confirm.waitFor({ state: 'visible', timeout: 25_000 });
+    await confirm.click();
+    const otpCell = page.locator('.otp-cell').first();
+    await otpCell.waitFor({ state: 'visible', timeout: 15_000 });
+    await otpCell.fill('000000');
+    await page.getByRole('button', { name: /Подписать и отправить/i }).first().click();
+    await expect(page.getByText(/принят|исполнен|отправлен/i).first()).toBeVisible({
+      timeout: 30_000,
+    });
   });
 
   test('cancel path after draft', async ({ page }) => {
