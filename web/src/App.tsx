@@ -265,7 +265,10 @@ export function App() {
         {screen === "home" ? (
           <main className="scroll" key="home">
             <div className="tab-view">
-              <div className="hero-surface">
+              <div
+                className="hero-surface"
+                data-slide-theme={isSummarySlide ? "teal" : activeSlide % 2 === 1 ? "emerald" : "graphite"}
+              >
                 <header className="topbar">
                   <span className="avatar"><HomeIcon name="user" /></span>
                   <button
