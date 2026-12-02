@@ -643,11 +643,12 @@ export function ChatSheet({ token, loadingProfile = false, initialPrompt, autoSt
 
   const messageCount = (session?.messages.length ?? 0) + localMessages.length + explanations.length;
 
-  function speakReply(text: string | null | undefined, fromVoice: boolean, signal?: AbortSignal) {
+  function speakReply(text: string | null | undefined, fromVoice: boolean, signal?: AbortSignal, resumeListening = true) {
     if (!fromVoice || !text || signal?.aborted) return;
     const turn = ++conversationTurn.current;
     setVoiceCaption("");
     const playback = voice.speak(text, speaker, setVoiceCaption);
+    if (!resumeListening) return;
     // Let the refreshed session render before deciding whether the microphone
     // can reopen. Payment confirmation and signing require a separate turn.
     const resume = async () => {
@@ -782,10 +783,20 @@ export function ChatSheet({ token, loadingProfile = false, initialPrompt, autoSt
         const result = await api.sendMessage(token, sessionId, trimmed);
         if (signal.aborted) return;
         setText("");
-        await refresh(sessionId);
+        setSession(current => {
+          if (!current || current.id !== sessionId || current.messages.some(message => message.id === result.id)) return current;
+          return { ...current, messages: [...current.messages, result] };
+        });
         const draft = result.blocks.find(block => block.type === "payment_draft");
         const amount = draft?.requisites["Сумма"];
-        speakReply(amount ? `Черновик. Сумма: ${amount}. ${result.text}` : result.text, fromVoice, signal);
+        const narration = amount ? `Черновик. Сумма: ${amount}. ${result.text}` : result.text;
+        try {
+          await refresh(sessionId);
+        } catch (error) {
+          speakReply(narration, fromVoice, signal, false);
+          throw error;
+        }
+        speakReply(narration, fromVoice, signal);
       });
       return;
     }
