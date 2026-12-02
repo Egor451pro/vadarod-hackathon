@@ -1,22 +1,101 @@
-import { test, expect } from '@playwright/test';
+import { test, expect, type Page } from '@playwright/test';
 
 /**
- * Jury smoke. Skips when the stack is not up (set PLAYWRIGHT_BASE_URL + seeded API).
- * Happy path assumes DEMO_MODE auth and client 2000000020.
+ * Jury smoke against a live stack.
+ * Skips unless PLAYWRIGHT_BASE_URL is set (e.g. http://127.0.0.1:5173 with API proxied).
+ *
+ *   PLAYWRIGHT_BASE_URL=http://127.0.0.1:5173 npm run test:e2e -w web
  */
 const live = Boolean(process.env.PLAYWRIGHT_BASE_URL);
+
+async function openAgent(page: Page) {
+  await page.goto('/');
+  const fab = page.getByRole('button', { name: /ИИ-ассистент|ИИ агент|агент/i }).first();
+  await expect(fab).toBeVisible({ timeout: 20_000 });
+  await fab.click();
+  await expect(page.getByRole('log', { name: /Сообщения/i })).toBeVisible({ timeout: 15_000 });
+}
+
+async function sendChat(page: Page, text: string) {
+  const input = page.getByRole('textbox').last();
+  await input.fill(text);
+  await input.press('Enter');
+}
 
 test.describe('jury smoke', () => {
   test.skip(!live, 'Set PLAYWRIGHT_BASE_URL to run against a live stack');
 
-  test('login demo client and open agent FAB', async ({ page }) => {
-    await page.goto('/');
-    await expect(page.getByText(/Рахунак|ИИ|агент/i).first()).toBeVisible({ timeout: 20_000 });
+  test('login surface and open agent FAB with proactive reply', async ({ page }) => {
+    await openAgent(page);
+    await expect(page.locator('.chat-log, [role="log"]').first()).toBeVisible();
+    // Proactive insight or welcome / assistant bubble
+    await expect(page.getByText(/остат|календар|помощ|платеж|расход|баланс/i).first()).toBeVisible({
+      timeout: 25_000,
+    });
+  });
+
+  test('repeat payment → confirm → OTP path or draft card', async ({ page }) => {
+    await openAgent(page);
+    await sendChat(page, 'Повтори последний платёж');
+    await expect(
+      page.getByText(/черновик|подтверд|подписан|Ход агента|OTP|отмен/i).first(),
+    ).toBeVisible({ timeout: 45_000 });
+
+    const confirm = page.getByRole('button', { name: /Подтверд|подписан|Да/i }).first();
+    if (await confirm.isVisible().catch(() => false)) {
+      await confirm.click();
+      const otp = page.getByRole('textbox').last();
+      if (await otp.isVisible().catch(() => false)) {
+        await otp.fill('000000');
+        await otp.press('Enter');
+        await expect(page.getByText(/принят|исполнен|отправлен|OTP/i).first()).toBeVisible({
+          timeout: 30_000,
+        });
+      }
+    }
+  });
+
+  test('cancel path after draft', async ({ page }) => {
+    await openAgent(page);
+    await sendChat(page, 'Повтори последний платёж');
+    await expect(page.getByText(/черновик|подтверд|Ход агента|отмен/i).first()).toBeVisible({
+      timeout: 45_000,
+    });
+    const cancel = page.getByRole('button', { name: /Отмен/i }).first();
+    if (await cancel.isVisible().catch(() => false)) {
+      await cancel.click();
+      await expect(page.getByText(/отмен|черновик.*отклон|не отправлял/i).first()).toBeVisible({
+        timeout: 20_000,
+      });
+    }
+  });
+
+  test('break-me /bank-500 shows recovery copy', async ({ page }) => {
+    await openAgent(page);
+    await sendChat(page, '/bank-500 Покажи все операции');
+    await expect(
+      page.getByText(/не удалось|ошибк|попробуйте|повтор/i).first(),
+    ).toBeVisible({ timeout: 45_000 });
+  });
+
+  test('Почему? after a banking answer', async ({ page }) => {
+    await openAgent(page);
+    await sendChat(page, 'Покажи баланс');
+    await expect(page.getByText(/баланс|остат|BYN|счёт/i).first()).toBeVisible({ timeout: 45_000 });
+    const why = page.getByRole('button', { name: /Почему/i }).first();
+    if (await why.isVisible().catch(() => false)) {
+      await why.click();
+      await expect(page.getByText(/Факт|допущен|Почему|шаг|\/api\/v1/i).first()).toBeVisible({
+        timeout: 20_000,
+      });
+    }
   });
 
   test('mobile viewport renders chat chrome', async ({ page }, testInfo) => {
     test.skip(testInfo.project.name !== 'mobile', 'mobile project only');
     await page.goto('/');
     await expect(page.locator('body')).toBeVisible();
+    const fab = page.getByRole('button', { name: /ИИ-ассистент|ИИ агент|агент/i }).first();
+    await expect(fab).toBeVisible({ timeout: 20_000 });
   });
 });
