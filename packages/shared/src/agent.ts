@@ -213,6 +213,7 @@ export const agentUiBlockSchema = z.discriminatedUnion("type", [
     title: z.string().optional(),
     month: z.string(),
     summary: z.string().optional(),
+    collapsed: z.boolean().optional(),
     days: z.array(cashflowDaySchema),
   }),
   z.object({
@@ -224,6 +225,7 @@ export const agentUiBlockSchema = z.discriminatedUnion("type", [
     hint: z.string().optional(),
     minAmount: z.string().optional(),
     maxAmount: z.string().optional(),
+    collapsed: z.boolean().optional(),
   }),
   z.object({
     type: z.literal("payment_rehearsal_demo"),

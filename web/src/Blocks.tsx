@@ -1,4 +1,4 @@
-import { useEffect, useState, type CSSProperties } from "react";
+import { Fragment, useEffect, useState, type CSSProperties } from "react";
 import {
   bankActivityLabel,
   bankActivityResult,
@@ -389,6 +389,7 @@ export function Blocks({
             title={block.title}
             month={block.month}
             summary={block.summary}
+            collapsed={block.collapsed}
             days={block.days}
           />
         );
@@ -401,10 +402,9 @@ export function Blocks({
             onChange={onPaymentRehearsalChange}
           />
         );
-      case "rehearsal_controls":
-        return (
+      case "rehearsal_controls": {
+        const controls = (
           <RehearsalControls
-            key={key}
             title={block.title}
             amount={block.amount}
             date={block.date}
@@ -424,6 +424,19 @@ export function Blocks({
             }))}
           />
         );
+        if (block.collapsed) {
+          return (
+            <details className="block agent-trace" key={key}>
+              <summary className="agent-trace-summary">
+                <strong>{block.title || "Репетиция платежа"}</strong>
+                <span className="muted">{formatByn(block.amount)} · изменить</span>
+              </summary>
+              {controls}
+            </details>
+          );
+        }
+        return <Fragment key={key}>{controls}</Fragment>;
+      }
       case "insight":
         return (
           <section className={`block insight insight-${block.severity}`} key={key}>
@@ -956,16 +969,18 @@ function CalendarCashflowBlock({
   title,
   month,
   summary,
+  collapsed,
   days,
 }: {
   title?: string;
   month: string;
   summary?: string;
+  collapsed?: boolean;
   days: CashflowDay[];
 }) {
   const [openDate, setOpenDate] = useState<string | null>(days.find((day) => day.risk)?.date ?? null);
 
-  return (
+  const card = (
     <section className="block block-card calendar-block">
       <div className="block-head">
         <h3>{title || "Календарь кэша"}</h3>
@@ -975,8 +990,9 @@ function CalendarCashflowBlock({
       <div className="calendar-days">
         {days.map((day) => {
           const open = openDate === day.date;
+          const isDeficit = Number(day.closing) < 0;
           return (
-            <div key={day.date} className={`calendar-day${day.risk ? " risk" : ""}`}>
+            <div key={day.date} className={`calendar-day${isDeficit ? " risk" : ""}`}>
               <button
                 type="button"
                 className="calendar-day-toggle"
@@ -985,7 +1001,11 @@ function CalendarCashflowBlock({
               >
                 <strong className="calendar-date-badge">{day.date.slice(8)}</strong>
                 <span className="calendar-closing">{formatByn(day.closing)}</span>
-                {day.risk && <span className="risk-flag">Риск</span>}
+                {isDeficit ? (
+                  <span className="risk-flag">Риск</span>
+                ) : day.risk ? (
+                  <span className="block-pill">Минимум</span>
+                ) : null}
               </button>
               {open && day.expandable && (
                 <div className="calendar-day-body">
@@ -1008,6 +1028,19 @@ function CalendarCashflowBlock({
       </div>
     </section>
   );
+
+  if (collapsed) {
+    return (
+      <details className="block agent-trace">
+        <summary className="agent-trace-summary">
+          <strong>{title || "Календарь кэша"}</strong>
+          <span className="muted">показать расчёт по дням</span>
+        </summary>
+        {card}
+      </details>
+    );
+  }
+  return card;
 }
 
 function RehearsalControls({

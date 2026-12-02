@@ -310,8 +310,12 @@ test('cashflow rehearsal works without "если" for spoken payment + runway qu
   const res = await provider.respond(ctx, 'Я сегодня заплачу 2000 рублей Астрия. Хватит ли денег до конца месяца.');
   assert.equal(res.intent, 'cashflow');
   assert.equal(res.rehearsal?.amount, '2000.00');
-  assert.ok(res.blocks.some((b) => b.type === 'calendar_cashflow'));
-  assert.ok(res.blocks.some((b) => b.type === 'rehearsal_controls' && b.amount === '2000.00'));
+  assert.match(res.text, /^Да, денег хватит/u);
+  assert.ok(res.blocks.some((b) => b.type === 'calendar_cashflow' && b.collapsed === true));
+  assert.ok(res.blocks.some((b) => b.type === 'rehearsal_controls' && b.amount === '2000.00' && b.collapsed === true));
+
+  const explicit = await provider.respond(ctx, 'Покажи календарь кэша');
+  assert.ok(explicit.blocks.some((b) => b.type === 'calendar_cashflow' && !b.collapsed));
 });
 
 test('answers the runway question with a date and a separate card, and includes receipts only on request', async (t) => {

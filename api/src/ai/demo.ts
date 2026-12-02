@@ -1859,20 +1859,26 @@ export class DemoAiProvider implements AiProvider {
 
     const riskText = calendar.riskDate ? calendar.summary : 'Риск-день не выделен.';
     const riskDay = calendar.days.find(day => day.date === calendar.riskDate);
+    const isShortfall = Boolean(calendar.riskClosing && toKop(calendar.riskClosing) < 0);
+    const explicitCalendar = /календар|cashflow|кэш|кеш/iu.test(userMessage);
+    const collapsed = Boolean(rehearsal && !explicitCalendar);
     const movements = riskDay?.events.map(event =>
       `${event.title}: ${event.type === 'inflow' ? 'плюс' : 'минус'} ${event.amount} BYN`
     );
 
     return {
       text: rehearsal
-        ? `Сделал репетицию платежа на календаре ${month}. ${riskText} Можно сдвинуть сумму или дату контролами ниже и сразу увидеть новый риск-день.`
-        : `Собрал календарь кэша на ${month}. ${riskText} Сдвиньте сумму и дату в репетиции, чтобы проверить гипотетический платёж до реальной отправки.`,
+        ? isShortfall
+          ? `Нет, денег не хватит: ${calendar.summary} Расчёт по дням и репетиция — ниже.`
+          : `Да, денег хватит: ${calendar.summary} При необходимости откройте расчёт по дням ниже.`
+        : `Календарь кэша на ${month}. ${riskText}`,
       blocks: withWhyButton([
         {
           type: 'calendar_cashflow',
           title: `Календарь кэша · ${month}`,
           month,
           summary: calendar.summary,
+          collapsed,
           days:
             calendar.days.filter((day) => day.events.length > 0 || day.risk).length > 0
               ? calendar.days.filter(
@@ -1901,6 +1907,7 @@ export class DemoAiProvider implements AiProvider {
           hint: 'Измените сумму и дату — пересчитаем риск-день',
           minAmount: '100',
           maxAmount: '50000',
+          collapsed,
         },
         {
           type: 'actions',
