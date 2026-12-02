@@ -7,6 +7,16 @@ import {
   type AgentUiButton,
   type CashflowDay,
 } from "@vadarod/shared";
+import { calculatePaymentRehearsal, paymentRehearsalAmount, paymentRehearsalPeriod } from "./paymentRehearsal";
+import {
+  AuditReceiptBlock,
+  BatchQueueBlock,
+  FraudXrayBlock,
+  MemoryStatusBlock,
+  RescuePlansBlock,
+} from "./KillerBlocks";
+
+type PaymentRehearsal = Omit<Extract<AgentUiBlock, { type: "payment_rehearsal_demo" }>, "type">;
 
 export type UiActionEvent = {
   actionId: string;
@@ -17,7 +27,7 @@ export type UiActionEvent = {
 type Props = {
   blocks: AgentUiBlock[];
   disabled?: boolean;
-  updatedBlockIds?: Set<string>;
+  onPaymentRehearsalChange?: (changes: Partial<PaymentRehearsal>) => void;
   onConfirm?: () => void;
   onCancel?: () => void;
   onOtp?: (code: string) => void;
@@ -27,7 +37,7 @@ type Props = {
 };
 
 export function Blocks({
-  blocks, disabled, updatedBlockIds, onConfirm, onCancel, onOtp, onUiAction, activeRecipientSelection, onCancelRecipientSelection,
+  blocks, disabled, onPaymentRehearsalChange, onConfirm, onCancel, onOtp, onUiAction, activeRecipientSelection, onCancelRecipientSelection,
 }: Props) {
   const calendar = blocks.find((block) => block.type === "calendar_cashflow");
   const hasConfirmPrompt = blocks.some((block) => block.type === "confirm_prompt");
@@ -53,7 +63,6 @@ export function Blocks({
   return blocks.map((block, index) => {
     const blockId = "id" in block ? block.id : undefined;
     const key = blockId || `${block.type}-${index}`;
-    const pulseClass = blockId && updatedBlockIds?.has(blockId) ? " block-updated" : "";
     switch (block.type) {
       case "text":
         return <div className="block" key={key}>{block.text}</div>;
@@ -309,7 +318,6 @@ export function Blocks({
         return (
           <PaymentDiffBlock
             key={key}
-            className={pulseClass}
             title={block.title}
             sourceOperation={block.sourceOperation}
             fields={block.fields}
@@ -325,18 +333,25 @@ export function Blocks({
         return (
           <CalendarCashflowBlock
             key={key}
-            className={pulseClass}
             title={block.title}
             month={block.month}
             summary={block.summary}
             days={block.days}
           />
         );
+      case "payment_rehearsal_demo":
+        return (
+          <PaymentRehearsalBlock
+            key={key}
+            {...block}
+            disabled={disabled || !onPaymentRehearsalChange}
+            onChange={onPaymentRehearsalChange}
+          />
+        );
       case "rehearsal_controls":
         return (
           <RehearsalControls
             key={key}
-            className={pulseClass}
             title={block.title}
             amount={block.amount}
             date={block.date}
@@ -350,6 +365,10 @@ export function Blocks({
               action: { type: "ui", name: "rehearsal", payload },
               payload,
             })}
+            onOpenDemo={onUiAction && (() => onUiAction({
+              actionId: "payment-rehearsal.open",
+              action: { type: "ui", name: "payment-rehearsal.open" },
+            }))}
           />
         );
       case "insight":
@@ -364,6 +383,35 @@ export function Blocks({
             )}
           </section>
         );
+      case "fraud_xray":
+        return (
+          <FraudXrayBlock
+            key={key}
+            block={block}
+            disabled={disabled}
+            onProceed={onConfirm}
+          />
+        );
+      case "batch_queue":
+        return (
+          <BatchQueueBlock
+            key={key}
+            block={block}
+            disabled={disabled}
+          />
+        );
+      case "rescue_plans":
+        return (
+          <RescuePlansBlock
+            key={key}
+            block={block}
+            disabled={disabled}
+          />
+        );
+      case "audit_receipt":
+        return <AuditReceiptBlock key={key} block={block} />;
+      case "memory_status":
+        return <MemoryStatusBlock key={key} block={block} />;
       default:
         return (
           <section className="block block-card" key={key}>
@@ -540,14 +588,113 @@ function ChartBlock({
   );
 }
 
+const rehearsalDateFormat = new Intl.DateTimeFormat("ru", { day: "numeric", month: "long", timeZone: "UTC" });
+
+function rehearsalDateLabel(date: string) {
+  return rehearsalDateFormat.format(new Date(`${date}T00:00:00Z`));
+}
+
+function PaymentRehearsalBlock({ amount, date, delayed, disabled, onChange }: PaymentRehearsal & {
+  disabled?: boolean;
+  onChange?: (changes: Partial<PaymentRehearsal>) => void;
+}) {
+  const [inputAmount, setInputAmount] = useState(String(amount));
+  const { min, max } = paymentRehearsalAmount;
+  const validAmount = inputAmount !== "" && Number(inputAmount) >= min && Number(inputAmount) <= max;
+  const { firstDeficit, minimum, recommendation, days, afterRevenue } =
+    calculatePaymentRehearsal(amount, date, delayed);
+
+  useEffect(() => {
+    setInputAmount((value) => Number(value) === amount ? value : String(amount));
+  }, [amount]);
+
+  return (
+    <>
+      <section className="block block-card rehearsal-block">
+        <div className="block-head">
+          <h3>Репетиция платежа</h3>
+          <span className="block-pill">Демо-данные</span>
+        </div>
+        <div className="rehearsal-inputs">
+          <label className="rehearsal-field">
+            <span>Сумма, BYN</span>
+            <input
+              type="number" inputMode="decimal" min={min} max={max} step="0.01"
+              value={inputAmount} aria-invalid={!validAmount} disabled={disabled}
+              onChange={(event) => {
+                const value = event.target.value;
+                const next = Number(value);
+                setInputAmount(value);
+                if (next >= min && next <= max) onChange?.({ amount: next });
+              }}
+            />
+          </label>
+          <label className="rehearsal-field">
+            <span>Дата платежа</span>
+            <input
+              type="date" min={paymentRehearsalPeriod.start} max={paymentRehearsalPeriod.end}
+              value={date} disabled={disabled}
+              onChange={(event) => {
+                const next = event.target.value;
+                if (next >= paymentRehearsalPeriod.start && next <= paymentRehearsalPeriod.end) onChange?.({ date: next });
+              }}
+            />
+          </label>
+        </div>
+        {!validAmount && <p className="muted">Укажите сумму от 500 до 50 000 BYN.</p>}
+        <label className="rehearsal-delay">
+          <input type="checkbox" checked={delayed} disabled={disabled}
+            onChange={(event) => onChange?.({ delayed: event.target.checked })} />
+          <span>Выручка задержится на 2 дня</span>
+        </label>
+      </section>
+      {validAmount && (
+        <>
+          <section className="block block-card rehearsal-comparison">
+            <h3>Когда заплатить</h3>
+            <div aria-live="polite">
+              <p className="muted">Оплата {rehearsalDateLabel(date)}{afterRevenue ? " после поступления" : ""}</p>
+              <p className={firstDeficit ? "rehearsal-balance deficit" : "rehearsal-balance"}>
+                {formatByn(minimum)}
+              </p>
+              <p className="muted">
+                Минимальный остаток{firstDeficit ? ` · первый дефицит ${rehearsalDateLabel(firstDeficit)}` : " · денег хватает"}
+              </p>
+              {recommendation && (
+                <div className="rehearsal-recommendation">
+                  <p className="muted">Ближайшая подходящая дата</p>
+                  <strong>{rehearsalDateLabel(recommendation.date)}{recommendation.afterRevenue ? " после поступления" : ""}</strong>
+                  <p>Минимальный остаток {formatByn(recommendation.minimum)}</p>
+                </div>
+              )}
+              {firstDeficit && !recommendation && (
+                <p className="rehearsal-recommendation">До 31 декабря подходящей даты нет. Самый большой дефицит — {formatByn(-minimum)}.</p>
+              )}
+            </div>
+            {recommendation && (
+              <button type="button" className="primary full-btn" disabled={disabled}
+                onClick={() => onChange?.({ date: recommendation.date })}>
+                Попробовать эту дату
+              </button>
+            )}
+          </section>
+          <CalendarCashflowBlock
+            month="Декабрь"
+            summary={`Выручка ожидается ${rehearsalDateLabel(delayed ? paymentRehearsalPeriod.delayedRevenue : paymentRehearsalPeriod.revenue)}`}
+            days={days}
+          />
+        </>
+      )}
+    </>
+  );
+}
+
 function CalendarCashflowBlock({
-  className = "",
   title,
   month,
   summary,
   days,
 }: {
-  className?: string;
   title?: string;
   month: string;
   summary?: string;
@@ -556,7 +703,7 @@ function CalendarCashflowBlock({
   const [openDate, setOpenDate] = useState<string | null>(days.find((day) => day.risk)?.date ?? null);
 
   return (
-    <section className={`block block-card calendar-block${className}`}>
+    <section className="block block-card calendar-block">
       <div className="block-head">
         <h3>{title || "Календарь кэша"}</h3>
         <span className="block-pill">{month}</span>
@@ -601,7 +748,6 @@ function CalendarCashflowBlock({
 }
 
 function RehearsalControls({
-  className = "",
   title,
   amount,
   date,
@@ -611,8 +757,8 @@ function RehearsalControls({
   maxAmount,
   disabled,
   onApply,
+  onOpenDemo,
 }: {
-  className?: string;
   title?: string;
   amount: string;
   date: string;
@@ -622,6 +768,7 @@ function RehearsalControls({
   maxAmount?: string;
   disabled?: boolean;
   onApply: (payload: Record<string, unknown>) => void;
+  onOpenDemo?: () => void;
 }) {
   const [value, setValue] = useState(amount);
   const [when, setWhen] = useState(date);
@@ -643,7 +790,7 @@ function RehearsalControls({
   }, [date]);
 
   return (
-    <section className={`block block-card rehearsal-block${className}`}>
+    <section className="block block-card rehearsal-block">
       <div className="block-head">
         <h3>{title || "Репетиция платежа"}</h3>
         <span className="block-pill">{value ? `${value} BYN` : "—"}</span>
@@ -698,6 +845,11 @@ function RehearsalControls({
         >
           Пересчитать прогноз
         </button>
+        {onOpenDemo && (
+          <button type="button" className="secondary full-btn" disabled={disabled} onClick={onOpenDemo}>
+            Найти дату платежа на демо-данных
+          </button>
+        )}
       </div>
     </section>
   );
