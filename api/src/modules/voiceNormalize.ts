@@ -56,8 +56,20 @@ export function normalizeVoiceTranscript(text: string): string {
   let value = text.replace(/\s+/g, ' ').trim();
   if (!value) return value;
 
-  // Spoken "О-о-о" / "о о о" / "Ооо" → legal form ООО
-  value = value.replace(/(?<!\p{L})о(?:[\s\-–—]*о){2}(?!\p{L})/giu, 'ООО');
+  // Spoken "О-о-о" / "о о о" / "OOO" → legal form ООО
+  value = value.replace(/(?<!\p{L})[oо](?:[\s\-–—]*[oо]){2}(?!\p{L})/giu, 'ООО');
+
+  // Spoken Whisper slang/transliterations for BYN thousands ("1 к бун", "один кабун", "один K-Boon")
+  value = value.replace(/(?<!\p{L})(?:один|одна|1)\s*(?:кабун|k[\s-]*boon|к[\s-]*(?:бун|byn))(?!\p{L})/giu, '1000 BYN');
+  value = value.replace(/(?<!\p{L})(\d+)\s*(?:кабун|k[\s-]*boon|к[\s-]*(?:бун|byn))(?!\p{L})/giu, (_, n: string) => `${Number(n) * 1000} BYN`);
+  value = value.replace(/(?<=\d\s*)(?:бун|boon|bun)(?!\p{L})/giu, 'BYN');
+
+  // Latin Whisper transliterations of Russian demo counterparties
+  value = value
+    .replace(/\bAstro\b/giu, 'Астра')
+    .replace(/\bAlpha\b/giu, 'Альфа')
+    .replace(/\bBeta\b/giu, 'Бета')
+    .replace(/\bGamma\b/giu, 'Гамма');
 
   // Drop spurious excitement after counterparty / bank names in payment phrases
   value = value.replace(

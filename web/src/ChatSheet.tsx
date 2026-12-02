@@ -1433,7 +1433,7 @@ export function ChatSheet({
               <ProgressiveMessage
                 key={message.id}
                 message={message}
-                hideText={Boolean(message.blocks.length > 0 && (speaking || voiceFlowActive))}
+                hideText={false}
                 animate={!animatedIdsRef.current.has(message.id)}
                 onDone={(id) => {
                   animatedIdsRef.current.add(id);

@@ -37,3 +37,9 @@ test('accepts a transcript correction and rejects changed figures or negation', 
   const payment = 'Переведи 4000 BYN Альфе';
   assert.equal(await correctVoiceTranscript(payment, 'key', async () => { assert.fail('Unexpected provider call'); }), payment);
 });
+
+test('normalizes Whisper BYN slang and Latin counterparty slips', () => {
+  assert.equal(normalizeVoiceTranscript('Переведи один кабун OOO Astro.'), 'Переведи 1000 BYN ООО Астра.');
+  assert.equal(normalizeVoiceTranscript('Переведи один K-Boon OOO Astro.'), 'Переведи 1000 BYN ООО Астра.');
+  assert.equal(normalizeVoiceTranscript('Переведи 2 к бун OOO Alpha'), 'Переведи 2000 BYN ООО Альфа');
+});
