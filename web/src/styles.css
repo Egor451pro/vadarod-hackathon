@@ -1635,6 +1635,71 @@ body:has(.sheet-ios) {
   font-weight: 700;
 }
 
+.agent-trace {
+  padding: 12px 14px;
+}
+
+.agent-trace-summary {
+  display: flex;
+  align-items: baseline;
+  justify-content: space-between;
+  gap: 12px;
+  cursor: pointer;
+  list-style: none;
+}
+
+.agent-trace-summary::-webkit-details-marker {
+  display: none;
+}
+
+.agent-trace-list {
+  display: grid;
+  gap: 10px;
+  margin: 12px 0 0;
+  padding: 0;
+  list-style: none;
+}
+
+.agent-trace-list li {
+  padding: 8px 10px;
+  border-radius: 10px;
+  background: color-mix(in srgb, var(--surface, #fff) 88%, #d7e6f2);
+}
+
+.agent-trace-list li[data-status="error"] {
+  background: color-mix(in srgb, #fff 70%, #f3c2c2);
+}
+
+.agent-trace-row {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: baseline;
+  gap: 8px;
+}
+
+.agent-trace-kind {
+  font-size: 0.75rem;
+  text-transform: uppercase;
+  letter-spacing: 0.04em;
+  color: var(--teal-deep, #0f5c56);
+}
+
+.agent-trace-title {
+  font-family: ui-monospace, SFMono-Regular, Menlo, Consolas, monospace;
+  font-size: 0.86rem;
+}
+
+.agent-trace-meta {
+  margin-top: 4px;
+  font-size: 0.82rem;
+}
+
+.explain-ref {
+  display: inline-block;
+  margin-inline-start: 4px;
+  font-size: 0.82rem;
+}
+
 .chat-bank-status {
   display: inline-block;
   padding: 4px 8px;

@@ -15,9 +15,20 @@ import { isActionRecall, summarizeActions } from '../../ai/actionMemory.js';
 import { extractDemoBankFault } from '../../ai/nlu.js';
 import { createHash } from 'node:crypto';
 import { assertDemoOtp, rejectSignableDocument, signDocumentToAccepted } from '../bank/sign.js';
+import {
+  createPendingConfirmation,
+  evaluatePendingConfirmation,
+  type PendingConfirmation,
+} from './pendingConfirmation.js';
 
 const aiProvider = createAiProvider(config);
 const paymentAcceptedText = 'Платёж отправлен. Статус обновится автоматически.';
+
+function bearerToken(request: FastifyRequest): string | undefined {
+  const auth = request.headers.authorization;
+  if (!auth?.startsWith('Bearer ')) return undefined;
+  return auth.slice(7);
+}
 
 function paymentExecutedMessageId(sessionId: string, documentId: number) {
   const hash = createHash('sha256').update(`payment-executed:${sessionId}:${documentId}`).digest('hex');
@@ -126,6 +137,7 @@ function lastExplainFromAi(aiResp: {
 }) {
   const forecast = aiResp.blocks.find((block) => block.type === 'forecast' || block.type === 'runway');
   const explanation = aiResp.blocks.find((block) => block.type === 'explain');
+  const trace = aiResp.blocks.find((block) => block.type === 'trace');
   return {
     horizonDays: forecast?.horizonDays,
     monthlyExpense: aiResp.monthlyExpense,
@@ -138,6 +150,7 @@ function lastExplainFromAi(aiResp: {
     text: aiResp.text,
     facts: explanation?.facts ?? forecast?.facts,
     assumptions: explanation?.assumptions ?? forecast?.assumptions,
+    traceSteps: trace?.steps,
   };
 }
 
@@ -162,7 +175,12 @@ export async function registerAgentRoutes(app: FastifyInstance) {
       }
 
       const proactive = await aiProvider.proactiveOpen({
-        clientId, sessionId: created.id, history: [], pendingDocumentId: null, pendingAction: null,
+        clientId,
+        sessionId: created.id,
+        history: [],
+        pendingDocumentId: null,
+        pendingAction: null,
+        authToken: bearerToken(request),
       });
       const messages = await tx.insert(agentMessages).values({
         sessionId: created.id,
@@ -365,7 +383,36 @@ export async function registerAgentRoutes(app: FastifyInstance) {
       }
 
       // Text "Да" confirms a pending draft (before OTP), same as the confirm button.
+      // Variant A: CONFIRM_TEXT_ENABLED=false → button-only.
       if (session.pendingDocumentId && session.status !== 'awaiting_otp' && isConfirmText(text)) {
+        if (!config.CONFIRM_TEXT_ENABLED) {
+          const [assistantMsg] = await db.insert(agentMessages).values({
+            sessionId: id,
+            role: 'assistant',
+            text:
+              'Текстовое подтверждение отключено. Нажмите кнопку «Перейти к подписанию» в карточке платежа.',
+            blocks: [
+              {
+                type: 'actions',
+                title: 'Подтверждение',
+                buttons: [
+                  { id: 'confirm', label: 'Перейти к подписанию', style: 'primary', action: { type: 'confirm' } },
+                  { id: 'cancel', label: 'Отмена', style: 'danger', action: { type: 'cancel' } },
+                ],
+              },
+            ] as AgentUiBlock[],
+          }).returning();
+          await writeAudit({
+            clientId: request.clientId,
+            action: 'agent.confirm_rejected_text',
+            objectType: 'session',
+            objectId: id,
+            result: 'blocked',
+            requestId: request.id,
+            meta: { reason: 'CONFIRM_TEXT_ENABLED=false' },
+          });
+          return reply.send(msgToDto(assistantMsg!));
+        }
         const confirmMsg = await confirmPendingPayment({
           sessionId: id,
           clientId: request.clientId,
@@ -413,6 +460,7 @@ export async function registerAgentRoutes(app: FastifyInstance) {
         history,
         pendingDocumentId: session.pendingDocumentId,
         pendingAction: session.pendingAction,
+        authToken: bearerToken(request),
       };
 
       const aiResp = faultQuery === undefined && isActionRecall(text)
@@ -420,6 +468,9 @@ export async function registerAgentRoutes(app: FastifyInstance) {
         : await aiProvider.respond(aiCtx, faultQuery ?? text);
       if (aiResp.bankFailure) {
         request.log.warn({ code: 'UPSTREAM_ERROR', ...aiResp.bankFailure }, 'Agent bank operation failed');
+      }
+      if (aiResp.bankHttpCalls?.length) {
+        request.log.info({ bankHttpCalls: aiResp.bankHttpCalls }, 'Agent bank HTTP chain');
       }
 
 
@@ -435,11 +486,11 @@ export async function registerAgentRoutes(app: FastifyInstance) {
         .returning();
 
       if (aiResp.intent !== 'explain' && aiResp.intent !== 'action_memory') {
-        await db.update(agentSessions).set({
-          pendingAction: aiResp.pendingAction,
-          pendingDocumentId: aiResp.pendingDocumentId,
-          lastExplain: aiResp.preserveLastResult ? undefined : lastExplainFromAi(aiResp),
-        }).where(and(eq(agentSessions.id, id), eq(agentSessions.status, 'active')));
+        await applyAiPendingState({
+          sessionId: id,
+          clientId: request.clientId,
+          aiResp,
+        });
       }
 
       await writeAudit({
@@ -593,6 +644,7 @@ export async function registerAgentRoutes(app: FastifyInstance) {
         status: 'active',
         pendingDocumentId: null,
         pendingAction: null,
+        pendingConfirmation: null,
         lastExplain: {
           steps: [
             'Пользователь подтвердил платёж',
@@ -751,6 +803,7 @@ export async function registerAgentRoutes(app: FastifyInstance) {
         history,
         pendingDocumentId: session.pendingDocumentId,
         pendingAction: session.pendingAction,
+        authToken: bearerToken(request),
       };
 
       const aiResp = isActionRecall(echoText)
@@ -758,6 +811,9 @@ export async function registerAgentRoutes(app: FastifyInstance) {
         : await aiProvider.respond(aiCtx, echoText);
       if (aiResp.bankFailure) {
         request.log.warn({ code: 'UPSTREAM_ERROR', ...aiResp.bankFailure }, 'Agent bank operation failed');
+      }
+      if (aiResp.bankHttpCalls?.length) {
+        request.log.info({ bankHttpCalls: aiResp.bankHttpCalls }, 'Agent bank HTTP chain');
       }
 
 
@@ -772,11 +828,11 @@ export async function registerAgentRoutes(app: FastifyInstance) {
         .returning();
 
       if (aiResp.intent !== 'explain' && aiResp.intent !== 'action_memory') {
-        await db.update(agentSessions).set({
-          pendingAction: aiResp.pendingAction,
-          pendingDocumentId: aiResp.pendingDocumentId,
-          lastExplain: aiResp.preserveLastResult ? undefined : lastExplainFromAi(aiResp),
-        }).where(and(eq(agentSessions.id, id), eq(agentSessions.status, 'active')));
+        await applyAiPendingState({
+          sessionId: id,
+          clientId: request.clientId,
+          aiResp,
+        });
       }
 
       await writeAudit({
@@ -803,23 +859,29 @@ export async function registerAgentRoutes(app: FastifyInstance) {
 
       const explain = session.lastExplain as {
         steps?: string[];
-        facts?: string[];
+        facts?: AgentUiBlock extends { type: 'explain'; facts: infer F } ? F : never;
         assumptions?: string[];
         text?: string;
+        traceSteps?: Extract<AgentUiBlock, { type: 'trace' }>['steps'];
       } | null;
 
-      const block: AgentUiBlock = {
+      const blocks: AgentUiBlock[] = [];
+      if (explain?.traceSteps?.length) {
+        blocks.push({ type: 'trace', title: 'Ход агента', steps: explain.traceSteps });
+      }
+      blocks.push({
         type: 'explain',
         steps: explain?.steps?.length
           ? explain.steps
           : ['Нет данных об объяснении для этой сессии'],
         facts: explain?.facts ?? [],
         assumptions: explain?.assumptions ?? [],
-      };
+      });
 
       return reply.send({
         sessionId: id,
-        explain: block,
+        explain: blocks.find((block) => block.type === 'explain')!,
+        blocks,
       });
     },
   );
@@ -866,6 +928,52 @@ function isConfirmText(text: string): boolean {
   return /^(да|подтверждаю|подтвердить|отправляй|отправь|yes|ok|ок)$/u.test(t);
 }
 
+async function applyAiPendingState(params: {
+  sessionId: string;
+  clientId: number;
+  aiResp: {
+    pendingAction?: string;
+    pendingDocumentId?: number | null;
+    preserveLastResult?: boolean;
+    monthlyExpense?: number;
+    monthlyStart?: string;
+    riskExplanation?: string;
+    rehearsal?: { amount: number; date: string; title?: string };
+    text?: string;
+    intent?: string;
+    explainSteps?: string[];
+    includeInflows?: boolean;
+    blocks: AgentUiBlock[];
+  };
+}) {
+  const { sessionId, clientId, aiResp } = params;
+  let pendingConfirmation: PendingConfirmation | null | undefined;
+  if (aiResp.pendingDocumentId) {
+    const [doc] = await db
+      .select()
+      .from(documents)
+      .where(and(eq(documents.id, aiResp.pendingDocumentId), eq(documents.clientId, clientId)))
+      .limit(1);
+    if (doc) {
+      pendingConfirmation = createPendingConfirmation({
+        documentId: doc.id,
+        attributes: (doc.attributes as { enumName: string; value: string }[]) ?? [],
+        sessionId,
+        clientId,
+      });
+    }
+  } else if (aiResp.pendingDocumentId === null) {
+    pendingConfirmation = null;
+  }
+
+  await db.update(agentSessions).set({
+    pendingAction: aiResp.pendingAction,
+    pendingDocumentId: aiResp.pendingDocumentId,
+    ...(pendingConfirmation !== undefined ? { pendingConfirmation } : {}),
+    lastExplain: aiResp.preserveLastResult ? undefined : lastExplainFromAi(aiResp),
+  }).where(and(eq(agentSessions.id, sessionId), eq(agentSessions.status, 'active')));
+}
+
 async function confirmPendingPayment(params: {
   sessionId: string;
   clientId: number;
@@ -908,9 +1016,70 @@ async function confirmPendingPayment(params: {
     );
   }
 
-  await db.update(agentSessions)
-    .set({ status: 'awaiting_otp' })
-    .where(and(eq(agentSessions.id, sessionId), eq(agentSessions.status, 'active')));
+  const pending = session.pendingConfirmation as PendingConfirmation | null;
+  const gate = evaluatePendingConfirmation({
+    pending: pending ?? createPendingConfirmation({
+      documentId: session.pendingDocumentId,
+      attributes: (docRows[0].attributes as { enumName: string; value: string }[]) ?? [],
+      sessionId,
+      clientId,
+    }),
+    documentId: session.pendingDocumentId,
+    attributes: (docRows[0].attributes as { enumName: string; value: string }[]) ?? [],
+  });
+
+  // Legacy sessions without pendingConfirmation: synthesize from current attrs (first confirm seeds hash).
+  if (!pending && gate.ok) {
+    // fall through
+  } else if (!gate.ok) {
+    await writeAudit({
+      clientId,
+      action: 'agent.confirm_rejected_stale',
+      objectType: 'session',
+      objectId: sessionId,
+      result: 'blocked',
+      requestId,
+      meta: { via, code: gate.code, pendingDocumentId: session.pendingDocumentId },
+    });
+    if (gate.code === 'EXPIRED') {
+      await db.update(agentSessions).set({
+        status: 'active',
+        pendingDocumentId: null,
+        pendingAction: null,
+        pendingConfirmation: { ...(pending ?? {}), state: 'expired' },
+      }).where(eq(agentSessions.id, sessionId));
+    }
+    throw new ApiError(
+      gate.code === 'EXPIRED' || gate.code === 'MISSING' ? 'BAD_REQUEST' : 'DOCUMENT_WRONG_STATUS',
+      gate.reason,
+    );
+  }
+
+  const updated = await db.update(agentSessions)
+    .set({
+      status: 'awaiting_otp',
+      pendingConfirmation: pending
+        ? { ...pending, state: 'accepted' }
+        : createPendingConfirmation({
+            documentId: session.pendingDocumentId,
+            attributes: (docRows[0].attributes as { enumName: string; value: string }[]) ?? [],
+            sessionId,
+            clientId,
+          }),
+    })
+    .where(and(eq(agentSessions.id, sessionId), eq(agentSessions.status, 'active')))
+    .returning({ id: agentSessions.id });
+
+  if (!updated[0]) {
+    // Lost race / double confirm — treat as already awaiting OTP.
+    const [confirmMsg] = await db.insert(agentMessages).values({
+      sessionId,
+      role: 'assistant',
+      text: 'Платёж уже подтверждён. Введите OTP-код (в DEMO_MODE: 000000).',
+      blocks: [{ type: 'otp_prompt', message: 'Введите одноразовый код из SMS' }] as AgentUiBlock[],
+    }).returning();
+    return confirmMsg!;
+  }
 
   const [confirmMsg] = await db.insert(agentMessages).values({
     sessionId,
@@ -931,6 +1100,7 @@ async function confirmPendingPayment(params: {
       actionId: actionId ?? null,
       pendingAction: session.pendingAction,
       pendingDocumentId: session.pendingDocumentId,
+      documentHash: gate.ok ? gate.pending.documentHash : null,
     },
   });
 
@@ -956,6 +1126,7 @@ async function cancelPendingPayment(params: {
     status: 'active',
     pendingDocumentId: null,
     pendingAction: null,
+    pendingConfirmation: null,
     lastExplain: {
       steps: [
         via === 'message'

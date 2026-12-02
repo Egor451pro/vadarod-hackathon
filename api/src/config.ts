@@ -18,6 +18,13 @@ const schema = z.object({
   AI_API_KEY: z.string().optional(),
   AI_MODEL: z.string().optional(),
   PORT: z.coerce.number().default(3000),
+  /** Loopback bank API for agent HTTP client (same Fastify process by default). */
+  BANK_BASE_URL: z.string().url().optional(),
+  /** Confirm policy B: text/voice «да» → awaiting_otp. Set false for variant A (button only). */
+  CONFIRM_TEXT_ENABLED: z
+    .string()
+    .default('true')
+    .transform((v) => v === 'true'),
   WEB_ORIGIN: z.string().optional(),
 });
 

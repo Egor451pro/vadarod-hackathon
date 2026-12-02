@@ -106,6 +106,8 @@ export const agentSessions = pgTable('agent_sessions', {
   status: text('status').notNull().default('active'),
   pendingDocumentId: integer('pending_document_id'),
   pendingAction: text('pending_action'),
+  /** Confirm gate: document hash + version + TTL (Phase C). */
+  pendingConfirmation: jsonb('pending_confirmation'),
   lastExplain: jsonb('last_explain'),
   /** DEMO_MODE jury faults: { api500?, searchEmpty?, slow? } */
   demoFaults: jsonb('demo_faults').notNull().default({}),

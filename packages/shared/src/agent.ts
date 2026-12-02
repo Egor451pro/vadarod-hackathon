@@ -24,6 +24,45 @@ export const agentUiButtonSchema = z.object({
 
 export type AgentUiButton = z.infer<typeof agentUiButtonSchema>;
 
+export const agentStepSchema = z.object({
+  id: z.string(),
+  kind: z.enum(["plan", "api", "guard", "check", "nlu"]),
+  title: z.string(),
+  summary: z.string(),
+  status: z.enum(["running", "done", "warn", "error"]),
+  ref: z.string().optional(),
+  requestId: z.string().optional(),
+  ms: z.number().optional(),
+  detail: z.string().optional(),
+  checks: z.array(z.object({ ok: z.boolean(), text: z.string() })).optional(),
+});
+
+export type AgentStep = z.infer<typeof agentStepSchema>;
+
+export const agentExplainFactSchema = z.union([
+  z.string(),
+  z.object({
+    text: z.string(),
+    ref: z.string().optional(),
+    requestId: z.string().optional(),
+  }),
+]);
+
+export type AgentExplainFact = z.infer<typeof agentExplainFactSchema>;
+
+export const agentExplanationSchema = z.object({
+  summary: z.string(),
+  facts: z.array(agentExplainFactSchema),
+  steps: z.array(agentStepSchema),
+  formula: z.string().optional(),
+  assumptions: z.array(z.string()),
+  gaps: z.array(z.string()).default([]),
+  decision: z.string().optional(),
+  next: z.array(z.string()).optional(),
+});
+
+export type AgentExplanation = z.infer<typeof agentExplanationSchema>;
+
 export const cashflowEventSchema = z.object({
   type: z.enum(["inflow", "outflow", "rehearsal"]),
   amount: z.string(),
@@ -126,8 +165,13 @@ export const agentUiBlockSchema = z.discriminatedUnion("type", [
   z.object({
     type: z.literal("explain"),
     steps: z.array(z.string()),
-    facts: z.array(z.string()),
+    facts: z.array(agentExplainFactSchema),
     assumptions: z.array(z.string()),
+  }),
+  z.object({
+    type: z.literal("trace"),
+    title: z.string().optional(),
+    steps: z.array(agentStepSchema),
   }),
   z.object({
     type: z.literal("counterparties"),

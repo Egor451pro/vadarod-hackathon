@@ -429,6 +429,10 @@ Slash `/bank-500 …` по-прежнему форсит 500 на один за�
 - Повтор `sign` / agent confirm+OTP защищены идемпотентностью (ключ + `clientId`).
 - Демо OTP **не заменяет** confirm: сначала «да» в чате, затем OTP `000000`
   (base64-обход убран). `DEMO_MODE=false` не ослабляет OTP.
+- **Confirm policy B** (см. [`docs/adr/001-http-bank-client.md`](docs/adr/001-http-bank-client.md)):
+  текстовое/голосовое «да» переводит сессию в `awaiting_otp`, но **подпись (`sign`)
+  только через OTP**. Флаг `CONFIRM_TEXT_ENABLED=false` отключает текстовое «да»
+  (variant A — только кнопка Confirm). Catch-up план: [`docs/PLAN-catch-up-vadarod_hack.md`](docs/PLAN-catch-up-vadarod_hack.md).
 - `/auth/demo` доступен только при `DEMO_MODE=true`.
 - Structured logging: пользователь, время, действие, объект, результат, `requestId`.
 - Демо «перевод выполнен» без confirm запрещено правилами хакатона — только draft + confirm.
@@ -499,6 +503,8 @@ Web: phone-shell главной «Рахунак» + FAB чата.
 | `VOICE_SERVICE_URL` | для голоса | Базовый URL внешнего STT/TTS (`/transcribe`, `/tts`) |
 | `VOICE_SERVICE_TOKEN` | нет | Bearer для voice upstream |
 | `PORT` | нет | Порт API, по умолчанию `3000` |
+| `BANK_BASE_URL` | нет | База HTTP-банка для агента; по умолчанию `http://127.0.0.1:$PORT` |
+| `CONFIRM_TEXT_ENABLED` | нет | `true` (B): текстовое «да» → OTP; `false` (A): только кнопка Confirm |
 | `WEB_ORIGIN` | нет | CORS для `web/` |
 
 Секреты не коммитятся. На сервере они задаются только в `.env` или в секретах окружения.

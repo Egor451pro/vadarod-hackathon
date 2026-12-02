@@ -964,11 +964,11 @@ export function ChatSheet({ token, loadingProfile = false, initialPrompt, autoSt
   function onExplain() {
     if (!token || !sessionId || blocked) return;
     void run("Готовим объяснение…", async () => {
-      const { explain } = await api.explainSession(token, sessionId);
+      const { explain, blocks } = await api.explainSession(token, sessionId);
       const message: AgentMessage = {
         id: crypto.randomUUID(),
         role: "assistant",
-        blocks: [explain],
+        blocks: blocks?.length ? blocks : [explain],
         createdAt: new Date().toISOString(),
       };
       setExplanations((current) => [...current, message]);
