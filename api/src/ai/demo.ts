@@ -50,6 +50,7 @@ export type Intent =
   | 'forecast'
   | 'runway'
   | 'cashflow'
+  | 'where_money'
   | 'explain'
   | 'clarify';
 
@@ -475,6 +476,9 @@ export class DemoAiProvider implements AiProvider {
               break;
             case 'cashflow':
               response = await this.handleCashflow(effectiveCtx, userMessage, steps);
+              break;
+            case 'where_money':
+              response = await this.handleWhereMoney(effectiveCtx, steps);
               break;
             case 'explain':
               response = this.handleExplain(effectiveCtx);
@@ -1723,8 +1727,9 @@ export class DemoAiProvider implements AiProvider {
     if (!unique.length) return { text: 'Для календаря нужен остаток на счёте в BYN.', blocks: [], intent: 'cashflow' };
     const ibans = new Set(unique.map(a => a.iban));
     const today = minskIsoDay(new Date());
-    const openingBalance = unique.reduce((s, a) => s + parseFloat(a.balance), 0);
-    steps.push(`Стартовый баланс: ${openingBalance.toFixed(2)} BYN`);
+    const openingKop = unique.reduce((s, a) => s + toKop(a.balance), 0);
+    const openingBalance = openingKop / 100;
+    steps.push(`Стартовый баланс: ${fromKop(openingKop)} BYN`);
 
     const [outflows, inflows] = await Promise.all([
       this.source().getScheduledPayments(ctx.clientId),
@@ -1734,13 +1739,13 @@ export class DemoAiProvider implements AiProvider {
     const events = [
       ...inflows.filter(row => ibans.has(row.account) && row.date >= today).map((row) => ({
         date: row.date,
-        amount: parseFloat(row.amount) || 0,
+        amount: toKop(row.amount) / 100,
         title: `${row.counterpartyName}: ${row.purpose}`,
         type: 'inflow' as const,
       })),
       ...outflows.filter(row => ibans.has(row.account) && row.date >= today).map((row) => ({
         date: row.date,
-        amount: parseFloat(row.amount) || 0,
+        amount: toKop(row.amount) / 100,
         title: `${row.counterpartyName}: ${row.purpose}`,
         type: 'outflow' as const,
       })),
@@ -1821,6 +1826,93 @@ export class DemoAiProvider implements AiProvider {
       intent: 'cashflow',
       rehearsal: rehearsal ?? undefined,
       riskExplanation: riskDay && `${riskDay.date}. В начале дня ${riskDay.opening} BYN. ${movements?.join('. ') || 'Движений по счёту нет'}. Остаток ${riskDay.closing} BYN.`,
+      explainSteps: steps,
+    };
+  }
+
+  private async handleWhereMoney(ctx: AiContext, steps: string[]): Promise<AiResponse> {
+    steps.push('Поиск платежей в рабочих статусах (черновик / на подписи / принят / отказ)');
+    const rows = await this.callBank(ctx, 'GET /api/v1/clients/{id}/documents', () =>
+      this.source().getDocuments(ctx.clientId, { limit: 80 }),
+    );
+    const interesting = new Set([0, 17010, 17015, 17020, 17041, 17060]);
+    const tracked = rows
+      .filter((doc) => interesting.has(doc.statusId))
+      .slice(0, 12);
+
+    if (!tracked.length) {
+      return {
+        text: 'Сейчас нет платежей в рабочих статусах — исполненные и отменённые не резервируют средства.',
+        blocks: withWhyButton([{
+          type: 'explain',
+          steps,
+          facts: ['Просмотрены документы клиента через /api/v1'],
+          assumptions: ['«Где деньги» смотрит статусы 0/17010/17015/17020/17041/17060'],
+        }]),
+        intent: 'where_money',
+        explainSteps: steps,
+      };
+    }
+
+    const statusLabel: Record<number, string> = {
+      0: 'Черновик',
+      17010: 'Готов к подписанию',
+      17015: 'На подписи',
+      17020: 'Принят банком',
+      17041: 'Исполнен',
+      17060: 'Отвергнут',
+    };
+    const reserved = new Set([17010, 17015, 17020]);
+    const items = tracked.map((doc) => {
+      const amount = getAttr(doc.attributes, 'COMMON_COLUMNS_AMOUNT');
+      const cp = getAttr(doc.attributes, 'COMMON_COLUMNS_CONTRAGENT');
+      const hold = reserved.has(doc.statusId) ? 'резерв/в обработке' : 'не резервирует';
+      return {
+        id: doc.id,
+        date: getAttr(doc.attributes, 'COMMON_COLUMNS_DOC_DATE') || undefined,
+        amount: amount || undefined,
+        counterparty: cp || undefined,
+        purpose: `${statusLabel[doc.statusId] ?? doc.statusName} · ${hold}`,
+        source: `doc #${doc.id}`,
+      };
+    });
+    steps.push(`Найдено документов: ${items.length}`);
+    const facts = items.slice(0, 5).map((item) =>
+      `#${item.id}: ${item.purpose}${item.amount ? `, ${item.amount} BYN` : ''}${item.counterparty ? ` → ${item.counterparty}` : ''}`,
+    );
+    return {
+      text: `Вот где сейчас деньги по платежам: ${items.length} документ(ов) в рабочих статусах. Резерв отмечен у «готов / на подписи / принят».`,
+      blocks: withWhyButton([
+        { type: 'operations', title: 'Где мои деньги', items },
+        {
+          type: 'explain',
+          steps,
+          facts,
+          assumptions: [
+            'Таймлайн: черновик → готов к подписанию → OTP/подпись → принят банком → исполнен.',
+            'Отозвать можно до подписи (Отмена в чате); повторить — фразой «повтори платёж».',
+          ],
+        },
+        {
+          type: 'actions',
+          title: 'Что дальше?',
+          buttons: [
+            {
+              id: 'message:Повтори последний платёж',
+              label: 'Повторить платёж',
+              style: 'primary',
+              action: { type: 'message', text: 'Повтори последний платёж' },
+            },
+            {
+              id: 'message:Покажи все операции',
+              label: 'Все операции',
+              style: 'secondary',
+              action: { type: 'message', text: 'Покажи все операции' },
+            },
+          ],
+        },
+      ]),
+      intent: 'where_money',
       explainSteps: steps,
     };
   }

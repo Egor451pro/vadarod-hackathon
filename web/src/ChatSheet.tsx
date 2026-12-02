@@ -76,6 +76,7 @@ type Props = {
 };
 
 const QUICK_PROMPTS = [
+  "Где мои деньги?",
   "Проверь счёт МотоДетали (рентген)",
   "Закрой аренду, ФСЗН и МотоДеталь, оставь 5000 BYN",
   "План спасения кассового разрыва",
@@ -1200,6 +1201,36 @@ export function ChatSheet({ token, loadingProfile = false, initialPrompt, autoSt
                   }}
                 >
                   Безопасная память ассистента
+                </button>
+                <button
+                  type="button"
+                  className="secondary full-btn"
+                  disabled={!token || blocked}
+                  onClick={() => {
+                    if (!token) return;
+                    setVoiceSettingsOpen(false);
+                    void run("Загружаем журнал…", async () => {
+                      const rows = await api.fetchAudit(token, 25);
+                      const lines = rows.length
+                        ? rows.map((row) => {
+                          const when = row.createdAt ? new Date(row.createdAt).toLocaleString("ru-BY") : "—";
+                          return `• ${when} · ${row.action} · ${row.result ?? "—"} · ${row.objectId ?? ""}`;
+                        })
+                        : ["Пока нет событий аудита для этого клиента."];
+                      setLocalMessages((current) => [
+                        ...current,
+                        {
+                          id: crypto.randomUUID(),
+                          role: "assistant",
+                          text: "Журнал действий (без секретов)",
+                          blocks: [{ type: "text", text: lines.join("\n") }],
+                          createdAt: new Date().toISOString(),
+                        },
+                      ]);
+                    });
+                  }}
+                >
+                  Журнал аудита
                 </button>
               </div>
             </section>

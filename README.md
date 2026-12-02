@@ -161,27 +161,28 @@ API на Fastify, веб-клиент на React. Синтетические м�
 
 ```
 ┌──────────────────────────────────────────────────┐
-│ web/  — заглушка «Рахунак» + generative UI chat  │
-│ home stub · client switcher · FAB → agent chat   │
+│ web/  — «Рахунак» + generative UI chat           │
+│ FAB → agent · trace · confirm/OTP · журнал       │
 └────────────────────────┬─────────────────────────┘
                          │ HTTPS, JWT
 ┌────────────────────────▼─────────────────────────┐
-│ API (Fastify 5)                                  │
-│ auth · sessions · chat/agent · confirm · explain │
-│ audit · bank mock modules                        │
-│ confirmation gate: sign только после «да»        │
+│ API agent (Fastify)                              │
+│ sessions · DemoAiProvider · confirm B + OTP      │
+│ HttpBankClient → loopback BANK_BASE_URL          │
 └───────────┬──────────────────────────┬───────────┘
-            │ SQL (Drizzle)            │ tools / LLM
+            │ HTTP /api/v1             │ SQL
 ┌───────────▼──────────┐    ┌──────────▼───────────┐
-│ PostgreSQL 16        │    │ AI provider adapter  │
-│ bank_* · sessions    │    │ (защищённый контур)  │
-│ agent_runs · audit   │    └──────────────────────┘
-│ scheduled_payments   │
-│ scheduled_inflows    │
-└──────────────────────┘
+│ Bank routes /api/v1  │    │ PostgreSQL           │
+│ X-Request-ID · idem  │    │ documents · audit    │
+│ IBAN/UNP guards      │    │ pending_confirmation │
+└──────────────────────┘    └──────────────────────┘
 
-        @vadarod/shared — типы, zod-схемы, статусы, money, ошибки
+        @vadarod/shared — типы, zod-схемы, статусы, money (kop), ошибки
 ```
+
+Catch-up: [`docs/PLAN-catch-up-vadarod_hack.md`](docs/PLAN-catch-up-vadarod_hack.md) ·
+ADR: [`docs/adr/001-http-bank-client.md`](docs/adr/001-http-bank-client.md) ·
+сид: [`docs/QUALITY.md`](docs/QUALITY.md).
 
 Bank mock живёт **в том же Fastify** отдельным модулем. Агент ходит в него через
 внутренние tool-вызовы с контрактом `/api/v1/...` из материалов хакатона, чтобы
@@ -592,9 +593,15 @@ Seed идемпотентен (фиксированные id), повторны�
 3. «Покажи расходы» → текст + **диаграммы** + таблица операций.
 4. «Покажи календарь кэша» → лента дней; сдвинуть сумму/дату в репетиции →
    **Пересчитать** → подсветка риск-дня и текст вида «N декабря останется … BYN».
-5. «Повтори последний платёж» → черновик → кнопки **Да / Отмена** → OTP `000000`
-   → статус `Принят банком` → `Исполнен`.
-6. Кнопка **«Почему?»** → факты vs допущения.
+5. «Повтори последний платёж» → черновик → блок **Ход агента** (HTTP `/api/v1`) →
+   **Да / Отмена** → OTP `000000` → `Принят банком` → `Исполнен`.
+6. «Переведи 10 ООО Бета» → отказ **INVALID_IBAN** (см. [`docs/QUALITY.md`](docs/QUALITY.md)).
+7. «Где мои деньги?» → статусы / резерв по документам.
+8. Кнопка **«Почему?»** → факты с `ref` на `/api/v1` + допущения.
+9. Настройки чата → **Журнал аудита** (confirm / otp без секретов).
+
+Чем сильнее мы: Рахунак + generative UI + голос + OTP + Break-me.  
+Что догнали: реальный HTTP bank chain, trace, confirm hash/TTL, kop-математика, IBAN guard.
 
 Голос на демо: `BrowserVoice` при наличии токена и `VOICE_SERVICE_URL`; иначе `DemoVoice`.
 Удерживайте микрофон в чате, говорите и отпустите, чтобы отправить фразу. Короткое нажатие

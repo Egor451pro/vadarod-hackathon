@@ -125,6 +125,9 @@ export function detectIntent(text: string): Intent {
   if (/расход|потра[тч]|трат|сколько.*(?:заплатил|списал)|по контрагент|диаграмм|статистик/u.test(t)) return 'expenses';
   if (/баланс|остаток|сколько.*(на счет|на счёт|денег|средств)/.test(t)) return 'balance';
   if (/почему|объясни|как так|откуда|источник|как (?:это |ты )?(?:посчита|рассчита)/.test(t)) return 'explain';
+  if (/где\s+(?:мои\s+)?деньг|куда\s+(?:ушл|дела|делись)|статус\s+(?:плат|перевод)|что\s+с\s+плат[её]ж/u.test(t)) {
+    return 'where_money';
+  }
 
   if (/^(?:повтори|повторить)\s+(?:ответ|расч[её]т|фразу|объяснение)(?!\p{L})/iu.test(t)) return 'explain';
   // Repeat / “as last time” before vague «как» explain/clarify paths.

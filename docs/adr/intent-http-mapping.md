@@ -10,6 +10,7 @@ Confirm policy: **B** (see [001-http-bank-client.md](001-http-bank-client.md)).
 | `create_payment` | `GET /counterparties` → `GET /accounts/.../balance` → `POST /documents` → `PATCH .../documents/{id}` (attrs + 17010) | Then UI confirm → OTP → sign |
 | `repeat_payment` | `GET /documents` (or by id) → counterparties/balance as needed → `POST /documents` → `PATCH` | Same draft lifecycle |
 | `forecast` / `runway` / `cashflow` | balance + documents; scheduled in/out **Drizzle fallback** until routes exist | Phase A keeps fallback |
+| `where_money` | `GET /clients/{id}/documents` | Timeline by status; reserve flags locally |
 | `explain` | no bank write; uses `lastResult` / prior steps | Phase B adds `ref`/`requestId` |
 | Confirm (B) | agent session only → `awaiting_otp` | Not a bank money move |
 | OTP / sign | `POST /clients/{id}/documents/{documentId}/sign` | Requires agent gate + OTP |

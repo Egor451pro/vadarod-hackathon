@@ -165,3 +165,21 @@ export async function putDemoFaults(token: string, id: string, demoFaults: DemoF
     }),
   );
 }
+
+export type AuditEvent = {
+  id: number | string;
+  action: string;
+  objectType?: string | null;
+  objectId?: string | null;
+  result?: string | null;
+  requestId?: string | null;
+  createdAt?: string | null;
+};
+
+export async function fetchAudit(token: string, limit = 30) {
+  return parse<AuditEvent[]>(
+    await backendFetch(`/agent/audit?limit=${limit}`, {
+      headers: { authorization: `Bearer ${token}` },
+    }),
+  );
+}

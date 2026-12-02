@@ -62,6 +62,8 @@ test('reads common spoken amounts as complete BYN values', () => {
 test('jury quick prompts map to forecast, repeat, and cashflow', () => {
   assert.equal(detectIntent('Прогноз баланса на 14 дней'), 'forecast');
   assert.equal(detectIntent('Как в прошлый раз, но +10%'), 'repeat_payment');
+  assert.equal(detectIntent('Где мои деньги?'), 'where_money');
+  assert.equal(detectIntent('Куда ушли деньги по платежам'), 'where_money');
   assert.equal(detectIntent('а если 500'), 'cashflow');
   assert.equal(detectIntent('а если 500?'), 'cashflow');
   assert.equal(detectIntent('Покажи календарь кэша'), 'cashflow');
