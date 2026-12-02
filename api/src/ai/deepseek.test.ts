@@ -90,6 +90,27 @@ test('classifies a request using the DeepSeek response', async () => {
   assert.equal(await classifyIntent('test-key', 'Повтори платёж', [], mockFetch), 'repeat_payment');
 });
 
+test('classifyIntent sends only current utterance — no banking history IBAN', async () => {
+  const history = [
+    { role: 'assistant' as const, text: 'Остаток 900.00 BYN на BY02BPSB30121962750139330000' },
+    { role: 'user' as const, text: 'Повтори' },
+  ];
+  const mockFetch: typeof fetch = async (_url, options) => {
+    const body = JSON.parse(String(options?.body));
+    const joined = JSON.stringify(body.messages);
+    assert.equal(body.messages.filter((m: { role: string }) => m.role === 'user').length, 1);
+    assert.equal(body.messages.at(-1)?.content, 'Повтори последний платёж');
+    assert.doesNotMatch(joined, /BY02BPSB|900\.00/);
+    return new Response(JSON.stringify({
+      choices: [{ message: { content: '{"intent":"repeat_payment"}' } }],
+    }), { status: 200 });
+  };
+  assert.equal(
+    await classifyIntent('test-key', 'Повтори последний платёж', history, mockFetch),
+    'repeat_payment',
+  );
+});
+
 test('rejects unknown intent and provider errors', async () => {
   const mockFetch: typeof fetch = async () => new Response(JSON.stringify({
     choices: [{ message: { content: '{"intent":"sign"}' } }],

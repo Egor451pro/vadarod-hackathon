@@ -17,6 +17,7 @@ async function opFetch(path: string, token: string, init?: RequestInit) {
 
 export function OperatorPanel() {
   const [token, setToken] = useState(() => localStorage.getItem("operatorToken") ?? "");
+  const [clientId, setClientId] = useState("2000000020");
   const [log, setLog] = useState<string>("");
   const [busy, setBusy] = useState(false);
 
@@ -45,6 +46,14 @@ export function OperatorPanel() {
           style={{ display: "block", width: "100%", marginTop: 4 }}
         />
       </label>
+      <label style={{ display: "block", marginTop: 12 }}>
+        Demo client id
+        <input
+          value={clientId}
+          onChange={(e) => setClientId(e.target.value)}
+          style={{ display: "block", width: "100%", marginTop: 4 }}
+        />
+      </label>
       <div style={{ display: "flex", flexWrap: "wrap", gap: 8, marginTop: 16 }}>
         <button type="button" disabled={busy} onClick={() => void run("health", () => opFetch("/operator/health", token))}>
           Health
@@ -61,6 +70,46 @@ export function OperatorPanel() {
           }))}
         >
           Fail-next 500
+        </button>
+        <button
+          type="button"
+          disabled={busy || !token}
+          onClick={() => void run("fail-next 502", () => opFetch("/operator/fail-next", token, {
+            method: "POST",
+            body: JSON.stringify({ status: 502, count: 1 }),
+          }))}
+        >
+          Fail-next 502
+        </button>
+        <button
+          type="button"
+          disabled={busy || !token}
+          onClick={() => void run("AI stop", () => opFetch("/operator/ai-stop", token, {
+            method: "POST",
+            body: JSON.stringify({ stopped: true }),
+          }))}
+        >
+          AI stop
+        </button>
+        <button
+          type="button"
+          disabled={busy || !token}
+          onClick={() => void run("AI resume", () => opFetch("/operator/ai-stop", token, {
+            method: "POST",
+            body: JSON.stringify({ stopped: false }),
+          }))}
+        >
+          AI resume
+        </button>
+        <button
+          type="button"
+          disabled={busy || !token}
+          onClick={() => void run("client", () => opFetch("/operator/client", token, {
+            method: "POST",
+            body: JSON.stringify({ clientId: Number(clientId) || null }),
+          }))}
+        >
+          Switch client
         </button>
         <button
           type="button"

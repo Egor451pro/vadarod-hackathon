@@ -291,7 +291,7 @@ export class DemoAiProvider implements AiProvider {
       this.source().getAccounts(ctx.clientId),
     );
     const unique = deduplicateAccounts(accs).filter(a => a.currencyAlpha === 'BYN');
-    const balance = unique.reduce((s, a) => s + toKop(a.balance), 0) / 100;
+    const balanceKop = unique.reduce((s, a) => s + toKop(a.balance), 0);
 
     const [plan, cps] = await Promise.all([
       this.source().getScheduledPayments(ctx.clientId),
@@ -303,8 +303,10 @@ export class DemoAiProvider implements AiProvider {
     const today = minskIsoDay(new Date());
     const accounts = new Set(unique.map(a => a.iban));
     const scheduled = plan.filter(p => accounts.has(p.account) && p.date >= today);
-    const totalPlanned = scheduled.reduce((s, p) => s + toKop(p.amount), 0) / 100;
-    const projected = balance - totalPlanned;
+    const totalPlannedKop = scheduled.reduce((s, p) => s + toKop(p.amount), 0);
+    const projectedKop = balanceKop - totalPlannedKop;
+    const balance = Number(fromKop(balanceKop)); // display majors from kop once
+    const projected = Number(fromKop(projectedKop));
     const upcoming = [...scheduled].sort((a, b) => a.date.localeCompare(b.date))[0];
     const largeUpcoming = scheduled
       .filter((p) => toKop(p.amount) >= 500_000)
@@ -540,11 +542,11 @@ export class DemoAiProvider implements AiProvider {
 
     const unique = deduplicateAccounts(accs);
     steps.push(`Найдено счетов: ${unique.length}`);
-    const totals = new Map<string, number>();
+    const totalsKop = new Map<string, number>();
     for (const account of unique) {
-      totals.set(account.currencyAlpha, (totals.get(account.currencyAlpha) ?? 0) + toKop(account.balance) / 100);
+      totalsKop.set(account.currencyAlpha, (totalsKop.get(account.currencyAlpha) ?? 0) + toKop(account.balance));
     }
-    const balanceText = [...totals].map(([currency, value]) => currency === 'BYN' ? formatByn(value) : `${value.toLocaleString('ru-BY')} ${currency}`).join(', ');
+    const balanceText = [...totalsKop].map(([currency, kop]) => currency === 'BYN' ? formatByn(fromKop(kop)) : `${fromKop(kop)} ${currency}`).join(', ');
     const asOf = formatMinskDateTime(new Date());
     steps.push(`Снимок остатков на ${asOf}`);
 
@@ -565,6 +567,7 @@ export class DemoAiProvider implements AiProvider {
       unit: unique[0]!.currencyAlpha,
       series: unique.map((a) => ({
         label: a.iban.slice(-4),
+        // chart UI: major units for renderer (business math stays in kop above)
         value: toKop(a.balance) / 100,
       })),
     };
@@ -573,7 +576,7 @@ export class DemoAiProvider implements AiProvider {
       text:
         `Последний известный остаток по счетам — ${balanceText}. Данные на ${asOf}. ` +
         'Ниже остаток по каждому счёту.',
-      blocks: totals.size === 1 ? [block, chart] : [block],
+      blocks: totalsKop.size === 1 ? [block, chart] : [block],
       intent: 'balance',
       explainSteps: steps,
     };
@@ -738,15 +741,16 @@ export class DemoAiProvider implements AiProvider {
       source: 'bank.mock/documents',
     }));
 
-    const byCp = new Map<string, number>();
+    const byCpKop = new Map<string, number>();
     for (const item of items) {
       const key = item.counterparty || 'Прочее';
-      byCp.set(key, (byCp.get(key) ?? 0) + toKop(item.amount ?? '0') / 100);
+      byCpKop.set(key, (byCpKop.get(key) ?? 0) + toKop(item.amount ?? '0'));
     }
-    const chartSeries = [...byCp.entries()]
+    // chart UI: major units for renderer
+    const chartSeries = [...byCpKop.entries()]
       .sort((a, b) => b[1] - a[1])
       .slice(0, 6)
-      .map(([label, value]) => ({ label: label.slice(0, 18), value }));
+      .map(([label, kop]) => ({ label: label.slice(0, 18), value: Number(fromKop(kop)) }));
 
     const blocks: AgentUiBlock[] = [
       { type: 'operations', title: 'Найденные операции', items },
@@ -836,31 +840,33 @@ export class DemoAiProvider implements AiProvider {
       source: 'bank.mock/documents',
     }));
 
-    const byCp = new Map<string, number>();
-    const byDay = new Map<string, number>();
+    const byCpKop = new Map<string, number>();
+    const byDayKop = new Map<string, number>();
     for (const item of items) {
       const cp = item.counterparty || 'Прочее';
-      const rub = toKop(item.amount ?? '0') / 100;
-      byCp.set(cp, (byCp.get(cp) ?? 0) + rub);
+      const kop = toKop(item.amount ?? '0');
+      byCpKop.set(cp, (byCpKop.get(cp) ?? 0) + kop);
       const day = docDateToIso(item.date);
       if (!day) continue;
-      byDay.set(day, (byDay.get(day) ?? 0) + rub);
+      byDayKop.set(day, (byDayKop.get(day) ?? 0) + kop);
     }
 
-    const cpSeries = [...byCp.entries()]
+    // chart UI: major units for renderer
+    const cpSeries = [...byCpKop.entries()]
       .sort((a, b) => b[1] - a[1])
       .slice(0, 6)
-      .map(([label, value]) => ({ label: label.slice(0, 16), value }));
-    const daySeries = [...byDay.entries()]
+      .map(([label, kop]) => ({ label: label.slice(0, 16), value: Number(fromKop(kop)) }));
+    const daySeries = [...byDayKop.entries()]
       .sort(([a], [b]) => a.localeCompare(b))
       .slice(-8)
-      .map(([label, value]) => ({ label, value }));
+      .map(([label, kop]) => ({ label, value: Number(fromKop(kop)) }));
 
-    steps.push(`Контрагентов: ${byCp.size}, дней в выборке: ${byDay.size}`);
+    steps.push(`Контрагентов: ${byCpKop.size}, дней в выборке: ${byDayKop.size}`);
+    const expensesTotalKop = [...byCpKop.values()].reduce((sum, amount) => sum + amount, 0);
 
     return {
       text:
-        `Расходы${scope} — ${formatByn([...byCp.values()].reduce((sum, amount) => sum + amount, 0))}. В выборке операций: ${items.length}. Сверху — топ контрагентов и динамика по дням, ниже — сами платежи. ` +
+        `Расходы${scope} — ${formatByn(fromKop(expensesTotalKop))}. В выборке операций: ${items.length}. Сверху — топ контрагентов и динамика по дням, ниже — сами платежи. ` +
         'Отсюда удобно повторить последний платёж или перейти к прогнозу остатка.',
       blocks: withWhyButton([
         {
@@ -1583,8 +1589,10 @@ export class DemoAiProvider implements AiProvider {
     if (!accounts.length) {
       return { text: 'Не вижу доступного остатка на счетах в BYN, поэтому не могу оценить, на сколько хватит денег.', blocks: [], intent: 'runway' };
     }
-    const opening = accounts.reduce((total, { balance }) => total + toKop(balance), 0) / 100;
-    if (opening <= 0 && !includeInflows) {
+    const openingKop = accounts.reduce((total, { balance }) => total + toKop(balance), 0);
+    // runway engine takes major units; derived from kop once
+    const opening = Number(fromKop(openingKop));
+    if (openingKop <= 0 && !includeInflows) {
       return { text: 'На счетах в BYN сейчас нет положительного общего остатка. Без поступлений денег на расходы уже не хватит.', blocks: [], intent: 'runway' };
     }
     const accountNumbers = new Set(accounts.map(({ iban }) => iban));
@@ -1598,14 +1606,16 @@ export class DemoAiProvider implements AiProvider {
       const account = getAttr(attributes, 'COMMON_COLUMNS_CUSTOMER_ACCOUNT');
       const execution = getAttr(attributes, 'COMMON_COLUMNS_DATE_EXECUTION').slice(0, 10);
       const date = docDateToIso(execution) ?? docDateToIso(getAttr(attributes, 'COMMON_COLUMNS_DOC_DATE'));
-      const amount = toKop(getAttr(attributes, 'COMMON_COLUMNS_AMOUNT')) / 100;
+      // runway engine majors from kop
+      const amount = Number(fromKop(toKop(getAttr(attributes, 'COMMON_COLUMNS_AMOUNT'))));
       return date && (currency ? currency === '933' : accountNumbers.has(account))
         ? [{ date, amount, counterparty: getAttr(attributes, 'COMMON_COLUMNS_CONTRAGENT') }]
         : [];
     });
     const onBynAccounts = (records: typeof scheduled) => records.flatMap(({ date, amount, counterpartyName, account }) =>
       accountNumbers.has(account)
-        ? [{ date, amount: toKop(amount) / 100, counterparty: counterpartyName }]
+        // runway/calendar UI units from kop
+        ? [{ date, amount: Number(fromKop(toKop(amount))), counterparty: counterpartyName }]
         : []);
     const result = calculateRunway({
       today, opening, horizonDays, history, outflows: onBynAccounts(scheduled), inflows: onBynAccounts(expected),
@@ -1763,7 +1773,8 @@ export class DemoAiProvider implements AiProvider {
     const ibans = new Set(unique.map(a => a.iban));
     const today = minskIsoDay(new Date());
     const openingKop = unique.reduce((s, a) => s + toKop(a.balance), 0);
-    const openingBalance = openingKop / 100;
+    // calendar UI: major units derived from kop once
+    const openingBalance = Number(fromKop(openingKop));
     steps.push(`Стартовый баланс: ${fromKop(openingKop)} BYN`);
 
     const [outflows, inflows] = await Promise.all([
@@ -1774,13 +1785,15 @@ export class DemoAiProvider implements AiProvider {
     const events = [
       ...inflows.filter(row => ibans.has(row.account) && row.date >= today).map((row) => ({
         date: row.date,
-        amount: toKop(row.amount) / 100,
+        // chart/calendar UI units from kop
+        amount: Number(fromKop(toKop(row.amount))),
         title: `${row.counterpartyName}: ${row.purpose}`,
         type: 'inflow' as const,
       })),
       ...outflows.filter(row => ibans.has(row.account) && row.date >= today).map((row) => ({
         date: row.date,
-        amount: toKop(row.amount) / 100,
+        // chart/calendar UI units from kop
+        amount: Number(fromKop(toKop(row.amount))),
         title: `${row.counterpartyName}: ${row.purpose}`,
         type: 'outflow' as const,
       })),

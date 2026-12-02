@@ -5,6 +5,12 @@ import { ApiError } from '../../errors.js';
 import { verifyAuditChain } from '../../audit.js';
 import { writeAudit } from '../../audit.js';
 import { bumpFailNext, peekFailNext } from './failNext.js';
+import {
+  getPreferredClientId,
+  isAiStopped,
+  setAiStopped,
+  setPreferredClientId,
+} from './aiStop.js';
 
 function requireOperator(request: FastifyRequest) {
   const token = config.OPERATOR_TOKEN;
@@ -22,6 +28,8 @@ export async function registerOperatorRoutes(app: FastifyInstance) {
     status: 'ok',
     failNext: peekFailNext(),
     absDelaySeconds: config.ABS_DELAY_SECONDS,
+    aiStopped: isAiStopped(),
+    preferredClientId: getPreferredClientId(),
   }));
 
   app.get('/operator/audit/verify', async (request) => {
@@ -59,5 +67,33 @@ export async function registerOperatorRoutes(app: FastifyInstance) {
       ok: true,
       message: 'Запрос зафиксирован. Выполните db:seed в контейнере api/bank.',
     });
+  });
+
+  app.post('/operator/ai-stop', async (request, reply) => {
+    requireOperator(request);
+    const parsed = z.object({ stopped: z.boolean() }).safeParse(request.body);
+    if (!parsed.success) throw new ApiError('BAD_REQUEST', 'stopped: boolean');
+    setAiStopped(parsed.data.stopped);
+    await writeAudit({
+      action: 'operator.ai_stop',
+      result: 'ok',
+      requestId: request.id,
+      meta: parsed.data,
+    });
+    return reply.send({ ok: true, aiStopped: isAiStopped() });
+  });
+
+  app.post('/operator/client', async (request, reply) => {
+    requireOperator(request);
+    const parsed = z.object({ clientId: z.number().int().positive().nullable() }).safeParse(request.body);
+    if (!parsed.success) throw new ApiError('BAD_REQUEST', 'clientId: number|null');
+    setPreferredClientId(parsed.data.clientId);
+    await writeAudit({
+      action: 'operator.client_switch',
+      result: 'ok',
+      requestId: request.id,
+      meta: parsed.data,
+    });
+    return reply.send({ ok: true, preferredClientId: getPreferredClientId() });
   });
 }

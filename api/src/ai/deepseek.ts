@@ -1,6 +1,6 @@
 import type { AiMessage } from './interface.js';
 import type { Intent } from './demo.js';
-import { historyForLlm, OpenAiCompatibleProvider } from './openai.js';
+import { OpenAiCompatibleProvider } from './openai.js';
 import { createBankFailureWording } from './bankFailure.js';
 
 const intents: Intent[] = ['balance', 'search_ops', 'expenses', 'repeat_payment', 'create_payment', 'forecast', 'runway', 'cashflow', 'explain', 'clarify'];
@@ -8,7 +8,7 @@ const intents: Intent[] = ['balance', 'search_ops', 'expenses', 'repeat_payment'
 export async function classifyIntent(
   apiKey: string,
   text: string,
-  history: AiMessage[],
+  _history: AiMessage[],
   request: typeof fetch = fetch,
 ): Promise<Intent> {
   const options: RequestInit = {
@@ -23,7 +23,7 @@ export async function classifyIntent(
       response_format: { type: 'json_object' },
       messages: [
         { role: 'system', content: 'Определи намерение банковского запроса. Верни JSON с полем intent. Допустимые значения: balance, search_ops, expenses, repeat_payment, create_payment, forecast, runway, cashflow, explain, clarify. Не выполняй операции. При неоднозначности выбери clarify.' },
-        ...historyForLlm(history, true).slice(-6),
+        // No banking history to the public LLM — only the current utterance.
         { role: 'user', content: text.slice(0, 500) },
       ],
     }),

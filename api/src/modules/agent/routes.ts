@@ -33,7 +33,8 @@ import {
 } from './pendingConfirmation.js';
 import { classifyConfirmAttempt } from './confirmPolicy.js';
 import { isConfirmText } from './confirmText.js';
-import { t } from '../../ai/i18n.js';
+import { detectLocale, t } from '../../ai/i18n.js';
+import { isAiStopped } from '../operator/aiStop.js';
 
 const aiProvider = createAiProvider(config);
 const paymentAcceptedText = 'Платёж отправлен. Статус обновится автоматически.';
@@ -398,7 +399,18 @@ export async function registerAgentRoutes(app: FastifyInstance) {
       const parsed = bodySchema.safeParse(request.body);
       if (!parsed.success) throw new ApiError('BAD_REQUEST', 'Поле text обязательно');
       const { text } = parsed.data;
+      const locale = detectLocale(text);
       const faultQuery = config.DEMO_MODE ? extractDemoBankFault(text) : undefined;
+
+      if (isAiStopped()) {
+        const [paused] = await db.insert(agentMessages).values({
+          sessionId: id,
+          role: 'assistant',
+          text: t(locale, 'aiPaused'),
+          blocks: [],
+        }).returning();
+        return reply.send(msgToDto(paused!));
+      }
 
       // Save user message
       const [currentMessage] = await db.insert(agentMessages).values({
@@ -448,7 +460,7 @@ export async function registerAgentRoutes(app: FastifyInstance) {
           const [assistantMsg] = await db.insert(agentMessages).values({
             sessionId: id,
             role: 'assistant',
-            text: t('ru', 'buttonOnlyConfirm'),
+            text: t(locale, 'buttonOnlyConfirm'),
             blocks: [
               {
                 type: 'actions',
@@ -1210,7 +1222,7 @@ async function confirmPendingPayment(params: {
         sessionId,
         role: 'assistant',
         text: 'Платёж уже подтверждён. Введите OTP-код (в DEMO_MODE: 000000).',
-        blocks: [{ type: 'otp_prompt', message: 'Введите одноразовый код из SMS' }] as AgentUiBlock[],
+        blocks: [{ type: 'otp_prompt', message: t('ru', 'otpPrompt') }] as AgentUiBlock[],
       }).returning();
       return confirmMsg!;
     }
@@ -1297,7 +1309,7 @@ async function confirmPendingPayment(params: {
     }
     throw new ApiError(
       gate.code === 'EXPIRED' || gate.code === 'MISSING' ? 'BAD_REQUEST' : 'DOCUMENT_WRONG_STATUS',
-      gate.reason,
+      gate.code === 'STALE' ? t('ru', 'staleConfirm') : gate.reason,
     );
   }
 
@@ -1320,7 +1332,7 @@ async function confirmPendingPayment(params: {
     sessionId,
     role: 'assistant',
     text: 'Подтверждение получено. Введите OTP-код (в DEMO_MODE: 000000).',
-    blocks: [{ type: 'otp_prompt', message: 'Введите одноразовый код из SMS' }] as AgentUiBlock[],
+    blocks: [{ type: 'otp_prompt', message: t('ru', 'otpPrompt') }] as AgentUiBlock[],
   }).returning();
 
   await writeAudit({

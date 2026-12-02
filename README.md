@@ -657,9 +657,14 @@ Seed идемпотентен (фиксированные id), повторны�
 
 ## Критерии приёмки
 
-E2E жюри (нужен поднятый web+api):
-`PLAYWRIGHT_BASE_URL=http://127.0.0.1:5173 npm run test:e2e`
-Без URL сценарии пропускаются; `npm test` — matrix + gate HTTP/confirm.
+E2E жюри (нужен поднятый стек):
+
+- Локально (Vite + API): `PLAYWRIGHT_BASE_URL=http://127.0.0.1:5173 npm run test:e2e -w web`
+- Docker/Caddy (как у жюри): `PLAYWRIGHT_BASE_URL=http://127.0.0.1 npm run test:e2e -w web`
+
+Без `PLAYWRIGHT_BASE_URL` сценарии skip. `npm test -w api` — боевой gate (HTTP sign, confirm, money, operator).
+Отчёт gate → `npm run test:report -w api` пишет `reports/hackathon-test-report.json` (`source: "gate"`).
+Matrix 1500 вторичен: `npm run test:matrix -w api`.
 
 Чек-лист для ручной проверки на демо (`npm test` покрывает matrix + nlu/demo):
 

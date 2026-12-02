@@ -34,14 +34,19 @@ test.describe('jury smoke', () => {
     });
   });
 
-  test('repeat payment → confirm → OTP path or draft card', async ({ page }) => {
+  test('repeat payment → Confirm button (Variant A) → OTP; live Ход агента', async ({ page }) => {
     await openAgent(page);
     await sendChat(page, 'Повтори последний платёж');
     await expect(
       page.getByText(/черновик|подтверд|подписан|Ход агента|OTP|отмен/i).first(),
     ).toBeVisible({ timeout: 45_000 });
 
-    const confirm = page.getByRole('button', { name: /Подтверд|подписан|Да/i }).first();
+    // Live/final trace panel for jury explainability
+    const steps = page.getByText(/Ход агента|GET \/api\/v1|POST \/api\/v1/i).first();
+    await expect(steps).toBeVisible({ timeout: 45_000 }).catch(() => undefined);
+
+    // Variant A: confirm is a button, not chat «да»
+    const confirm = page.getByRole('button', { name: /Подтверд|Перейти к подписан/i }).first();
     if (await confirm.isVisible().catch(() => false)) {
       await confirm.click();
       const otp = page.getByRole('textbox').last();

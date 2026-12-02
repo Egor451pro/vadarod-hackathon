@@ -6,18 +6,24 @@ const messages = {
     otpPrompt: 'Введите одноразовый код из SMS',
     insufficientFunds: 'Недостаточно средств',
     invalidIban: 'Некорректный IBAN получателя',
+    aiPaused: 'Ответы ИИ временно остановлены оператором. Попробуйте позже.',
+    staleConfirm: 'Реквизиты черновика изменились после подготовки. Подтверждение отклонено.',
   },
   be: {
     buttonOnlyConfirm: 'Тэкставае пацверджанне адключана. Націсніце кнопку «Перайсці да падпісання».',
     otpPrompt: 'Увядзіце аднаразовы код з SMS',
     insufficientFunds: 'Недастаткова сродкаў',
     invalidIban: 'Няправільны IBAN атрымальніка',
+    aiPaused: 'Адказы ІІ часова спынены аператарам. Паспрабуйце пазней.',
+    staleConfirm: 'Рэквізіты чарнавіка змяніліся. Пацверджанне адхілена.',
   },
   en: {
     buttonOnlyConfirm: 'Text confirmation is disabled. Press «Confirm» on the payment card.',
     otpPrompt: 'Enter the one-time SMS code',
     insufficientFunds: 'Insufficient funds',
     invalidIban: 'Invalid beneficiary IBAN',
+    aiPaused: 'AI replies are paused by the operator. Try again later.',
+    staleConfirm: 'Draft requisites changed after preparation. Confirmation rejected.',
   },
 } as const;
 

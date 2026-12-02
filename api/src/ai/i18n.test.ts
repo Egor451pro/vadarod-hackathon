@@ -13,3 +13,10 @@ test('i18n: detectLocale', () => {
   assert.equal(detectLocale('please show balance'), 'en');
   assert.equal(detectLocale('Пакажы рахунак калі ласка'), 'be');
 });
+
+test('i18n: EN/BE aiPaused and staleConfirm', () => {
+  assert.match(t('en', 'aiPaused'), /paused/i);
+  assert.match(t('be', 'aiPaused'), /спынены/i);
+  assert.match(t('en', 'staleConfirm'), /rejected/i);
+  assert.match(t('be', 'staleConfirm'), /адхілена/i);
+});

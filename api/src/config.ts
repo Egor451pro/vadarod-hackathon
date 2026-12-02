@@ -32,6 +32,11 @@ const schema = z.object({
   WEB_ORIGIN: z.string().optional(),
   OPERATOR_TOKEN: z.string().optional(),
   ABS_DELAY_SECONDS: z.coerce.number().default(5),
+  /** When true, OpenAI/DeepSeek may see sanitized chat history for knowledge answers. */
+  ALLOW_PUBLIC_LLM: z
+    .string()
+    .default('false')
+    .transform((v) => v === 'true'),
 });
 
 const parsed = schema.safeParse(process.env);
