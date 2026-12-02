@@ -4406,3 +4406,117 @@ body:has(.sheet-ios) {
     transform: translate3d(10%, -14%, 0) scale(1.15);
   }
 }
+
+/* === Attach OCR Button, 4-Language Switcher & Demo Login Gate === */
+.attach-btn {
+  flex: 0 0 auto;
+  width: 36px;
+  height: 36px;
+  border: 0;
+  border-radius: 50%;
+  padding: 0;
+  display: grid;
+  place-items: center;
+  background: transparent;
+  color: var(--muted);
+  cursor: pointer;
+  transition: color 160ms ease, background-color 160ms ease, transform 150ms ease;
+}
+
+.attach-btn:not(:disabled):hover {
+  background: var(--surface-soft);
+  color: var(--ink);
+}
+
+.attach-btn:active {
+  transform: scale(0.92);
+}
+
+.lang-btn {
+  font-size: 11px;
+  font-weight: 700;
+  letter-spacing: 0.03em;
+}
+
+.lang-pills {
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  gap: 8px;
+}
+
+.lang-pill {
+  padding: 8px 10px;
+  border-radius: 12px;
+  border: 1px solid var(--line);
+  background: var(--surface-soft);
+  color: var(--ink);
+  font-size: 12.5px;
+  font-weight: 600;
+  cursor: pointer;
+  text-align: center;
+  transition: background-color 160ms ease, border-color 160ms ease, color 160ms ease;
+}
+
+.lang-pill.active {
+  background: var(--teal);
+  border-color: var(--teal);
+  color: #ffffff;
+}
+
+.demo-login-screen {
+  height: 100%;
+  display: grid;
+  place-items: center;
+  padding: 20px;
+  background: var(--chat-bg);
+}
+
+.demo-login-card {
+  width: 100%;
+  display: grid;
+  gap: 16px;
+  padding: 24px 20px;
+  border-radius: 24px;
+  background: var(--card);
+  border: 1px solid var(--border-subtle);
+  box-shadow: 0 18px 46px rgba(10, 22, 28, 0.1);
+  animation: cardRise 280ms cubic-bezier(0.22, 1, 0.36, 1) both;
+}
+
+.demo-login-brand {
+  display: grid;
+  justify-items: center;
+  text-align: center;
+  gap: 6px;
+}
+
+.demo-login-brand h1 {
+  margin: 4px 0 0;
+  font-size: 20px;
+  font-weight: 800;
+  color: var(--ink);
+}
+
+.demo-login-brand p {
+  margin: 0;
+  font-size: 13px;
+}
+
+.demo-login-field {
+  display: grid;
+  gap: 6px;
+  font-size: 12.5px;
+  font-weight: 600;
+  color: var(--muted);
+}
+
+.demo-login-field select,
+.demo-login-field input {
+  width: 100%;
+  padding: 10px 12px;
+  border-radius: 12px;
+  border: 1px solid var(--line);
+  background: var(--surface-soft);
+  color: var(--ink);
+  font-size: 14px;
+}

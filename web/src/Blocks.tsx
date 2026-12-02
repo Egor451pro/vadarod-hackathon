@@ -484,6 +484,33 @@ export function readableBankStep(step: { title: string; summary: string }) {
   };
 }
 
+function humanizeApiRef(raw: string): string {
+  const act = parseBankActivity(raw);
+  if (act) return act;
+  if (/accounts\/.*\/balance|bank\.accounts\.balance|balance/iu.test(raw)) {
+    return "Запросили актуальный остаток на расчётном счёте в банке";
+  }
+  if (/documents.*create|POST\s+\/api\/v1\/documents/iu.test(raw)) {
+    return "Создали черновик платёжного поручения в банке";
+  }
+  if (/documents.*sign|POST\s+.*\/sign/iu.test(raw)) {
+    return "Передали документ на подпись и исполнение";
+  }
+  if (/documents|bank\.mock\/documents/iu.test(raw)) {
+    return "Проверили выписку и историю платежей по счёту";
+  }
+  if (/scheduled_inflows|schedule/iu.test(raw)) {
+    return "Учли график будущих поступлений и списаний";
+  }
+  if (/clients|auth/iu.test(raw)) {
+    return "Подтвердили профиль организации и доступные счета";
+  }
+  if (/guard|iban|unp|reserve/iu.test(raw)) {
+    return "Проверили реквизиты (IBAN, УНП) и достаточность остатка";
+  }
+  return raw;
+}
+
 function ExplanationDetails({
   facts,
   assumptions,
@@ -499,11 +526,18 @@ function ExplanationDetails({
   decision?: string;
   error?: string;
 }) {
+  const apiChecks = Array.from(new Set(
+    facts
+      .map((fact) => (typeof fact === "string" ? parseBankActivity(fact) : fact.ref ? humanizeApiRef(fact.ref) : undefined))
+      .filter((item): item is string => Boolean(item)),
+  ));
   const visibleFacts = facts
-    .filter((fact) => typeof fact === "string" || !fact.ref || !isTechnicalExplanation(fact.ref))
-    .map(factText)
-    .filter((fact) => !isTechnicalExplanation(fact));
-  const visibleAssumptions = assumptions.filter((item) => !isTechnicalExplanation(item));
+    .map((fact) => {
+      const txt = factText(fact);
+      return isTechnicalExplanation(txt) ? humanizeApiRef(txt) : txt;
+    })
+    .filter(Boolean);
+  const visibleAssumptions = assumptions.map((item) => (isTechnicalExplanation(item) ? humanizeApiRef(item) : item));
   const readableFormula = explainFormula(formula);
   return (
     <div className="explain-groups">
@@ -517,6 +551,12 @@ function ExplanationDetails({
         <div className="explain-group">
           <strong>Решение</strong>
           <p>{decision}</p>
+        </div>
+      ) : null}
+      {apiChecks.length > 0 ? (
+        <div className="explain-group">
+          <strong>Что проверили в банке</strong>
+          <ul>{apiChecks.map((item, index) => <li key={index}>{item}</li>)}</ul>
         </div>
       ) : null}
       {readableFormula ? (

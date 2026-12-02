@@ -6,6 +6,7 @@ import { DEMO_CLIENTS } from "./clients";
 import { ChatSheet } from "./ChatSheet";
 import { AiLogo } from "./AiLogo";
 import { HomeIcon } from "./HomeIcon";
+import { nextUiLang, readUiLang, saveUiLang, t, UI_LANGS, type UiLang } from "./i18n";
 import { paymentRehearsalLink, paymentRehearsalPrompt } from "./paymentRehearsal";
 import {
   AccountsView,
@@ -82,6 +83,16 @@ export function App() {
   const [slideIndex, setSlideIndex] = useState(0);
   const [slideDir, setSlideDir] = useState<"next" | "prev">("next");
   const [copyStatus, setCopyStatus] = useState("");
+  const [lang, setLang] = useState<UiLang>(readUiLang);
+  const [demoAuthed, setDemoAuthed] = useState(() => {
+    try {
+      return sessionStorage.getItem("rakhunak-demo-auth") === "1";
+    } catch {
+      return true;
+    }
+  });
+  const [demoKey, setDemoKey] = useState("DEMO-2026");
+  const copy = t(lang);
   const swipeStartX = useRef<number | null>(null);
   const fabHoldTimer = useRef<number | null>(null);
   const fabLongPressed = useRef(false);
@@ -111,6 +122,11 @@ export function App() {
       // Ignore storage errors in restricted environments.
     }
   }, [theme]);
+
+  useEffect(() => {
+    document.documentElement.lang = lang;
+    saveUiLang(lang);
+  }, [lang]);
 
   useEffect(() => {
     const controller = new AbortController();
@@ -250,6 +266,71 @@ export function App() {
     }
   }
 
+  function enterDemo(event: React.FormEvent) {
+    event.preventDefault();
+    if (!demoKey.trim()) return;
+    try {
+      sessionStorage.setItem("rakhunak-demo-auth", "1");
+    } catch {
+      // Ignore sessionStorage restrictions.
+    }
+    setDemoAuthed(true);
+  }
+
+  if (!demoAuthed) {
+    return (
+      <div className="phone">
+        <main className="demo-login-screen">
+          <form className="demo-login-card" onSubmit={enterDemo}>
+            <div className="demo-login-brand">
+              <AiLogo size={54} />
+              <h1>{copy.loginTitle}</h1>
+              <p className="muted">{copy.loginSub}</p>
+            </div>
+            <div className="lang-pills" role="group" aria-label={copy.langTitle}>
+              {UI_LANGS.map((item) => (
+                <button
+                  key={item.id}
+                  type="button"
+                  className={`lang-pill${lang === item.id ? " active" : ""}`}
+                  aria-pressed={lang === item.id}
+                  onClick={() => setLang(item.id)}
+                >
+                  {item.code} · {item.label}
+                </button>
+              ))}
+            </div>
+            <label className="demo-login-field">
+              <span>{copy.loginClient}</span>
+              <select
+                value={clientId}
+                onChange={(event) => {
+                  resetClientData();
+                  setClientId(Number(event.target.value));
+                  setSelectedAccount(undefined);
+                }}
+              >
+                {DEMO_CLIENTS.map((client) => (
+                  <option key={client.id} value={client.id}>{client.name}</option>
+                ))}
+              </select>
+            </label>
+            <label className="demo-login-field">
+              <span>{copy.loginKey}</span>
+              <input
+                type="password"
+                value={demoKey}
+                onChange={(event) => setDemoKey(event.target.value)}
+                required
+              />
+            </label>
+            <button type="submit" className="primary full-btn">{copy.loginBtn}</button>
+          </form>
+        </main>
+      </div>
+    );
+  }
+
   return (
     <div className="phone">
       <div className={screen === "home" ? "home" : "home has-screen-header"} inert={chatOpen}>
@@ -278,11 +359,20 @@ export function App() {
                     aria-label={`Выбрать организацию. Сейчас: ${clientName}`}
                     onClick={() => organizationDialog.current?.showModal()}
                   >
-                    <span className="client-picker-label">Организация</span>
+                    <span className="client-picker-label">{copy.organization}</span>
                     <span className="client-picker-value">
                       <span className="client-picker-name">{clientName}</span>
                       <HomeIcon name="chevron" />
                     </span>
+                  </button>
+                  <button
+                    className="icon-btn lang-btn"
+                    type="button"
+                    aria-label={copy.langTitle}
+                    title={copy.langTitle}
+                    onClick={() => setLang((cur) => nextUiLang(cur))}
+                  >
+                    {lang.toUpperCase()}
                   </button>
                   <button
                     className="icon-btn theme-btn"
@@ -326,7 +416,7 @@ export function App() {
                   >
                     {isSummarySlide ? (
                       <div className="account-summary-box" aria-live="polite">
-                        <h1 id="account-heading" className="account-summary-title">Всего доступно на счетах:</h1>
+                        <h1 id="account-heading" className="account-summary-title">{copy.totalAvailable}</h1>
                         <ul className="account-summary-list">
                           {amount ? (
                             <li>
@@ -348,7 +438,7 @@ export function App() {
                     ) : (
                       <>
                         <div className="account-heading">
-                          <h1 id="account-heading">Расчётный счёт</h1>
+                          <h1 id="account-heading">{copy.checkingAccount}</h1>
                           {accounts.length > 1 ? (
                             <button
                               type="button"
@@ -385,7 +475,7 @@ export function App() {
 
                         <div className="account-actions">
                           <button type="button" onClick={() => openChat("Покажи информацию по картам и лимитам")}>
-                            <HomeIcon name="wallet" /> Карты
+                            <HomeIcon name="wallet" /> {copy.cards}
                           </button>
                           <button
                             type="button"
@@ -394,13 +484,13 @@ export function App() {
                               else openScreen("accounts");
                             }}
                           >
-                            <HomeIcon name="details" /> Реквизиты
+                            <HomeIcon name="details" /> {copy.requisites}
                           </button>
                           <button type="button" onClick={() => openDocuments("Все")}>
-                            <HomeIcon name="document" /> Выписка
+                            <HomeIcon name="document" /> {copy.statement}
                           </button>
                           <button type="button" onClick={() => openChat("Есть ли ограничения по счетам?")}>
-                            <HomeIcon name="info" /> Огранич-я
+                            <HomeIcon name="info" /> {copy.limits}
                           </button>
                         </div>
                       </>
@@ -436,15 +526,15 @@ export function App() {
                   <button type="button" onClick={() => openDocuments("На подпись")}>
                     <span className="quick-ico"><HomeIcon name="pen" /></span>
                     <span className="quick-text">
-                      <strong>На подпись</strong>
-                      <span>Новых: {pendingCount}</span>
+                      <strong>{copy.toSign}</strong>
+                      <span>{copy.newDocs}: {pendingCount}</span>
                     </span>
                   </button>
                   <button type="button" onClick={(event) => openChat(event.currentTarget)}>
                     <span className="quick-ico"><HomeIcon name="chat" /></span>
                     <span className="quick-text">
-                      <strong>Переписка</strong>
-                      <span>ИИ-чат</span>
+                      <strong>{copy.correspondence}</strong>
+                      <span>{copy.aiChat}</span>
                     </span>
                   </button>
                 </div>
@@ -463,12 +553,12 @@ export function App() {
                 <section className="operations" aria-labelledby="operations-heading">
                   <div className="operations-heading">
                     <div>
-                      <h2 id="operations-heading">Операции по счетам</h2>
-                      <span>По всем счетам</span>
+                      <h2 id="operations-heading">{copy.operations}</h2>
+                      <span>{copy.allAccounts}</span>
                     </div>
                   </div>
                   <div className="tabs" role="group" aria-label="Тип операций">
-                    {operationFilters.map(({ id, label }) => (
+                    {operationFilters.map(({ id }) => (
                       <button
                         key={id}
                         className="tab"
@@ -476,7 +566,7 @@ export function App() {
                         aria-pressed={filter === id}
                         onClick={() => setFilter(id)}
                       >
-                        {label}
+                        {id === "all" ? copy.filterAll : id === "in" ? copy.filterIn : copy.filterOut}
                       </button>
                     ))}
                   </div>
@@ -625,13 +715,24 @@ export function App() {
         )}
 
         <nav className="bottom-nav" aria-label="Основное меню">
-          {tabs.map(({ id, label, icon, className }) => (
-            <button className={`nav-item${className ? ` ${className}` : ""}`} type="button" key={id}
-              aria-current={activeTab === id ? "page" : undefined}
-              onClick={() => id === "documents" ? openDocuments("Все") : setNavigation([id])}>
-              <HomeIcon name={icon} />{label}
-            </button>
-          ))}
+          {tabs.map(({ id, icon, className }) => {
+            const label = id === "home"
+              ? copy.navHome
+              : id === "documents"
+                ? copy.navDocs
+                : id === "payments"
+                  ? copy.navPayments
+                  : id === "products"
+                    ? copy.navProducts
+                    : copy.navInfo;
+            return (
+              <button className={`nav-item${className ? ` ${className}` : ""}`} type="button" key={id}
+                aria-current={activeTab === id ? "page" : undefined}
+                onClick={() => id === "documents" ? openDocuments("Все") : setNavigation([id])}>
+                <HomeIcon name={icon} />{label}
+              </button>
+            );
+          })}
         </nav>
 
         <dialog ref={organizationDialog} className="organization-dialog" aria-labelledby="organization-heading"
@@ -666,6 +767,11 @@ export function App() {
           token={token}
           initialPrompt={chatPrompt}
           autoStartVoice={chatAutoVoice}
+          accountBalanceByn={amount ? Number(amount.balance) : undefined}
+          pendingDocsCount={pendingCount}
+          activeAccountNumber={accountNumber}
+          lang={lang}
+          onLangChange={setLang}
           onClose={() => {
             setChatOpen(false);
             setChatPrompt(undefined);

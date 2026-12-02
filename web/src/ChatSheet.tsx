@@ -16,7 +16,9 @@ import { AiLogo } from "./AiLogo";
 import { Blocks, readableBankStep, type UiActionEvent } from "./Blocks";
 import { ChatAudit } from "./ChatAudit";
 import { HomeIcon } from "./HomeIcon";
+import { t, UI_LANGS, type UiLang } from "./i18n";
 import { matchKillerFeatureIntent } from "./killerFeatures";
+import { analyzeInvoiceFile } from "./ocr/invoiceOcr";
 import { paymentRehearsalAmount, paymentRehearsalPeriod, paymentRehearsalPrompt } from "./paymentRehearsal";
 import { BrowserVoice } from "./voice/BrowserVoice";
 import { DemoVoice, type VoiceEngine } from "./voice/DemoVoice";
@@ -69,6 +71,11 @@ type Props = {
   initialPrompt?: string;
   autoStartVoice?: boolean;
   demoFault?: DemoFault;
+  accountBalanceByn?: number;
+  pendingDocsCount?: number;
+  activeAccountNumber?: string;
+  lang?: UiLang;
+  onLangChange?: (lang: UiLang) => void;
   onClose: () => void;
 };
 
@@ -261,7 +268,20 @@ function buildLocalAssistantReply(query: string): { text: string; blocks: AgentU
   };
 }
 
-export function ChatSheet({ token, loadingProfile = false, initialPrompt, autoStartVoice = false, demoFault = "none", onClose }: Props) {
+export function ChatSheet({
+  token,
+  loadingProfile = false,
+  initialPrompt,
+  autoStartVoice = false,
+  demoFault = "none",
+  accountBalanceByn,
+  pendingDocsCount = 0,
+  activeAccountNumber,
+  lang = "ru",
+  onLangChange,
+  onClose,
+}: Props) {
+  const copy = t(lang);
   const [session, setSession] = useState<AgentSession | null>(null);
   const [localMessages, setLocalMessages] = useState<AgentMessage[]>(() =>
     initialPrompt === paymentRehearsalPrompt ? [paymentRehearsalMessage()] : []);
@@ -278,6 +298,7 @@ export function ChatSheet({ token, loadingProfile = false, initialPrompt, autoSt
   const [liveTranscript, setLiveTranscript] = useState("");
   const [lastVoiceRequest, setLastVoiceRequest] = useState("");
   const composerInput = useRef<HTMLInputElement>(null);
+  const fileInputRef = useRef<HTMLInputElement>(null);
   const [speaker, setSpeaker] = useState(readVoicePreference);
   const [voiceSettingsOpen, setVoiceSettingsOpen] = useState(false);
   const voiceSettingsTrigger = useRef<HTMLButtonElement>(null);
@@ -878,6 +899,41 @@ export function ChatSheet({ token, loadingProfile = false, initialPrompt, autoSt
 
   submitTextRef.current = submitText;
 
+  async function onAttachFile(event: React.ChangeEvent<HTMLInputElement>) {
+    const file = event.target.files?.[0];
+    event.target.value = "";
+    if (!file || blocked) return;
+
+    const userCreatedAt = new Date().toISOString();
+    setLocalMessages((current) => [
+      ...current,
+      {
+        id: crypto.randomUUID(),
+        role: "user",
+        text: `Файл (OCR): ${file.name}`,
+        blocks: [],
+        createdAt: userCreatedAt,
+      },
+    ]);
+
+    void run("Сканирую счёт (OCR) и сверяю реквизиты…", async (signal) => {
+      const result = await analyzeInvoiceFile(file);
+      await new Promise((resolve) => window.setTimeout(resolve, 450));
+      if (signal.aborted) return;
+      setLocalMessages((current) => [
+        ...current,
+        {
+          id: crypto.randomUUID(),
+          role: "assistant",
+          text: result.extractedTextSummary,
+          blocks: result.blocks,
+          createdAt: new Date().toISOString(),
+        },
+      ]);
+      scrollChatToEnd();
+    });
+  }
+
   function onSend(event: React.FormEvent) {
     event.preventDefault();
     if (!canSubmit) return;
@@ -1146,9 +1202,15 @@ export function ChatSheet({ token, loadingProfile = false, initialPrompt, autoSt
               <AiLogo size={34} />
             </span>
             <div className="sheet-brand-text">
-              <strong>ИИ-ассистент</strong>
+              <strong>{copy.assistantTitle}</strong>
               <span className="sheet-sub">
-                {listening ? "Слушаю голос…" : busy ?? (online ? "Онлайн" : error ? "Не подключено" : "Подключаемся…")}
+                {listening
+                  ? copy.listening
+                  : busy
+                    ? busy
+                    : accountBalanceByn !== undefined
+                      ? `${copy.online} · ${accountBalanceByn.toLocaleString("ru-BY", { minimumFractionDigits: 2, maximumFractionDigits: 2 })} BYN`
+                      : copy.online}
               </span>
             </div>
           </div>
@@ -1197,7 +1259,7 @@ export function ChatSheet({ token, loadingProfile = false, initialPrompt, autoSt
               aria-labelledby="assistant-settings-heading"
             >
               <div className="chat-settings-modal-head">
-                <h2 id="assistant-settings-heading">Настройки ассистента</h2>
+                <h2 id="assistant-settings-heading">{copy.settingsTitle}</h2>
                 <button
                   type="button"
                   className="sheet-close"
@@ -1208,9 +1270,28 @@ export function ChatSheet({ token, loadingProfile = false, initialPrompt, autoSt
                 </button>
               </div>
 
+              {onLangChange && (
+                <div className="chat-settings-group">
+                  <h3>{copy.langTitle}</h3>
+                  <div className="lang-pills" role="group" aria-label={copy.langTitle}>
+                    {UI_LANGS.map((item) => (
+                      <button
+                        key={item.id}
+                        type="button"
+                        className={`lang-pill${lang === item.id ? " active" : ""}`}
+                        aria-pressed={lang === item.id}
+                        onClick={() => onLangChange(item.id)}
+                      >
+                        {item.code} · {item.label}
+                      </button>
+                    ))}
+                  </div>
+                </div>
+              )}
+
               <div className="chat-settings-group">
                 <div className="voice-settings-header">
-                  <h3>Голос ассистента</h3>
+                  <h3>{copy.voiceTitle}</h3>
                   <button
                     type="button"
                     className="voice-preview"
@@ -1221,7 +1302,7 @@ export function ChatSheet({ token, loadingProfile = false, initialPrompt, autoSt
                     }}
                   >
                     <HomeIcon name="play" />
-                    Прослушать
+                    {copy.previewBtn}
                   </button>
                 </div>
                 <fieldset className="voice-options">
@@ -1242,7 +1323,7 @@ export function ChatSheet({ token, loadingProfile = false, initialPrompt, autoSt
               </div>
 
               <div className="chat-settings-group">
-                <h3>Режим тестирования</h3>
+                <h3>{copy.testModeTitle}</h3>
                 <fieldset disabled={blocked} className="chat-settings-checks" aria-label="Сценарии сбоев">
                   <label className="break-me-toggle">
                     <input type="checkbox" checked={demoFaults.api500} onChange={() => void toggleDemoFault("api500")} />
@@ -1268,7 +1349,7 @@ export function ChatSheet({ token, loadingProfile = false, initialPrompt, autoSt
                     submitText("Покажи память");
                   }}
                 >
-                  Безопасная память ассистента
+                  {copy.memoryBtn}
                 </button>
                 <button
                   type="button"
@@ -1283,7 +1364,7 @@ export function ChatSheet({ token, loadingProfile = false, initialPrompt, autoSt
                     });
                   }}
                 >
-                  Журнал аудита
+                  {copy.auditBtn}
                 </button>
               </div>
             </section>
@@ -1315,8 +1396,12 @@ export function ChatSheet({ token, loadingProfile = false, initialPrompt, autoSt
               <div className={`welcome-logo${listening ? " active" : ""}`} aria-hidden="true">
                 <AiLogo size={58} />
               </div>
-              <h2>Чем помочь?</h2>
-              <p>Платежи, прогноз остатка и календарь кэша.</p>
+              <h2>{copy.welcomeTitle}</h2>
+              <p>
+                {activeAccountNumber
+                  ? `Счёт ··${activeAccountNumber.slice(-4)} · ${copy.toSign}: ${pendingDocsCount}. Загрузите фото/PDF счёта или задайте вопрос.`
+                  : "Платежи, прогноз остатка, рентген счетов (PDF/фото) и календарь кэша."}
+              </p>
               <div className="chat-chips">
                 {QUICK_PROMPTS.map((prompt) => (
                   <button
@@ -1420,6 +1505,26 @@ export function ChatSheet({ token, loadingProfile = false, initialPrompt, autoSt
             </p>
           )}
           <form className={`chat-input${listening ? " listening" : ""}`} onSubmit={onSend}>
+            <input
+              ref={fileInputRef}
+              type="file"
+              accept="image/*,.pdf"
+              hidden
+              aria-hidden="true"
+              onChange={(event) => void onAttachFile(event)}
+            />
+            <button
+              className="attach-btn"
+              type="button"
+              aria-label="Загрузить фото или PDF счёта для OCR-проверки"
+              title="Загрузить фото или PDF счёта (OCR)"
+              disabled={blocked || awaitingOtp}
+              onClick={() => fileInputRef.current?.click()}
+            >
+              <svg viewBox="0 0 24 24" width="18" height="18" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true">
+                <path d="m21.44 11.05-9.19 9.19a6 6 0 0 1-8.49-8.49l8.57-8.57A4 4 0 1 1 18 8.84l-8.59 8.57a2 2 0 0 1-2.83-2.83l8.49-8.48" />
+              </svg>
+            </button>
             <button
               className={`mic-btn${listening ? " active" : ""}`}
               type="button"
@@ -1440,10 +1545,10 @@ export function ChatSheet({ token, loadingProfile = false, initialPrompt, autoSt
               onChange={(event) => setText(event.target.value)}
               placeholder={
                 listening
-                  ? "Распознаю речь…"
+                  ? copy.listening
                   : awaitingOtp
                     ? "Код в карточке. Для отмены напишите «Нет»"
-                    : "Спросите ИИ-ассистента…"
+                    : copy.inputPlaceholder
               }
               disabled={!canCompose}
             />

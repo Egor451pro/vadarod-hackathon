@@ -11,6 +11,7 @@ import { registerBankRoutes } from './modules/bank/routes.js';
 import { registerAgentRoutes } from './modules/agent/routes.js';
 import { registerVoiceRoutes } from './modules/voice.js';
 import { registerOperatorRoutes } from './modules/operator/routes.js';
+import { registerSafeRateLimit } from './plugins/rateLimit.js';
 
 const __dirname = path.dirname(fileURLToPath(import.meta.url));
 
@@ -31,6 +32,23 @@ export async function buildApp(opts: BuildAppOptions = {}) {
   });
 
   app.decorateRequest('clientId', 0);
+
+  registerSafeRateLimit(app);
+
+  // Structured JSON audit trail for every HTTP request per ТЗ.
+  app.addHook('onResponse', async (request, reply) => {
+    if (request.url === '/health') return;
+    request.log.info({
+      event: 'http.audit',
+      requestId: request.id,
+      method: request.method,
+      route: request.routeOptions?.url ?? request.url,
+      statusCode: reply.statusCode,
+      durationMs: Math.round(reply.elapsedTime),
+      clientId: request.clientId || undefined,
+      ip: request.ip,
+    });
+  });
 
   await app.register(cors, {
     origin: config.WEB_ORIGIN ?? true,
