@@ -1,6 +1,9 @@
 import assert from 'node:assert/strict';
 import test from 'node:test';
 import {
+  checkAnomalyAmount,
+  checkDailyLimit,
+  checkDuplicatePayment,
   isValidIban,
   isValidUnp,
   quarantinePaymentPurpose,
@@ -46,4 +49,24 @@ test('runPaymentGuards blocks invalid IBAN and insufficient funds', () => {
   assert.equal(bad.ok, false);
   assert.ok(bad.checks.some((c) => c.code === 'INVALID_IBAN'));
   assert.ok(bad.checks.some((c) => c.code === 'INSUFFICIENT_FUNDS'));
+});
+
+test('anomaly / daily limit / duplicate guards', () => {
+  const anomaly = checkAnomalyAmount({
+    amount: '1000.00',
+    historyAmounts: ['100.00', '110.00', '90.00', '105.00'],
+  });
+  assert.equal(anomaly.code, 'ANOMALY_AMOUNT');
+  assert.equal(anomaly.ok, true);
+
+  const blocked = checkDailyLimit({ amount: '600.00', paidTodayKop: 4_950_000, limitKop: 5_000_000 });
+  assert.equal(blocked.ok, false);
+  assert.equal(blocked.code, 'LIMIT_EXCEEDED');
+
+  const dup = checkDuplicatePayment({
+    amount: '50.00',
+    payeeKey: 'BY02…',
+    recent: [{ amount: '50.00', payeeKey: 'BY02…', daysAgo: 1 }],
+  });
+  assert.equal(dup.code, 'DUPLICATE_WARN');
 });

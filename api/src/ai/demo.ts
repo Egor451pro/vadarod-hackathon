@@ -1679,13 +1679,13 @@ export class DemoAiProvider implements AiProvider {
       bank.getScheduledPayments(ctx.clientId),
       includeInflows ? bank.getScheduledInflows(ctx.clientId) : [],
     ]);
-    const sumInPeriod = (records: typeof scheduled) => records.reduce((sum, record) =>
+    const sumInPeriodKop = (records: typeof scheduled) => records.reduce((sum, record) =>
       ibans.has(record.account) && record.date >= today && record.date <= end
-        ? sum + toKop(record.amount) / 100
+        ? sum + toKop(record.amount)
         : sum, 0);
-    const opening = accounts.reduce((sum, account) => sum + toKop(account.balance), 0) / 100;
-    const outflow = sumInPeriod(scheduled);
-    const inflow = sumInPeriod(receipts);
+    const openingKop = accounts.reduce((sum, account) => sum + toKop(account.balance), 0);
+    const outflowKop = sumInPeriodKop(scheduled);
+    const inflowKop = sumInPeriodKop(receipts);
     let payments = 0;
     let firstPayment: string | undefined;
     if (monthlyStart) {
@@ -1700,15 +1700,16 @@ export class DemoAiProvider implements AiProvider {
         payments++;
       }
     }
-    const extra = (monthly ?? 0) * payments;
-    const projected = opening - outflow + inflow - extra;
+    const monthlyKop = monthly !== undefined ? toKop(monthly) : 0;
+    const extraKop = monthlyKop * payments;
+    const projectedKop = openingKop - outflowKop + inflowKop - extraKop;
     const schedule = firstPayment
       ? `Первый платёж в прогнозе — ${formatMinskDate(new Date(firstPayment + 'T12:00:00Z'))}. Расходы ежемесячные, сверх уже запланированных.`
       : 'Дополнительные платежи начинаются за пределами периода прогноза.';
-    const scenario = monthly ? ` За ${horizonDays} дней: ${payments} × ${formatByn(monthly)} = ${formatByn(extra)} дополнительных расходов. ${schedule}` : monthly === 0 ? ' Дополнительные ежемесячные расходы исключены из сценария.' : '';
-    const rationale = `По плану на ${formatMinskDate(new Date(end + 'T12:00:00Z'))} ${projected < 0 ? 'не хватит' : 'останется'} ${formatByn(Math.abs(projected))}.` + scenario;
-    const facts = [`Текущий остаток — ${formatByn(opening)}`, `Платежи за период — ${formatByn(outflow)}`];
-    if (includeInflows) facts.push(`Ожидаемые поступления — ${formatByn(inflow)}`);
+    const scenario = monthly ? ` За ${horizonDays} дней: ${payments} × ${formatByn(monthly)} = ${formatByn(fromKop(extraKop))} дополнительных расходов. ${schedule}` : monthly === 0 ? ' Дополнительные ежемесячные расходы исключены из сценария.' : '';
+    const rationale = `По плану на ${formatMinskDate(new Date(end + 'T12:00:00Z'))} ${projectedKop < 0 ? 'не хватит' : 'останется'} ${formatByn(fromKop(Math.abs(projectedKop)))}.` + scenario;
+    const facts = [`Текущий остаток — ${formatByn(fromKop(openingKop))}`, `Платежи за период — ${formatByn(fromKop(outflowKop))}`];
+    if (includeInflows) facts.push(`Ожидаемые поступления — ${formatByn(fromKop(inflowKop))}`);
     const assumptions = ['Учтены известные платежи со счетов в BYN.', includeInflows ? 'Поступления ожидаются по графику.' : 'Будущие поступления исключены из расчёта.'];
     const gaps = [
       'Внутридневное время операций не моделируется.',
@@ -1716,11 +1717,11 @@ export class DemoAiProvider implements AiProvider {
       'Курсы валют и не-BYN счета не входят в прогноз.',
     ];
     const formula = includeInflows
-      ? 'projected = opening - scheduledOutflows + scheduledInflows - monthlyExtra'
-      : 'projected = opening - scheduledOutflows - monthlyExtra';
+      ? 'projectedKop = openingKop - scheduledOutflowsKop + scheduledInflowsKop - monthlyExtraKop'
+      : 'projectedKop = openingKop - scheduledOutflowsKop - monthlyExtraKop';
     steps.push('Сложены остатки на счетах в BYN.', `Учтён график с ${today} по ${end} включительно.`);
     if (monthly) {
-      facts.push(`Дополнительные расходы — ${payments} × ${formatByn(monthly)} = ${formatByn(extra)}.`);
+      facts.push(`Дополнительные расходы — ${payments} × ${formatByn(monthly)} = ${formatByn(fromKop(extraKop))}.`);
       assumptions.push(schedule);
       steps.push('Дополнительные ежемесячные расходы вычтены из прогнозного остатка.');
     }
@@ -1728,7 +1729,7 @@ export class DemoAiProvider implements AiProvider {
     return {
       text: rationale,
       blocks: withWhyButton([
-        { type: 'forecast', horizonDays, projectedBalance: projected.toFixed(2), rationale, facts, assumptions },
+        { type: 'forecast', horizonDays, projectedBalance: fromKop(projectedKop), rationale, facts, assumptions },
         {
           type: 'explain',
           steps,

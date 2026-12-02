@@ -87,13 +87,85 @@ function fromKopSafe(kop: number): string {
   return `${kop < 0 ? '-' : ''}${Math.floor(abs / 100)}.${String(abs % 100).padStart(2, '0')} BYN`;
 }
 
+/** Default daily payment limit in kopecks (50_000.00 BYN). */
+export const DEFAULT_DAILY_LIMIT_KOP = 5_000_000;
+
+export function checkAnomalyAmount(params: {
+  amount: MoneyString | number;
+  historyAmounts: Array<MoneyString | number>;
+  thresholdPct?: number;
+}): GuardCheck {
+  const pay = toKop(params.amount);
+  const history = params.historyAmounts.map((v) => toKop(v)).filter((v) => v > 0);
+  if (history.length < 3) {
+    return { ok: true, text: 'Недостаточно истории для anomaly-проверки' };
+  }
+  const avg = Math.round(history.reduce((a, b) => a + b, 0) / history.length);
+  const thresholdPct = params.thresholdPct ?? 25;
+  if (avg > 0 && pay > Math.round((avg * (100 + thresholdPct)) / 100)) {
+    return {
+      ok: true,
+      text: `Сумма ${fromKopSafe(pay)} выше обычной (~${fromKopSafe(avg)}) на >${thresholdPct}% — проверьте реквизиты`,
+      code: 'ANOMALY_AMOUNT',
+    };
+  }
+  return { ok: true, text: 'Сумма в пределах обычной истории' };
+}
+
+export function checkDailyLimit(params: {
+  amount: MoneyString | number;
+  paidTodayKop?: number;
+  limitKop?: number;
+}): GuardCheck {
+  const pay = toKop(params.amount);
+  const paid = params.paidTodayKop ?? 0;
+  const limit = params.limitKop ?? DEFAULT_DAILY_LIMIT_KOP;
+  if (paid + pay > limit) {
+    return {
+      ok: false,
+      text: `Превышен дневной лимит ${fromKopSafe(limit)} (уже ${fromKopSafe(paid)} + ${fromKopSafe(pay)})`,
+      code: 'LIMIT_EXCEEDED',
+    };
+  }
+  return { ok: true, text: 'Дневной лимит не превышен' };
+}
+
+export function checkDuplicatePayment(params: {
+  amount: MoneyString | number;
+  payeeKey: string;
+  recent: Array<{ amount: MoneyString | number; payeeKey: string; daysAgo: number }>;
+  withinDays?: number;
+}): GuardCheck {
+  const pay = toKop(params.amount);
+  const window = params.withinDays ?? 3;
+  const dup = params.recent.some(
+    (row) =>
+      row.daysAgo <= window
+      && row.payeeKey === params.payeeKey
+      && toKop(row.amount) === pay,
+  );
+  if (dup) {
+    return {
+      ok: true,
+      text: `Похожий платёж тому же получателю на ту же сумму был за последние ${window} дн.`,
+      code: 'DUPLICATE_WARN',
+    };
+  }
+  return { ok: true, text: 'Дубликат за последние дни не найден' };
+}
+
 export function runPaymentGuards(params: {
   iban?: string;
   unp?: string;
   balance?: MoneyString | number;
   amount?: MoneyString | number;
   purpose?: string;
-}): { ok: boolean; checks: GuardCheck[]; purpose?: string } {
+  historyAmounts?: Array<MoneyString | number>;
+  paidTodayKop?: number;
+  dailyLimitKop?: number;
+  payeeKey?: string;
+  recentPayments?: Array<{ amount: MoneyString | number; payeeKey: string; daysAgo: number }>;
+}): { ok: boolean; checks: GuardCheck[]; purpose?: string; warnings: GuardCheck[] } {
   const checks: GuardCheck[] = [];
   if (params.iban !== undefined) {
     const ok = isValidIban(params.iban);
@@ -125,6 +197,23 @@ export function runPaymentGuards(params: {
   if (params.balance !== undefined && params.amount !== undefined) {
     checks.push(checkInsufficientFunds(params.balance, params.amount));
   }
+  if (params.amount !== undefined && params.historyAmounts) {
+    checks.push(checkAnomalyAmount({ amount: params.amount, historyAmounts: params.historyAmounts }));
+  }
+  if (params.amount !== undefined) {
+    checks.push(checkDailyLimit({
+      amount: params.amount,
+      paidTodayKop: params.paidTodayKop,
+      limitKop: params.dailyLimitKop,
+    }));
+  }
+  if (params.amount !== undefined && params.payeeKey && params.recentPayments) {
+    checks.push(checkDuplicatePayment({
+      amount: params.amount,
+      payeeKey: params.payeeKey,
+      recent: params.recentPayments,
+    }));
+  }
   let purpose = params.purpose;
   if (purpose !== undefined) {
     const q = quarantinePaymentPurpose(purpose);
@@ -137,5 +226,12 @@ export function runPaymentGuards(params: {
       purpose = q.safePurpose;
     }
   }
-  return { ok: checks.every((c) => c.ok || c.code === 'PURPOSE_QUARANTINE'), checks, purpose };
+  const soft = new Set(['PURPOSE_QUARANTINE', 'UNP_CHECKSUM_WARN', 'ANOMALY_AMOUNT', 'DUPLICATE_WARN']);
+  const warnings = checks.filter((c) => c.code && soft.has(c.code));
+  return {
+    ok: checks.every((c) => c.ok || (c.code !== undefined && soft.has(c.code))),
+    checks,
+    purpose,
+    warnings,
+  };
 }
