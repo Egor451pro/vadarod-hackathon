@@ -1,0 +1,77 @@
+import { useState } from "react";
+import { backendFetch } from "./backendFetch";
+
+async function opFetch(path: string, token: string, init?: RequestInit) {
+  const res = await backendFetch(path, {
+    ...init,
+    headers: {
+      "content-type": "application/json",
+      "x-operator-token": token,
+      ...(init?.headers ?? {}),
+    },
+  });
+  const body = await res.json().catch(() => ({}));
+  if (!res.ok) throw new Error(body?.error?.message ?? `HTTP ${res.status}`);
+  return body;
+}
+
+export function OperatorPanel() {
+  const [token, setToken] = useState(() => localStorage.getItem("operatorToken") ?? "");
+  const [log, setLog] = useState<string>("");
+  const [busy, setBusy] = useState(false);
+
+  const run = async (label: string, fn: () => Promise<unknown>) => {
+    setBusy(true);
+    try {
+      localStorage.setItem("operatorToken", token);
+      const result = await fn();
+      setLog(`${label}\n${JSON.stringify(result, null, 2)}`);
+    } catch (error) {
+      setLog(`${label}\n${error instanceof Error ? error.message : String(error)}`);
+    } finally {
+      setBusy(false);
+    }
+  };
+
+  return (
+    <main className="operator-panel" style={{ maxWidth: 720, margin: "2rem auto", padding: "1rem", fontFamily: "Georgia, serif" }}>
+      <h1>Operator</h1>
+      <p className="muted">Токен из OPERATOR_TOKEN. Не для публичного демо без секрета.</p>
+      <label>
+        Operator token
+        <input
+          value={token}
+          onChange={(e) => setToken(e.target.value)}
+          style={{ display: "block", width: "100%", marginTop: 4 }}
+        />
+      </label>
+      <div style={{ display: "flex", flexWrap: "wrap", gap: 8, marginTop: 16 }}>
+        <button type="button" disabled={busy} onClick={() => void run("health", () => opFetch("/operator/health", token))}>
+          Health
+        </button>
+        <button type="button" disabled={busy || !token} onClick={() => void run("verify", () => opFetch("/operator/audit/verify", token))}>
+          Verify audit chain
+        </button>
+        <button
+          type="button"
+          disabled={busy || !token}
+          onClick={() => void run("fail-next 500", () => opFetch("/operator/fail-next", token, {
+            method: "POST",
+            body: JSON.stringify({ status: 500, count: 1 }),
+          }))}
+        >
+          Fail-next 500
+        </button>
+        <button
+          type="button"
+          disabled={busy || !token}
+          onClick={() => void run("seed reset", () => opFetch("/operator/seed/reset", token, { method: "POST", body: "{}" }))}
+        >
+          Request seed reset
+        </button>
+        <a href="/">← Назад в Рахунак</a>
+      </div>
+      <pre style={{ marginTop: 24, whiteSpace: "pre-wrap", background: "#1111", padding: 12 }}>{log || "—"}</pre>
+    </main>
+  );
+}

@@ -21,6 +21,10 @@
 		reverse_proxy api:3000
 	}
 
+	handle /operator/* {
+		reverse_proxy api:3000
+	}
+
 	handle /api/* {
 		reverse_proxy bank:3001
 	}

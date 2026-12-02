@@ -8,9 +8,12 @@ import {
   counterparties,
   documents,
   documentConfirmations,
+  scheduledPayments,
+  scheduledInflows,
   idempotencyKeys,
   agentSessions,
 } from '../../db/schema.js';
+import { consumeOperatorFailNext } from '../operator/failNext.js';
 import { ApiError } from '../../errors.js';
 import { requireAuth, requireRequestId } from '../../auth/jwt.js';
 import { writeAudit } from '../../audit.js';
@@ -47,6 +50,12 @@ export async function registerBankRoutes(app: FastifyInstance) {
   const auth = requireAuth;
   const reqId = withRequestId;
   async function simulateReadFailure(request: Parameters<typeof requireRequestId>[0]) {
+    const operatorFault = consumeOperatorFailNext();
+    if (operatorFault) {
+      const error = new ApiError('UPSTREAM_ERROR', `Operator fail-next HTTP ${operatorFault}`);
+      error.statusCode = Number(operatorFault);
+      throw error;
+    }
     if (config.DEMO_MODE && request.headers['x-demo-bank-error'] === '500') {
       const error = new ApiError('UPSTREAM_ERROR', 'Симуляция ошибки банковского API');
       error.statusCode = 500;
@@ -569,6 +578,44 @@ export async function registerBankRoutes(app: FastifyInstance) {
       });
 
       return reply.send(responsePayload);
+    },
+  );
+
+  // ── GET /clients/:id/scheduled-payments ──────────────────────────────────
+  app.get(
+    '/clients/:id/scheduled-payments',
+    { preHandler: [auth, reqId, simulateReadFailure] },
+    async (request, reply) => {
+      const id = Number((request.params as { id: string }).id);
+      assertOwner(request.clientId, id);
+      const rows = await db.select().from(scheduledPayments).where(eq(scheduledPayments.clientId, id));
+      return reply.send(rows.map((row) => ({
+        id: row.id,
+        date: row.date,
+        amount: row.amount,
+        counterpartyName: row.counterpartyName,
+        account: row.account,
+        purpose: row.purpose,
+      })));
+    },
+  );
+
+  // ── GET /clients/:id/scheduled-inflows ───────────────────────────────────
+  app.get(
+    '/clients/:id/scheduled-inflows',
+    { preHandler: [auth, reqId, simulateReadFailure] },
+    async (request, reply) => {
+      const id = Number((request.params as { id: string }).id);
+      assertOwner(request.clientId, id);
+      const rows = await db.select().from(scheduledInflows).where(eq(scheduledInflows.clientId, id));
+      return reply.send(rows.map((row) => ({
+        id: row.id,
+        date: row.date,
+        amount: row.amount,
+        counterpartyName: row.counterpartyName,
+        account: row.account,
+        purpose: row.purpose,
+      })));
     },
   );
 

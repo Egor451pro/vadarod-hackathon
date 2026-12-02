@@ -113,6 +113,8 @@ export const auditLog = pgTable('audit_log', {
   requestId: text('request_id'),
   createdAt: timestamp('created_at', { withTimezone: true }).notNull().defaultNow(),
   meta: jsonb('meta'),
+  prevHash: text('prev_hash'),
+  hash: text('hash'),
 });
 
 export const agentSessions = pgTable('agent_sessions', {

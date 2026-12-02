@@ -1233,11 +1233,16 @@ export function ChatSheet({ token, loadingProfile = false, initialPrompt, autoSt
                         : ["Пока нет событий аудита для этого клиента."];
                       if (rows.length) {
                         const stamp = new Date().toISOString().slice(0, 10);
-                        const blob = new Blob([JSON.stringify(rows, null, 2)], { type: "application/json" });
+                        const maskIban = (value: string) =>
+                          value.replace(/\bBY\d{2}[A-Z0-9]{24}\b/g, (iban) => `${iban.slice(0, 4)}…${iban.slice(-4)}`);
+                        const jsonl = rows
+                          .map((row) => maskIban(JSON.stringify(row)))
+                          .join("\n");
+                        const blob = new Blob([jsonl], { type: "application/x-ndjson" });
                         const url = URL.createObjectURL(blob);
                         const a = document.createElement("a");
                         a.href = url;
-                        a.download = `audit-${stamp}.json`;
+                        a.download = `audit-${stamp}.jsonl`;
                         a.click();
                         URL.revokeObjectURL(url);
                       }
@@ -1250,7 +1255,7 @@ export function ChatSheet({ token, loadingProfile = false, initialPrompt, autoSt
                           blocks: [{
                             type: "text",
                             text: rows.length
-                              ? `${lines.join("\n")}\n\nСкачан audit-${new Date().toISOString().slice(0, 10)}.json (${rows.length} событий).`
+                              ? `${lines.join("\n")}\n\nСкачан audit-${new Date().toISOString().slice(0, 10)}.jsonl (${rows.length} событий, IBAN замаскированы).`
                               : lines.join("\n"),
                           }],
                           createdAt: new Date().toISOString(),

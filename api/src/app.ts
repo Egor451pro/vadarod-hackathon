@@ -10,6 +10,7 @@ import { registerAuthRoutes } from './auth/routes.js';
 import { registerBankRoutes } from './modules/bank/routes.js';
 import { registerAgentRoutes } from './modules/agent/routes.js';
 import { registerVoiceRoutes } from './modules/voice.js';
+import { registerOperatorRoutes } from './modules/operator/routes.js';
 
 const __dirname = path.dirname(fileURLToPath(import.meta.url));
 
@@ -82,6 +83,7 @@ export async function buildApp(opts: BuildAppOptions = {}) {
   if (withAgent) {
     await app.register(registerAgentRoutes, { prefix: '/agent' });
     await app.register(registerVoiceRoutes, { prefix: '/voice' });
+    await app.register(registerOperatorRoutes);
   }
 
   if (withAgent) {

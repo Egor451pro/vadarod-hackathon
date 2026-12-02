@@ -255,31 +255,57 @@ export function createHttpBankDataSource(
     },
 
     async getScheduledPayments(clientId) {
-      if (!fallback) return [] as BankScheduledRecord[];
-      const started = Date.now();
-      const rows = await fallback.getScheduledPayments(clientId);
-      opts.onCall?.({
-        method: 'GET',
-        path: '/db_fallback/scheduled_payments',
-        requestId: 'db_fallback',
-        status: 200,
-        ms: Date.now() - started,
-      });
-      return rows;
+      try {
+        const rows = await client.request<Array<{
+          date: string; amount: string; counterpartyName: string; account: string; purpose: string;
+        }>>('GET', `/api/v1/clients/${clientId}/scheduled-payments`);
+        return rows.map((row): BankScheduledRecord => ({
+          date: row.date,
+          amount: row.amount,
+          counterpartyName: row.counterpartyName,
+          account: row.account,
+          purpose: row.purpose,
+        }));
+      } catch (err) {
+        if (!fallback) throw err;
+        const started = Date.now();
+        const rows = await fallback.getScheduledPayments(clientId);
+        opts.onCall?.({
+          method: 'GET',
+          path: '/db_fallback/scheduled_payments',
+          requestId: 'db_fallback',
+          status: 200,
+          ms: Date.now() - started,
+        });
+        return rows;
+      }
     },
 
     async getScheduledInflows(clientId) {
-      if (!fallback) return [] as BankScheduledRecord[];
-      const started = Date.now();
-      const rows = await fallback.getScheduledInflows(clientId);
-      opts.onCall?.({
-        method: 'GET',
-        path: '/db_fallback/scheduled_inflows',
-        requestId: 'db_fallback',
-        status: 200,
-        ms: Date.now() - started,
-      });
-      return rows;
+      try {
+        const rows = await client.request<Array<{
+          date: string; amount: string; counterpartyName: string; account: string; purpose: string;
+        }>>('GET', `/api/v1/clients/${clientId}/scheduled-inflows`);
+        return rows.map((row): BankScheduledRecord => ({
+          date: row.date,
+          amount: row.amount,
+          counterpartyName: row.counterpartyName,
+          account: row.account,
+          purpose: row.purpose,
+        }));
+      } catch (err) {
+        if (!fallback) throw err;
+        const started = Date.now();
+        const rows = await fallback.getScheduledInflows(clientId);
+        opts.onCall?.({
+          method: 'GET',
+          path: '/db_fallback/scheduled_inflows',
+          requestId: 'db_fallback',
+          status: 200,
+          ms: Date.now() - started,
+        });
+        return rows;
+      }
     },
   };
 
