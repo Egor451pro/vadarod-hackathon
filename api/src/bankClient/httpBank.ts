@@ -293,9 +293,11 @@ export function createHttpBankDataSource(
     async getScheduledPayments(clientId) {
       if (!fallback) {
         const rows = await client.request<Array<{
-          date: string; amount: string; counterpartyName: string; account: string; purpose: string;
+          id: string; date: string; amount: string; counterpartyName: string; account: string; purpose: string;
         }>>('GET', `/api/v1/clients/${clientId}/scheduled-payments`);
         return rows.map((row): BankScheduledRecord => ({
+          id: row.id,
+          clientId,
           date: row.date,
           amount: row.amount,
           counterpartyName: row.counterpartyName,
@@ -319,9 +321,11 @@ export function createHttpBankDataSource(
     async getScheduledInflows(clientId) {
       if (!fallback) {
         const rows = await client.request<Array<{
-          date: string; amount: string; counterpartyName: string; account: string; purpose: string;
+          id: string; date: string; amount: string; counterpartyName: string; account: string; purpose: string;
         }>>('GET', `/api/v1/clients/${clientId}/scheduled-inflows`);
         return rows.map((row): BankScheduledRecord => ({
+          id: row.id,
+          clientId,
           date: row.date,
           amount: row.amount,
           counterpartyName: row.counterpartyName,

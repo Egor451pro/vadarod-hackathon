@@ -170,7 +170,7 @@ export const agentUiBlockSchema = z.discriminatedUnion("type", [
     facts: z.array(agentExplainFactSchema).default([]),
     assumptions: z.array(z.string()).default([]),
     formula: z.string().optional(),
-    gaps: z.array(z.string()).default([]),
+    gaps: z.array(z.string()).optional(),
     decision: z.string().optional(),
     clarifyReason: z.string().optional(),
     error: z.string().optional(),
