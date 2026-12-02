@@ -665,7 +665,7 @@ function TraceBlock({
   });
   if (!visibleSteps.length) return null;
   return (
-    <details className="block agent-trace" open={visibleSteps.length <= 6}>
+    <details className="block agent-trace">
       <summary className="agent-trace-summary">
         <strong>{title ?? "Ход агента"}</strong>
         <span className="muted">{visibleSteps.length} шаг{visibleSteps.length === 1 ? "" : visibleSteps.length < 5 ? "а" : "ов"}</span>
