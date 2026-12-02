@@ -311,7 +311,7 @@ export class BrowserVoice {
       // Some browsers only produce decodable audio after stopping the recorder.
       if (final && isCurrent()) {
         this.transcriptHandlers.forEach((handler) => handler("", { final: true }));
-        this.errorHandlers.forEach((handler) => handler("Не удалось распознать запись. Попробуйте ещё раз."));
+        this.errorHandlers.forEach((handler) => handler("Не удалось распознать запись. Напишите запрос в чате или попробуйте микрофон ещё раз."));
       }
     } finally {
       if (this.transcription === controller) this.transcription = null;
@@ -331,7 +331,7 @@ export class BrowserVoice {
       if (caption && onCaption) onCaption(new TextDecoder().decode(Uint8Array.from(atob(caption), ch => ch.charCodeAt(0))));
       await this.playSpeech(audio, signal);
     } catch {
-      if (!signal.aborted) this.errorHandlers.forEach((handler) => handler("Не удалось озвучить ответ."));
+      if (!signal.aborted) this.errorHandlers.forEach((handler) => handler("Не удалось озвучить ответ. Его можно прочитать в чате."));
     } finally {
       if (this.speech === controller) {
         this.speech = null;

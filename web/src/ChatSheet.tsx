@@ -558,7 +558,10 @@ export function ChatSheet({ token, loadingProfile = false, initialPrompt, autoSt
       // Voice transcripts use the same server confirmation policy as typed messages.
       submitTextRef.current(value, { fromVoice: true });
     });
-    const offError = voice.onError(setError);
+    const offError = voice.onError((message) => {
+      setVoiceFlowActive(false);
+      setError(message);
+    });
     const offSpeaking = voice.onSpeakingChange(setSpeaking);
     const offListening = voice.onListeningChange(setListening);
     return () => {
@@ -1073,7 +1076,7 @@ export function ChatSheet({ token, loadingProfile = false, initialPrompt, autoSt
       await voice.startListening();
     } catch {
       setVoiceFlowActive(false);
-      setError("Не удалось включить микрофон. Проверьте разрешение в браузере.");
+      setError("Не удалось включить микрофон. Напишите запрос в чате или проверьте разрешение в браузере.");
     }
   }
 
