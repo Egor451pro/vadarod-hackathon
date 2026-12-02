@@ -1,4 +1,4 @@
-import { useEffect, useState } from "react";
+import { useEffect, useState, type CSSProperties } from "react";
 import {
   bankActivityLabel,
   bankActivityResult,
@@ -63,9 +63,7 @@ export function Blocks({
     onUiAction?.({ actionId: button.id, action: button.action });
   }
 
-  return blocks.map((block, index) => {
-    const blockId = "id" in block ? block.id : undefined;
-    const key = blockId || `${block.type}-${index}`;
+  function renderBlock(block: AgentUiBlock, key: string) {
     switch (block.type) {
       case "text":
         return <div className="block" key={key}>{block.text}</div>;
@@ -433,6 +431,23 @@ export function Blocks({
           </section>
         );
     }
+  }
+
+  return blocks.map((block, index) => {
+    const blockId = "id" in block ? block.id : undefined;
+    const key = blockId || `${block.type}-${index}`;
+    const content = renderBlock(block, key);
+    if (!content) return null;
+    const delayMs = Math.min(index, 6) * 75;
+    return (
+      <div
+        key={key}
+        className="genui-enter"
+        style={{ "--genui-delay": `${delayMs}ms` } as CSSProperties}
+      >
+        {content}
+      </div>
+    );
   });
 }
 
