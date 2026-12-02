@@ -98,7 +98,7 @@ export class OpenAiCompatibleProvider implements AiProvider {
       return this.bank.respond(ctx, userMessage, 'cashflow');
     }
     const continuation = analyticalFollowup(userMessage, ctx.lastResult);
-    if (!ctx.pendingAction && continuation?.intent === 'forecast' && monthlyExpense(userMessage)) {
+    if (!ctx.pendingAction && continuation?.intent === 'forecast' && monthlyExpense(userMessage, ctx.lastResult?.monthlyExpense) !== undefined) {
       return this.bank.respond(ctx, userMessage, 'forecast');
     }
     if (!this.chooseViews && continuation) return this.bank.respond(ctx, userMessage, continuation.intent);
@@ -186,7 +186,10 @@ export class OpenAiCompatibleProvider implements AiProvider {
         return this.bank.respond(ctx, userMessage, args.data.view);
       }
       const rawContent = payload.choices?.[0]?.message?.content;
-      const parsed = rawContent && llmReplySchema.safeParse(JSON.parse(rawContent));
+      const content = rawContent?.trim();
+      const parsed = content && llmReplySchema.safeParse(
+        allowViews && /^[^\s{\[\x60]/u.test(content) ? { text: content } : JSON.parse(content),
+      );
       if (!parsed || !parsed.success) return fallback();
 
       return {

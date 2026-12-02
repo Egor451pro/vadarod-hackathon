@@ -3,6 +3,16 @@ import test from 'node:test';
 import { classifyIntent, DeepSeekAiProvider } from './deepseek.js';
 import { DemoAiProvider } from './demo.js';
 
+test('accepts a plain-text answer in tool mode', async t => {
+  const provider = new DeepSeekAiProvider('test');
+  t.mock.method(globalThis, 'fetch', async () => Response.json({
+    choices: [{ message: { content: 'Календарь кэша показывает движение денег.' } }],
+  }));
+  const reply = await provider.respond({ clientId: 1, sessionId: 'test', history: [] }, 'Зачем нужен календарь кэша?');
+  assert.equal(reply.text, 'Календарь кэша показывает движение денег.');
+  assert.deepEqual(reply.blocks, []);
+});
+
 test('calendar definition stays conversational and a model tool call opens the calendar', async t => {
   const provider = new DeepSeekAiProvider('test');
   const ctx = { clientId: 1, sessionId: 'test', history: [] };

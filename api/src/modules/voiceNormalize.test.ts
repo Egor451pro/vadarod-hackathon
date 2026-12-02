@@ -15,6 +15,14 @@ test('fixes the calendar phrase locally even if DeepSeek is unavailable', async 
   assert.equal(await correctVoiceTranscript(text, 'key', async () => new Response(null, { status: 503 })), text);
 });
 
+test('preserves the month and allows glossary questions about payments', async () => {
+  const mock = (text: string) => async () => Response.json({
+    choices: [{ message: { content: JSON.stringify({ text }) } }],
+  });
+  assert.equal(await correctVoiceTranscript('Прогноз до 5 марта', 'key', mock('Прогноз до 5 мая')), 'Прогноз до 5 марта');
+  assert.equal(await correctVoiceTranscript('Что такое платёжный калиндарь?', 'key', mock('Что такое платёжный календарь?')), 'Что такое платёжный календарь?');
+});
+
 test('accepts a transcript correction and rejects changed figures or negation', async () => {
   const mock = (text: string) => async () => Response.json({
     choices: [{ message: { content: JSON.stringify({ text }) } }],
