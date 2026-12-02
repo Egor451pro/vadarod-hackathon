@@ -9,6 +9,8 @@ test('previews cumulative audio and only finalizes the completed recording', asy
     t.after(() => previous ? Object.defineProperty(globalThis, name, previous) : Reflect.deleteProperty(globalThis, name));
   }
   let recorder: Recorder;
+  let stoppedTracks = 0;
+  let recorderUnavailable = false;
   let level = 128;
   let tick = () => {};
   let now = 100;
@@ -19,7 +21,10 @@ test('previews cumulative audio and only finalizes the completed recording', asy
     mimeType = 'audio/webm';
     ondataavailable?: (event: { data: Blob }) => void;
     onstop?: () => void;
-    constructor() { recorder = this; }
+    constructor() {
+      if (recorderUnavailable) throw new Error('Recorder unavailable');
+      recorder = this;
+    }
     start() { this.state = 'recording'; }
     stop() {
       this.state = 'inactive';
@@ -29,7 +34,7 @@ test('previews cumulative audio and only finalizes the completed recording', asy
     chunk(value: string) { this.ondataavailable?.({ data: new Blob([value]) }); }
   }
   mockGlobal('MediaRecorder', Recorder);
-  mockGlobal('navigator', { mediaDevices: { getUserMedia: async () => ({ getTracks: () => [{ stop() {} }] }) } });
+  mockGlobal('navigator', { mediaDevices: { getUserMedia: async () => ({ getTracks: () => [{ stop() { stoppedTracks++; } }] }) } });
   mockGlobal('AudioContext', class {
     createMediaStreamSource() { return { connect() {} }; }
     createAnalyser() { return { fftSize: 0, getByteTimeDomainData(data: Uint8Array) { data.fill(level); } }; }
@@ -139,4 +144,12 @@ test('previews cumulative audio and only finalizes the completed recording', asy
   recorder!.chunk(audio);
   voice.stop();
   assert.equal(paths.length, requestsBeforeSilence, 'manually stopping before speech does not submit silence');
+  const stoppedBeforeFailure = stoppedTracks;
+  recorderUnavailable = true;
+  await assert.rejects(voice.startListening(), /Recorder unavailable/);
+  assert.equal(stoppedTracks, stoppedBeforeFailure + 1);
+  assert.equal(voice.microphoneStream, null);
+  recorderUnavailable = false;
+  await voice.startListening();
+  assert.equal(recorder!.state, 'recording');
 });

@@ -1510,7 +1510,7 @@ export class DemoAiProvider implements AiProvider {
     const monthly = monthlyExpense(query, previous?.monthlyExpense) ?? (followup ? previous?.monthlyExpense : undefined);
     const requestedStart = monthly ? monthlyExpenseStart(query, today) : undefined;
     if (requestedStart === null) {
-      return { text: 'Укажите действительную дату начала ежемесячных платежей.', blocks: [], intent: 'clarify' };
+      return { text: 'Укажите действительную дату начала ежемесячных платежей.', blocks: [], intent: 'clarify', preserveLastResult: true };
     }
     const monthlyStart = monthly ? requestedStart ?? (followup ? previous?.monthlyStart : undefined) ?? today : undefined;
     const { horizonDays, includeInflows } = runwayOptions(query + (monthly !== undefined && previous?.includeInflows ? ' с учётом поступлений' : ''), today, monthly !== undefined ? previous?.horizonDays ?? 30 : 30);

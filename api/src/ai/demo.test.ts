@@ -394,6 +394,7 @@ test('forecast respects horizon, currency, receipts and conversational refinemen
   const impossibleDate = await provider.respond(recurringContext, 'С 31 февраля ежемесячно плачу 4000');
   assert.match(impossibleDate.text, /дату/u);
   assert.equal(impossibleDate.blocks.length, 0);
+  assert.equal(impossibleDate.preserveLastResult, true);
   for (const [query, days, balance] of [
     ['Прогноз на 14 дней', 14, '700.00'], ['а на неделю?', 7, '1000.00'], ['а с учётом поступлений?', 14, '900.00'],
   ] as const) {

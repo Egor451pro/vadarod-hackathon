@@ -407,7 +407,7 @@ export async function registerAgentRoutes(app: FastifyInstance) {
         await db.update(agentSessions).set({
           pendingAction: aiResp.pendingAction,
           pendingDocumentId: aiResp.pendingDocumentId,
-          lastExplain: lastExplainFromAi(aiResp),
+          lastExplain: aiResp.preserveLastResult ? undefined : lastExplainFromAi(aiResp),
         }).where(and(eq(agentSessions.id, id), eq(agentSessions.status, 'active')));
       }
 
@@ -744,7 +744,7 @@ export async function registerAgentRoutes(app: FastifyInstance) {
         await db.update(agentSessions).set({
           pendingAction: aiResp.pendingAction,
           pendingDocumentId: aiResp.pendingDocumentId,
-          lastExplain: lastExplainFromAi(aiResp),
+          lastExplain: aiResp.preserveLastResult ? undefined : lastExplainFromAi(aiResp),
         }).where(and(eq(agentSessions.id, id), eq(agentSessions.status, 'active')));
       }
 

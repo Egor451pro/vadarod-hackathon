@@ -204,9 +204,13 @@ export class BrowserVoice {
     }
     this.stream = stream;
     const mimeType = pickRecorderMimeType();
-    const recorder = mimeType
-      ? new MediaRecorder(stream, { mimeType, audioBitsPerSecond: AUDIO_BITS_PER_SECOND })
-      : new MediaRecorder(stream, { audioBitsPerSecond: AUDIO_BITS_PER_SECOND });
+    let recorder: MediaRecorder;
+    try {
+      recorder = new MediaRecorder(stream, { mimeType, audioBitsPerSecond: AUDIO_BITS_PER_SECOND });
+    } catch (error) {
+      this.dispose();
+      throw error;
+    }
     this.recorder = recorder;
     let heardReply = false;
     const chunks: Blob[] = [];
@@ -243,12 +247,28 @@ export class BrowserVoice {
       }
       void this.transcribe(blob, listenGen, true);
     };
-    if (!duringReply) recorder.start(RECORDER_TIMESLICE_MS);
-    this.setListening(true);
-    this.startVad(stream, listenGen, () => {
-      heardReply = true;
-      if (recorder.state === "inactive") recorder.start(RECORDER_TIMESLICE_MS);
-    }, duringReply);
+    const reportRecorderError = () => {
+      if (listenGen !== this.listenGeneration) return;
+      this.dispose();
+      this.transcriptHandlers.forEach(handler => handler("", { final: true }));
+      this.errorHandlers.forEach(handler => handler("Не удалось записать звук. Включите микрофон ещё раз."));
+    };
+    recorder.onerror = reportRecorderError;
+    try {
+      if (!duringReply) recorder.start(RECORDER_TIMESLICE_MS);
+      this.startVad(stream, listenGen, () => {
+        heardReply = true;
+        try {
+          if (recorder.state === "inactive") recorder.start(RECORDER_TIMESLICE_MS);
+        } catch {
+          reportRecorderError();
+        }
+      }, duringReply);
+      this.setListening(true);
+    } catch (error) {
+      this.dispose();
+      throw error;
+    }
   }
   stop() {
     this.clearVad();

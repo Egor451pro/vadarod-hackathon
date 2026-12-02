@@ -7,6 +7,7 @@ export interface AiMessage {
 }
 
 export interface AiResponse {
+  preserveLastResult?: boolean;
   monthlyExpense?: number;
   monthlyStart?: string;
   riskExplanation?: string;
