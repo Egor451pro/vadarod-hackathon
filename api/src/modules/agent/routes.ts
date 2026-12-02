@@ -143,7 +143,7 @@ function lastExplainFromAi(aiResp: {
   monthlyExpense?: number;
   monthlyStart?: string;
   riskExplanation?: string;
-  rehearsal?: { amount: number; date: string; title?: string };
+  rehearsal?: { amount: string; date: string; title?: string };
   text?: string;
   intent?: string;
   explainSteps?: string[];
@@ -1218,7 +1218,7 @@ async function applyAiPendingState(params: {
     monthlyExpense?: number;
     monthlyStart?: string;
     riskExplanation?: string;
-    rehearsal?: { amount: number; date: string; title?: string };
+    rehearsal?: { amount: string; date: string; title?: string };
     text?: string;
     intent?: string;
     explainSteps?: string[];

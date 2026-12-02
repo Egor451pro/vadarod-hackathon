@@ -836,7 +836,7 @@ function PaymentRehearsalBlock({ amount, date, delayed, disabled, onChange }: Pa
             <div aria-live="polite">
               <p className="muted">Оплата {rehearsalDateLabel(date)}{afterRevenue ? " после поступления" : ""}</p>
               <p className={firstDeficit ? "rehearsal-balance deficit" : "rehearsal-balance"}>
-                {formatByn(minimum)}
+                {formatByn(minimum.toFixed(2))}
               </p>
               <p className="muted">
                 Минимальный остаток{firstDeficit ? ` · первый дефицит ${rehearsalDateLabel(firstDeficit)}` : " · денег хватает"}
@@ -845,11 +845,11 @@ function PaymentRehearsalBlock({ amount, date, delayed, disabled, onChange }: Pa
                 <div className="rehearsal-recommendation">
                   <p className="muted">Ближайшая подходящая дата</p>
                   <strong>{rehearsalDateLabel(recommendation.date)}{recommendation.afterRevenue ? " после поступления" : ""}</strong>
-                  <p>Минимальный остаток {formatByn(recommendation.minimum)}</p>
+                  <p>Минимальный остаток {formatByn(recommendation.minimum.toFixed(2))}</p>
                 </div>
               )}
               {firstDeficit && !recommendation && (
-                <p className="rehearsal-recommendation">До 31 декабря подходящей даты нет. Самый большой дефицит — {formatByn(-minimum)}.</p>
+                <p className="rehearsal-recommendation">До 31 декабря подходящей даты нет. Самый большой дефицит — {formatByn((-minimum).toFixed(2))}.</p>
               )}
             </div>
             {recommendation && (

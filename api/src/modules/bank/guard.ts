@@ -68,9 +68,13 @@ export function quarantinePaymentPurpose(purpose: string): {
   return { safePurpose: purpose, quarantined: false };
 }
 
+function parseMoneyKop(value: MoneyString | number): number {
+  return typeof value === 'number' ? Math.round(value * 100) : toKop(value);
+}
+
 export function checkInsufficientFunds(balance: MoneyString | number, amount: MoneyString | number): GuardCheck {
-  const bal = toKop(balance);
-  const pay = toKop(amount);
+  const bal = parseMoneyKop(balance);
+  const pay = parseMoneyKop(amount);
   if (pay <= 0) return { ok: false, text: 'Сумма платежа должна быть больше нуля', code: 'INVALID_AMOUNT' };
   if (pay > bal) {
     return {
@@ -95,8 +99,8 @@ export function checkAnomalyAmount(params: {
   historyAmounts: Array<MoneyString | number>;
   thresholdPct?: number;
 }): GuardCheck {
-  const pay = toKop(params.amount);
-  const history = params.historyAmounts.map((v) => toKop(v)).filter((v) => v > 0);
+  const pay = parseMoneyKop(params.amount);
+  const history = params.historyAmounts.map((v) => parseMoneyKop(v)).filter((v) => v > 0);
   if (history.length < 3) {
     return { ok: true, text: 'Недостаточно истории для anomaly-проверки' };
   }
@@ -117,7 +121,7 @@ export function checkDailyLimit(params: {
   paidTodayKop?: number;
   limitKop?: number;
 }): GuardCheck {
-  const pay = toKop(params.amount);
+  const pay = parseMoneyKop(params.amount);
   const paid = params.paidTodayKop ?? 0;
   const limit = params.limitKop ?? DEFAULT_DAILY_LIMIT_KOP;
   if (paid + pay > limit) {
@@ -136,13 +140,13 @@ export function checkDuplicatePayment(params: {
   recent: Array<{ amount: MoneyString | number; payeeKey: string; daysAgo: number }>;
   withinDays?: number;
 }): GuardCheck {
-  const pay = toKop(params.amount);
+  const pay = parseMoneyKop(params.amount);
   const window = params.withinDays ?? 3;
   const dup = params.recent.some(
     (row) =>
       row.daysAgo <= window
       && row.payeeKey === params.payeeKey
-      && toKop(row.amount) === pay,
+      && parseMoneyKop(row.amount) === pay,
   );
   if (dup) {
     return {

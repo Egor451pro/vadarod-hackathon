@@ -11,7 +11,7 @@ export interface AiResponse {
   monthlyExpense?: number;
   monthlyStart?: string;
   riskExplanation?: string;
-  rehearsal?: { amount: number; date: string; title?: string };
+  rehearsal?: { amount: string; date: string; title?: string };
   text: string;
   blocks: AgentUiBlock[];
   intent?: string;
