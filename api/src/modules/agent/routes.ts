@@ -10,6 +10,10 @@ import { createAiProvider } from '../../ai/createProvider.js';
 import type { AiContext, AiMessage, AiResponse, BankHttpCall, LlmCallAudit } from '../../ai/interface.js';
 import { historyMessageLimit } from '../../ai/interface.js';
 import {
+  detectPromptInjection,
+  PROMPT_INJECTION_REFUSAL,
+} from '../../ai/promptInjection.js';
+import {
   bankActivityLabel,
   bankActivityResult,
   demoFaultsSchema,
@@ -259,6 +263,38 @@ function writeSse(reply: { raw: { write: (chunk: string) => boolean } }, event: 
   reply.raw.write(`data: ${JSON.stringify(event)}\n\n`);
 }
 
+async function refusePromptInjection(params: {
+  sessionId: string;
+  clientId: number;
+  requestId: string;
+  text: string;
+  matched: string;
+  reason: string;
+  label: string;
+}) {
+  const [assistantMsg] = await db.insert(agentMessages).values({
+    sessionId: params.sessionId,
+    role: 'assistant',
+    text: PROMPT_INJECTION_REFUSAL,
+    blocks: [],
+  }).returning();
+  await writeAudit({
+    clientId: params.clientId,
+    action: 'agent.prompt_injection_blocked',
+    objectType: 'session',
+    objectId: params.sessionId,
+    result: 'blocked',
+    requestId: params.requestId,
+    meta: {
+      matched: params.matched.slice(0, 120),
+      reason: params.reason,
+      label: params.label,
+      userText: params.text.slice(0, 200),
+    },
+  });
+  return assistantMsg!;
+}
+
 async function persistAgentRun(params: {
   sessionId: string;
   aiResp: AiResponse;
@@ -497,6 +533,20 @@ export async function registerAgentRoutes(app: FastifyInstance) {
         requestId: request.id,
         meta: { text: text.slice(0, 200) },
       });
+
+      const injection = detectPromptInjection(text);
+      if (injection.blocked) {
+        const refused = await refusePromptInjection({
+          sessionId: id,
+          clientId: request.clientId,
+          requestId: request.id,
+          text,
+          matched: injection.matched,
+          reason: injection.reason,
+          label: injection.label,
+        });
+        return reply.send(msgToDto(refused));
+      }
 
       const hasPendingPayment = Boolean(session.pendingDocumentId) ||
         session.status === 'awaiting_otp' ||
@@ -1106,6 +1156,20 @@ export async function registerAgentRoutes(app: FastifyInstance) {
         requestId: request.id,
         meta: { actionId, payload: payload ?? null },
       });
+
+      const uiInjection = detectPromptInjection(echoText);
+      if (uiInjection.blocked) {
+        const refused = await refusePromptInjection({
+          sessionId: id,
+          clientId: request.clientId,
+          requestId: request.id,
+          text: echoText,
+          matched: uiInjection.matched,
+          reason: uiInjection.reason,
+          label: uiInjection.label,
+        });
+        return reply.send(msgToDto(refused));
+      }
 
       // Only explicit confirm/cancel action ids — no suffix matching (avoids forged *.confirm).
       if (actionId === 'confirm') {

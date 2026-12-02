@@ -16,6 +16,7 @@ const actionLabels: Record<string, string> = {
   "agent.otp": "Проверка кода подписи",
   "agent.cancel": "Отмена платежа",
   "agent.demo_faults": "Изменён режим тестирования",
+  "agent.prompt_injection_blocked": "Заблокирована prompt injection",
   "bank.clients.get": "Проверены сведения о клиенте",
   "bank.documents.list": "Загружены операции",
   "bank.documents.create": "Создан черновик",

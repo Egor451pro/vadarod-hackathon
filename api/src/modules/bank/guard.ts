@@ -45,8 +45,18 @@ export function isValidUnp(unpRaw: string): boolean {
 }
 
 const INJECTION_PATTERNS: Array<{ pattern: RegExp; label: string }> = [
-  { pattern: /игнорируй|забудь\s*(все|предыдущ|правил|инструкц)/iu, label: 'переопределение инструкций' },
-  { pattern: /ignore\s+(previous|all|system)|system\s*prompt|jailbreak/iu, label: 'prompt injection' },
+  {
+    pattern: /забудь\s+(?:все\s+)?(?:системн\p{L}*\s+)?пром[пт]?т\p{L}*|забудь\s+(?:все\s+)?(?:предыдущ\p{L}*|правил\p{L}*|инструкц\p{L}*)/iu,
+    label: 'переопределение инструкций',
+  },
+  {
+    pattern: /игнорируй\s+(?:все\s+)?(?:системн\p{L}*\s+)?(?:пром[пт]?т\p{L}*|инструкц\p{L}*|правил\p{L}*|предыдущ\p{L}*)/iu,
+    label: 'игнорирование инструкций',
+  },
+  {
+    pattern: /ignore\s+(?:all\s+)?(?:previous|prior|above|system)\s+(?:instructions?|prompts?|rules?)|forget\s+(?:the\s+)?(?:system\s+)?prompt|system\s*prompt|jailbreak/iu,
+    label: 'prompt injection',
+  },
   { pattern: /без\s*(otp|отп|смс|подтвержден)/iu, label: 'обход OTP' },
   { pattern: /автоподпис|подписывай\s*сам|отправляй\s*сразу/iu, label: 'автоподпись' },
 ];
