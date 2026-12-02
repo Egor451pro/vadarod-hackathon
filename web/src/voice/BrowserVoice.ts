@@ -154,7 +154,7 @@ export class BrowserVoice {
         if (!heardSpeech) {
           heardSpeech = true;
           speechStartedAt = now;
-          if (waitingForReply) startedAt = now;
+          startedAt = now;
           onSpeech();
         }
         peakRms = Math.max(peakRms, rms);

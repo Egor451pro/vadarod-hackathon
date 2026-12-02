@@ -378,6 +378,16 @@ test('forecast respects horizon, currency, receipts and conversational refinemen
   assert.match(withHorizonFirst.text, /3 × 4000,00 BYN/);
   const noExpense = await provider.respond({ ...ctx, lastResult: { ...lastResult, horizonDays: 90 } }, 'А если я не плачу 4000 каждый месяц?');
   assert.equal(noExpense.blocks.find(b => b.type === 'forecast')?.projectedBalance, '400.00');
+  const recurringContext = { ...ctx, lastResult: { ...lastResult, horizonDays: 90, monthlyExpense: 4000 } };
+  const shorter = await provider.respond(recurringContext, 'А на 60 дней?');
+  assert.match(shorter.text, /За 60 дней: 2 × 4000,00 BYN/);
+  const receipts = await provider.respond(recurringContext, 'А с учётом поступлений?');
+  assert.match(receipts.text, /За 90 дней: 3 × 4000,00 BYN/);
+  assert.equal(receipts.includeInflows, true);
+  const stopped = await provider.respond(recurringContext, 'Я больше не плачу каждый месяц');
+  assert.equal(stopped.monthlyExpense, 0);
+  const delayed = await provider.respond(recurringContext, 'Каждый месяц плачу 4000, но только с января');
+  assert.match(delayed.text, /За 90 дней: 2 × 4000,00 BYN/);
   for (const [query, days, balance] of [
     ['Прогноз на 14 дней', 14, '700.00'], ['а на неделю?', 7, '1000.00'], ['а с учётом поступлений?', 14, '900.00'],
   ] as const) {

@@ -61,10 +61,12 @@ export function extractDemoBankFault(text: string): string | undefined {
 export function monthlyExpense(text: string, previous?: number): number | undefined {
   const revision = previous !== undefined && /^(?:нет[, ]+|лучше\s+|а если\s+)?(?:по\s+|сумму\s+на\s+)(.+)$/iu.exec(text.trim());
   if (!revision && (!/(?:каждый месяц|ежемесячно|раз в месяц)/iu.test(text) || !/плачу|платить|платёж|платеж|трачу|расход|перевожу/iu.test(text))) return;
+  const stopped = /(?:^|\s)(?:не|перестану|перестать)\s+(?:буду\s+)?(?:плачу|платить|трачу|тратить|перевожу|переводить)/iu.test(text);
+  if (stopped && previous !== undefined) return 0;
   const clause = revision ? revision[1]! : text.replace(/(?:на|через|за)\s+\d+\s+(?:день|дня|дней|недел\p{L}*|месяц\p{L}*)(?!\p{L})/giu, ' ');
   const amount = extractAmount(clause.replace(/[?!]/gu, ' ')).amount;
   if (amount === null || amount < 0) return;
-  return /(?:^|\s)(?:не|перестану|перестать)\s+(?:буду\s+)?(?:плачу|платить|трачу|тратить|перевожу|переводить)/iu.test(text) ? 0 : amount;
+  return stopped ? 0 : amount;
 }
 
 export function analyticalFollowup(text: string, last: AiContext['lastResult']): { intent: Intent; query: string } | undefined {

@@ -9,6 +9,20 @@ export function addDays(date: string, days: number) {
   return new Date(Date.parse(date + 'T00:00:00Z') + days * DAY_MS).toISOString().slice(0, 10);
 }
 
+const monthNames = 'января февраля марта апреля мая июня июля августа сентября октября ноября декабря'.split(' ');
+
+export function monthlyExpenseStart(query: string, today: string): string | undefined {
+  const match = /(?<!\p{L})с\s+(?:(\d{1,2})\s+)?(января|февраля|марта|апреля|мая|июня|июля|августа|сентября|октября|ноября|декабря)(?:\s+(\d{4})(?!\d))?(?!\p{L})/iu.exec(query);
+  if (!match) return;
+  const [year, month] = today.split('-').map(Number) as [number, number];
+  const targetMonth = monthNames.indexOf(match[2]!.toLowerCase()) + 1;
+  const targetYear = match[3] ? Number(match[3]) : year + Number(targetMonth < month);
+  const day = Number(match[1] ?? 1);
+  const monthEnd = new Date(Date.UTC(targetYear, targetMonth, 0)).getUTCDate();
+  if (day < 1 || day > monthEnd) return;
+  return new Date(Date.UTC(targetYear, targetMonth - 1, day)).toISOString().slice(0, 10);
+}
+
 const countWords: Record<string, number> = {
   один: 1, одну: 1, одна: 1, два: 2, две: 2, три: 3, четыре: 4, пять: 5,
   шесть: 6, семь: 7, восемь: 8, девять: 9, десять: 10,

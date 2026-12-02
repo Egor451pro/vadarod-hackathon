@@ -20,6 +20,8 @@ test('preserves the month and allows glossary questions about payments', async (
     choices: [{ message: { content: JSON.stringify({ text }) } }],
   });
   assert.equal(await correctVoiceTranscript('Прогноз до 5 марта', 'key', mock('Прогноз до 5 мая')), 'Прогноз до 5 марта');
+  assert.equal(await correctVoiceTranscript('Прогноз до конца марта', 'key', mock('Прогноз с начала марта')), 'Прогноз до конца марта');
+  assert.equal(await correctVoiceTranscript('Расходы Альфы за год', 'key', mock('Расходы Беты за год')), 'Расходы Альфы за год');
   assert.equal(await correctVoiceTranscript('Что такое платёжный калиндарь?', 'key', mock('Что такое платёжный календарь?')), 'Что такое платёжный календарь?');
 });
 

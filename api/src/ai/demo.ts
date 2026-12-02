@@ -7,7 +7,7 @@ import { randomUUID } from 'node:crypto';
 import type { AiContext, AiMessage, AiProvider, AiResponse } from './interface.js';
 import { formatByn, type AgentUiBlock } from '@vadarod/shared';
 import { formatMinskDate, formatMinskDateTime, minskIsoDay } from './dates.js';
-import { addDays, calculateRunway, HISTORY_DAYS, runwayOptions } from './runway.js';
+import { addDays, calculateRunway, HISTORY_DAYS, monthlyExpenseStart, runwayOptions } from './runway.js';
 import { bankFailureIntroduction, bankFailureStage, type BankFailureWording } from './bankFailure.js';
 import { explainFromReferences, getKnowledgeReferences, isKnowledgeQuestion } from './knowledge.js';
 import { findSelectedAccount, getPaymentFollowup, rememberPaymentDetails, requestedRecipientAccount } from './paymentContext.js';
@@ -375,7 +375,7 @@ export class DemoAiProvider implements AiProvider {
           case 'create_payment':
             return await this.handleCreatePayment(effectiveCtx, userMessage, steps);
           case 'forecast':
-            return await this.handleForecast(effectiveCtx, userMessage, steps);
+            return await this.handleForecast(effectiveCtx, userMessage, steps, continuation?.intent === 'forecast');
           case 'runway':
             return await this.handleRunway(effectiveCtx, userMessage);
           case 'cashflow':
@@ -1504,10 +1504,11 @@ export class DemoAiProvider implements AiProvider {
     };
   }
 
-  private async handleForecast(ctx: AiContext, query: string, steps: string[]): Promise<AiResponse> {
+  private async handleForecast(ctx: AiContext, query: string, steps: string[], followup: boolean): Promise<AiResponse> {
     const today = minskIsoDay(new Date());
     const previous = ctx.lastResult?.intent === 'forecast' ? ctx.lastResult : undefined;
-    const monthly = monthlyExpense(query, previous?.monthlyExpense);
+    const monthly = monthlyExpense(query, previous?.monthlyExpense) ?? (followup ? previous?.monthlyExpense : undefined);
+    const monthlyStart = monthly ? monthlyExpenseStart(query, today) ?? (followup ? previous?.monthlyStart : undefined) ?? today : undefined;
     const { horizonDays, includeInflows } = runwayOptions(query + (monthly !== undefined && previous?.includeInflows ? ' с учётом поступлений' : ''), today, monthly !== undefined ? previous?.horizonDays ?? 30 : 30);
     const end = addDays(today, horizonDays - 1);
     const bank = this.source();
@@ -1525,18 +1526,25 @@ export class DemoAiProvider implements AiProvider {
     const outflow = sumInPeriod(scheduled);
     const inflow = sumInPeriod(receipts);
     let payments = 0;
-    if (monthly) {
-      const start = new Date(today + 'T00:00:00Z');
+    let firstPayment: string | undefined;
+    if (monthlyStart) {
+      const start = new Date(monthlyStart + 'T00:00:00Z');
       for (let offset = 0; ; offset++) {
         const monthEnd = new Date(Date.UTC(start.getUTCFullYear(), start.getUTCMonth() + offset + 1, 0));
         monthEnd.setUTCDate(Math.min(start.getUTCDate(), monthEnd.getUTCDate()));
-        if (monthEnd.toISOString().slice(0, 10) > end) break;
+        const paymentDate = monthEnd.toISOString().slice(0, 10);
+        if (paymentDate > end) break;
+        if (paymentDate < today) continue;
+        firstPayment ??= paymentDate;
         payments++;
       }
     }
     const extra = (monthly ?? 0) * payments;
     const projected = opening - outflow + inflow - extra;
-    const scenario = monthly ? ` За ${horizonDays} дней: ${payments} × ${formatByn(monthly)} = ${formatByn(extra)} дополнительных расходов. Первый платёж условно сегодня, затем раз в месяц сверх уже запланированных.` : monthly === 0 ? ' Дополнительные ежемесячные расходы исключены из сценария.' : '';
+    const schedule = firstPayment
+      ? `Первый платёж в прогнозе — ${formatMinskDate(new Date(firstPayment + 'T12:00:00Z'))}. Расходы ежемесячные, сверх уже запланированных.`
+      : 'Дополнительные платежи начинаются за пределами периода прогноза.';
+    const scenario = monthly ? ` За ${horizonDays} дней: ${payments} × ${formatByn(monthly)} = ${formatByn(extra)} дополнительных расходов. ${schedule}` : monthly === 0 ? ' Дополнительные ежемесячные расходы исключены из сценария.' : '';
     const rationale = `По плану на ${formatMinskDate(new Date(end + 'T12:00:00Z'))} ${projected < 0 ? 'не хватит' : 'останется'} ${formatByn(Math.abs(projected))}.` + scenario;
     const facts = [`Текущий остаток — ${formatByn(opening)}`, `Платежи за период — ${formatByn(outflow)}`];
     if (includeInflows) facts.push(`Ожидаемые поступления — ${formatByn(inflow)}`);
@@ -1544,11 +1552,11 @@ export class DemoAiProvider implements AiProvider {
     steps.push('Сложены остатки на счетах в BYN.', `Учтён график с ${today} по ${end} включительно.`);
     if (monthly) {
       facts.push(`Дополнительные расходы — ${payments} × ${formatByn(monthly)} = ${formatByn(extra)}.`);
-      assumptions.push('Первый дополнительный платёж условно сегодня, затем раз в месяц сверх уже запланированных.');
+      assumptions.push(schedule);
       steps.push('Дополнительные ежемесячные расходы вычтены из прогнозного остатка.');
     }
     if (monthly === 0) facts.push('Дополнительные ежемесячные расходы — 0 BYN.');
-    return { text: rationale, blocks: withWhyButton([{ type: 'forecast', horizonDays, projectedBalance: projected.toFixed(2), rationale, facts, assumptions }]), intent: 'forecast', includeInflows, monthlyExpense: monthly, explainSteps: steps };
+    return { text: rationale, blocks: withWhyButton([{ type: 'forecast', horizonDays, projectedBalance: projected.toFixed(2), rationale, facts, assumptions }]), intent: 'forecast', includeInflows, monthlyExpense: monthly, monthlyStart, explainSteps: steps };
   }
 
   private async handleCashflow(

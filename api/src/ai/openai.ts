@@ -99,8 +99,9 @@ export class OpenAiCompatibleProvider implements AiProvider {
     }
     const continuation = analyticalFollowup(userMessage, ctx.lastResult);
     if (!ctx.pendingAction && !ctx.pendingDocumentId
-      && (continuation?.intent === 'forecast' || /^\s*(?:(?:сделай|построй|покажи)\s+)?прогноз\s+на\s+/iu.test(userMessage))
-      && monthlyExpense(userMessage, ctx.lastResult?.monthlyExpense) !== undefined) {
+      && (continuation?.intent === 'forecast'
+        || (/^\s*(?:(?:сделай|построй|покажи)\s+)?прогноз\s+на\s+/iu.test(userMessage)
+          && monthlyExpense(userMessage, ctx.lastResult?.monthlyExpense) !== undefined))) {
       return this.bank.respond(ctx, userMessage, 'forecast');
     }
     if (!this.chooseViews && continuation) return this.bank.respond(ctx, userMessage, continuation.intent);

@@ -8,6 +8,7 @@ export interface AiMessage {
 
 export interface AiResponse {
   monthlyExpense?: number;
+  monthlyStart?: string;
   riskExplanation?: string;
   rehearsal?: { amount: number; date: string; title?: string };
   text: string;
@@ -30,7 +31,7 @@ export interface AiContext {
   clientId: number;
   sessionId: string;
   history: AiMessage[];
-  lastResult?: { monthlyExpense?: number; riskExplanation?: string; rehearsal?: AiResponse['rehearsal']; intent?: string | null; horizonDays?: number; includeInflows?: boolean; steps?: string[]; facts?: string[]; assumptions?: string[] } | null;
+  lastResult?: { monthlyExpense?: number; monthlyStart?: string; riskExplanation?: string; rehearsal?: AiResponse['rehearsal']; intent?: string | null; horizonDays?: number; includeInflows?: boolean; steps?: string[]; facts?: string[]; assumptions?: string[] } | null;
   pendingDocumentId?: number | null;
   pendingAction?: string | null;
   /** One-shot /bank-500 slash command. */

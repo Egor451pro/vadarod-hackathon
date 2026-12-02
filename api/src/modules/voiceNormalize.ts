@@ -4,13 +4,17 @@ const sensitive = /(?:парол|пин[ -]?код|код|реквизит|\b(?:
 const payment = /(?:плат|перев[еёо]|спис|черновик|отмен|подтвер|подпис|отправ)/iu;
 const glossary = /^(?:а\s+)?(?:что такое|что значит|что означает|зачем нужен\p{L}*)\s+(?:плат[её]жн\p{L}* (?:кал\p{L}*|поруч\p{L}*|документ\p{L}*)|плат[её]ж)\s*[?.!]*$/iu;
 const calendarWords = /^(?:январ|феврал|март|апрел|ма[йяюе]|июн|июл|август|сентябр|октябр|ноябр|декабр|пятниц|недел|месяц|квартал|год)\p{L}*$/iu;
+const periodWords = /^(?:до|после|между|начал\p{L}*|кон[ецц]\p{L}*|середин\p{L}*)$/iu;
 const protectedWords = /^(?:не|нет|без|да|стоп|можно|что|как|зачем|когда|сколько|если|сегодня|завтра|вчера|послезавтра|минус|плюс|кажд\p{L}*|ежемесяч\p{L}*|полтор\p{L}*|од[и,н]\p{L}*|дв[аеу]\p{L}*|тр[иеё]\p{L}*|четыр\p{L}*|пят\p{L}*|шест\p{L}*|сем\p{L}*|восем\p{L}*|девят\p{L}*|десят\p{L}*|сто|сот\p{L}*|двест\p{L}*|тысяч\p{L}*|миллион\p{L}*|рубл\p{L}*|копе\p{L}*|понедельник\p{L}*|вторник\p{L}*|сред[ауые]|четверг\p{L}*|суббот\p{L}*|воскресен\p{L}*|\p{L}*(?:надцать|дцать|десят|сот)|BYN|USD|EUR|RUB)$/iu;
 const correctionSchema = z.object({ text: z.string().trim().min(1).max(1000) }).strict();
 
 function protectedParts(text: string) {
+  const words = text.toLowerCase().match(/[\p{L}]+/gu) ?? [];
+  const hasPeriod = words.some(word => calendarWords.test(word) || /^(?:день|дня|дней)$/u.test(word));
   return [
     text.match(/[+−-]?\d+(?:(?:[.,:/-]|[ \u00a0\u202f](?=\d{3}(?!\d)))\d+)*|[%₽$€]/gu) ?? [],
-    (text.toLowerCase().match(/[\p{L}]+/gu) ?? []).filter(word => protectedWords.test(word) || calendarWords.test(word)),
+    words.filter(word => protectedWords.test(word) || calendarWords.test(word) ||
+      (hasPeriod && (periodWords.test(word) || ['с', 'со', 'на', 'к', 'за', 'по'].includes(word)))),
   ];
 }
 
@@ -36,6 +40,9 @@ export async function correctVoiceTranscript(text: string, key?: string, request
     const parsed = correctionSchema.safeParse(JSON.parse(result.choices?.[0]?.message?.content ?? 'null'));
     if (!parsed.success) return text;
     const corrected = normalizeVoiceTranscript(parsed.data.text);
+    const originalNames = text.match(/(?<=\s)\p{Lu}\p{Ll}+(?!\p{L})/gu) ?? [];
+    const correctedWords: string[] = corrected.toLowerCase().match(/[\p{L}]+/gu) ?? [];
+    if (originalNames.some(name => !correctedWords.includes(name.toLowerCase()))) return text;
     if (sensitive.test(corrected) || (payment.test(corrected) && !(isGlossary && glossary.test(corrected))) ||
       JSON.stringify(protectedParts(text)) !== JSON.stringify(protectedParts(corrected))) return text;
     return corrected;

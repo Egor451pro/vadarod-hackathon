@@ -37,8 +37,16 @@ test('previews cumulative audio and only finalizes the completed recording', asy
   });
 
   const requested: Promise<string>[] = [];
+  const paths: string[] = [];
   const responses: ((value: Response) => void)[] = [];
-  t.mock.method(globalThis, 'fetch', (_url: string, options: RequestInit) => {
+  let paused = false;
+  mockGlobal('Audio', class {
+    async play() {}
+    pause() { paused = true; }
+  });
+  t.mock.method(globalThis, 'fetch', (url: string, options: RequestInit) => {
+    if (url === '/voice/tts') return Promise.resolve(new Response('synthetic audio'));
+    paths.push(url);
     requested.push((options.body as Blob).text());
     return new Promise<Response>((resolve) => responses.push(resolve));
   });
@@ -69,6 +77,7 @@ test('previews cumulative audio and only finalizes the completed recording', asy
   responses[1]!(Response.json({ text: 'stale' }));
   await flush();
   assert.deepEqual(transcripts, [['preview', false], ['final', true]]);
+  assert.deepEqual(paths, ['/voice/transcribe', '/voice/transcribe', '/voice/transcribe?final=true']);
 
   await voice.startListening(true);
   now += 20_000;
@@ -90,4 +99,27 @@ test('previews cumulative audio and only finalizes the completed recording', asy
   responses.at(-1)!(Response.json({ text: 'second turn' }));
   await flush();
   assert.deepEqual(transcripts.at(-1), ['second turn', true]);
+
+  await voice.startListening();
+  now += 14_500;
+  level = 160;
+  tick();
+  now += 1000;
+  tick();
+  assert.equal(recorder!.state, 'recording', 'speech starting near the idle limit gets a full turn');
+
+  voice.dispose();
+  const playback = voice.speak('Ответ ассистента', 'xenia');
+  await flush();
+  await voice.startListening(true);
+  level = 128;
+  tick();
+  assert.equal(recorder!.state, 'inactive', 'silence during playback is not sent to Whisper');
+  level = 160;
+  tick();
+  now += 350;
+  tick();
+  await playback;
+  assert.equal(paused, true, 'speaking over the assistant interrupts playback');
+  assert.equal(recorder!.state, 'recording');
 });
