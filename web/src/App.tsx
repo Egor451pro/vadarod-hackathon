@@ -6,6 +6,7 @@ import { DEMO_CLIENTS } from "./clients";
 import { ChatSheet } from "./ChatSheet";
 import { AiLogo } from "./AiLogo";
 import { HomeIcon } from "./HomeIcon";
+import { paymentRehearsalLink, paymentRehearsalPrompt } from "./paymentRehearsal";
 import {
   AccountsView,
   DocumentsView,
@@ -66,8 +67,9 @@ export function App() {
   const [documents, setDocuments] = useState<LoadResult<BankDocument[]> | null>(null);
   const [operationsReload, setOperationsReload] = useState(0);
   const [filter, setFilter] = useState<OperationFilter>("all");
-  const [chatOpen, setChatOpen] = useState(false);
-  const [chatPrompt, setChatPrompt] = useState<string | undefined>(undefined);
+  const [openRehearsal] = useState(() => new URLSearchParams(location.search).get("demo") === paymentRehearsalLink);
+  const [chatOpen, setChatOpen] = useState(openRehearsal);
+  const [chatPrompt, setChatPrompt] = useState<string | undefined>(openRehearsal ? paymentRehearsalPrompt : undefined);
   const [chatAutoVoice, setChatAutoVoice] = useState(false);
   const [insightDismissed, setInsightDismissed] = useState(false);
   const [theme, setTheme] = useState<"light" | "dark">(() => {
@@ -559,12 +561,12 @@ export function App() {
               className="proactive-toast-main"
               onClick={() => {
                 setInsightDismissed(true);
-                openChat("Покажи календарь кэша");
+                openChat(paymentRehearsalPrompt);
               }}
             >
               <span className="proactive-toast-copy">
                 <strong>18 дек. остаток упадёт до 1 400 BYN</strong>
-                <span>Открыть календарь кэша</span>
+                <span>{paymentRehearsalPrompt}</span>
               </span>
             </button>
             <button

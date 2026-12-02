@@ -170,6 +170,12 @@ export const agentUiBlockSchema = z.discriminatedUnion("type", [
     maxAmount: z.string().optional(),
   }),
   z.object({
+    type: z.literal("payment_rehearsal_demo"),
+    amount: z.number(),
+    date: z.string(),
+    delayed: z.boolean(),
+  }),
+  z.object({
     type: z.literal("insight"),
     title: z.string(),
     severity: z.enum(["info", "warning", "critical"]).default("info"),

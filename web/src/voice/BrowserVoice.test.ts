@@ -122,4 +122,23 @@ test('previews cumulative audio and only finalizes the completed recording', asy
   await playback;
   assert.equal(paused, true, 'speaking over the assistant interrupts playback');
   assert.equal(recorder!.state, 'recording');
+
+  const vadBeforeHold = tick;
+  const finalsBeforeHold = paths.filter(path => path.endsWith('final=true')).length;
+  await voice.startListening(false, true);
+  assert.equal(tick, vadBeforeHold, 'hold mode does not start the silence timer');
+  recorder!.chunk(audio);
+  assert.equal(paths.filter(path => path.endsWith('final=true')).length, finalsBeforeHold);
+  assert.equal(recorder!.state, 'recording');
+  voice.stop();
+  assert.equal(paths.filter(path => path.endsWith('final=true')).length, finalsBeforeHold + 1);
+  responses.at(-1)!(Response.json({ text: 'held turn' }));
+  await flush();
+  assert.deepEqual(transcripts.at(-1), ['held turn', true]);
+
+  await voice.startListening(false, true);
+  recorder!.chunk(audio);
+  voice.cancelListening();
+  assert.equal(paths.filter(path => path.endsWith('final=true')).length, finalsBeforeHold + 1);
+  assert.equal(voice.microphoneStream, null);
 });

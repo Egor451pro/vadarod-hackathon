@@ -15,7 +15,8 @@
     "test": "npm run test -w api",
     "test:report": "npm run test:report -w api",
     "smoke": "node scripts/smoke.mjs",
-    "smoke:local": "node scripts/smoke-local.mjs"
+    "smoke:local": "node scripts/smoke-local.mjs",
+    "build:ios": "npm run build -w web -- --mode ios && cap sync ios"
   },
   "engines": {
     "node": ">=20"
@@ -24,5 +25,12 @@
     "esbuild@0.18.20": true,
     "esbuild@0.19.12": true,
     "esbuild@0.28.2": true
+  },
+  "dependencies": {
+    "@capacitor/core": "8.6.3",
+    "@capacitor/ios": "8.6.3"
+  },
+  "devDependencies": {
+    "@capacitor/cli": "8.6.3"
   }
 }

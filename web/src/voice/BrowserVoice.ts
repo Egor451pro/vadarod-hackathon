@@ -1,3 +1,4 @@
+import { fetchSpeechAudio, transcribeAudio } from "../backendFetch";
 import type { VoiceSpeaker } from '@vadarod/shared';
 
 const SILENCE_MS = 2000;
@@ -168,19 +169,17 @@ export class BrowserVoice {
       if (now - silenceStartedAt >= SILENCE_MS) this.stop();
     }, VAD_INTERVAL_MS);
   }
-  async startListening(duringReply = false) {
+  async startListening(duringReply = false, manual = false) {
     // Barge-in path: interrupt() stops TTS before a new recording starts.
     if (!duringReply) this.interrupt();
     // Invalidate any in-flight onstop from a previous recorder before stopping it.
-    this.listenGeneration += 1;
-    this.transcription?.abort();
-    this.transcription = null;
-    this.stop();
+    this.cancelListening();
     const listenGen = this.listenGeneration;
     let stream: MediaStream;
     try {
       stream = await navigator.mediaDevices.getUserMedia(MIC_CONSTRAINTS);
     } catch {
+      if (listenGen !== this.listenGeneration) return;
       // Some browsers reject exact sampleRate — retry with processing flags only.
       stream = await navigator.mediaDevices.getUserMedia({
         audio: {
@@ -234,7 +233,7 @@ export class BrowserVoice {
     };
     if (!duringReply) recorder.start(RECORDER_TIMESLICE_MS);
     this.setListening(true);
-    this.startVad(stream, listenGen, () => {
+    if (!manual) this.startVad(stream, listenGen, () => {
       heardReply = true;
       if (recorder.state === "inactive") recorder.start(RECORDER_TIMESLICE_MS);
     }, duringReply);
@@ -249,13 +248,17 @@ export class BrowserVoice {
     this.recorder = null;
     if (this.listening) this.setListening(false);
   }
-  dispose() {
+  cancelListening() {
     this.listenGeneration += 1;
     this.transcription?.abort();
-    if (this.recorder) this.recorder.onstop = null;
+    this.transcription = null;
     this.stop();
     this.stream?.getTracks().forEach((track) => track.stop());
     this.stream = null;
+  }
+
+  dispose() {
+    this.cancelListening();
     this.interrupt();
   }
   private async transcribe(audio: Blob, listenGen: number, final: boolean) {
@@ -263,18 +266,7 @@ export class BrowserVoice {
     this.transcription = controller;
     const isCurrent = () => !controller.signal.aborted && listenGen === this.listenGeneration;
     try {
-      const response = await fetch(final ? "/voice/transcribe?final=true" : "/voice/transcribe", {
-        method: "POST",
-        headers: {
-          authorization: `Bearer ${this.token}`,
-          "content-type": audio.type || "audio/webm",
-        },
-        body: audio,
-        signal: controller.signal,
-      });
-      if (!response.ok) throw new Error();
-      const data: { text: string } = await response.json();
-      const text = normalizeTranscript(data.text ?? "");
+      const text = normalizeTranscript(await transcribeAudio(audio, this.token, controller.signal, final));
       if (!isCurrent()) return;
       if (!text) {
         if (final) {
@@ -303,19 +295,10 @@ export class BrowserVoice {
     this.setSpeaking(true);
 
     try {
-        const response = await fetch("/voice/tts", {
-          method: "POST",
-          headers: { authorization: `Bearer ${this.token}`, "content-type": "application/json" },
-          body: JSON.stringify({ text, speaker }),
-          signal,
-        });
-        if (!response.ok) throw new Error();
-        const blob = await response.blob();
-        if (signal.aborted) return;
-        const caption = response.headers.get("X-Spoken-Text");
-        if (caption && onCaption) onCaption(new TextDecoder().decode(Uint8Array.from(atob(caption), ch => ch.charCodeAt(0))));
-        await this.playSpeech(blob, signal);
-        if (signal.aborted) return;
+      const { audio, caption } = await fetchSpeechAudio(this.token, JSON.stringify({ text, speaker }), signal);
+      if (signal.aborted) return;
+      if (caption && onCaption) onCaption(new TextDecoder().decode(Uint8Array.from(atob(caption), ch => ch.charCodeAt(0))));
+      await this.playSpeech(audio, signal);
     } catch {
       if (!signal.aborted) this.errorHandlers.forEach((handler) => handler("Не удалось озвучить ответ."));
     } finally {
