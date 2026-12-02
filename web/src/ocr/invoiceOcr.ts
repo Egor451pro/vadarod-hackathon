@@ -15,6 +15,17 @@ function extractFirst(text: string, regex: RegExp): string | null {
   return match ? match[0].trim() : null;
 }
 
+async function recognizeImageText(file: File): Promise<string> {
+  const { createWorker } = await import("tesseract.js");
+  const worker = await createWorker("rus+eng");
+  try {
+    const result = await worker.recognize(file);
+    return result.data?.text ?? "";
+  } finally {
+    await worker.terminate();
+  }
+}
+
 export async function analyzeInvoiceFile(file: File): Promise<InvoiceOcrResult> {
   const isImage = file.type.startsWith("image/");
   const isPdf = file.type === "application/pdf" || file.name.toLowerCase().endsWith(".pdf");
@@ -22,23 +33,70 @@ export async function analyzeInvoiceFile(file: File): Promise<InvoiceOcrResult> 
   const previewUrl = isImage ? URL.createObjectURL(file) : undefined;
 
   let rawText = "";
+  let ocrError = false;
   try {
-    if (!isImage) {
+    if (isImage) {
+      rawText = await recognizeImageText(file);
+    } else {
       rawText = await file.text();
     }
   } catch {
+    ocrError = true;
     rawText = "";
   }
 
-  const foundIban = extractFirst(rawText, /BY\d{2}[A-Z0-9]{20,28}/u);
+  // Normalize spaces inside potential IBANs caused by OCR spacing (e.g. "BY14 MTBK 3012 ...").
+  const compactForIban = rawText.replace(/\s+/g, "");
+  const foundIban = extractFirst(compactForIban, /BY\d{2}[A-Z0-9]{16,28}/u);
   const foundUnp = extractFirst(rawText, /\b\d{9}\b/u);
-  const foundAmount = extractFirst(rawText, /\d[\d\s]{1,9}(?:[.,]\d{2})?\s*(?:BYN|руб\.?|р\.)/iu);
-  const foundCounterparty = extractFirst(rawText, /(?:ОАО|ООО|УП|ЗАО|ИП)\s+[«"]?[^»"\n,]{2,36}[»"]?/u);
+  const foundAmount = extractFirst(
+    rawText,
+    /\d[\d\s]{0,9}(?:[.,]\d{2})?\s*(?:BYN|руб\.?|р\.|бел\.?\s*руб)/iu,
+  );
+  const foundCounterparty = extractFirst(
+    rawText,
+    /(?:ОАО|ООО|УП|ЗАО|ИП|РУП)\s+[«"]?[^»"\n,]{2,40}[»"]?/u,
+  );
 
-  const counterparty = foundCounterparty ?? "ОАО «МотоДеталь»";
-  const amount = foundAmount ?? "3 100,00 BYN";
-  const iban = foundIban ?? "BY14MTBK30120001093300099104";
-  const unp = foundUnp ?? "190845120";
+  // Strict zero-hallucination check: if no real financial requisite is detected, say so honestly.
+  if (!foundIban && !foundUnp && !foundAmount) {
+    const cleanPreview = rawText.replace(/\s+/g, " ").trim().slice(0, 140);
+    const reasonText = ocrError
+      ? `Не удалось запустить распознавание текста для «${file.name}». Попробуйте загрузить более чёткое изображение или PDF.`
+      : cleanPreview
+        ? `На файле «${file.name}» (${fileSizeKb} КБ) не найдены банковские реквизиты (IBAN, УНП или сумма в BYN). Распознанный текст: «${cleanPreview}${rawText.trim().length > 140 ? "…" : ""}».`
+        : `На файле «${file.name}» (${fileSizeKb} КБ) не удалось распознать текст счёта или банковские реквизиты (IBAN, УНП, сумма).`;
+
+    return {
+      fileName: file.name,
+      fileSizeKb,
+      isImage,
+      previewUrl,
+      extractedTextSummary: reasonText,
+      blocks: [
+        {
+          type: "insight",
+          title: "Реквизиты счёта не найдены",
+          severity: "warning",
+          body: reasonText,
+          tags: ["OCR (Tesseract WASM)", "0 выдуманных реквизитов"],
+        },
+        buildAuditReceipt(
+          `OCR-проверка файла: ${file.name}`,
+          ["ocr.tesseract_wasm (локально в браузере)", "validator.requisites_presence"],
+          [
+            { label: "Недостающие реквизиты НЕ додуманы (честный отказ)", passed: true },
+            { label: "Файл обработан локально без отправки ПДн во внешние LLM", passed: true },
+          ],
+        ),
+      ],
+    };
+  }
+
+  const counterparty = foundCounterparty ?? "Контрагент не указан (проверьте вручную)";
+  const amount = foundAmount ?? "Сумма не распознана";
+  const iban = foundIban ?? "IBAN не распознан";
+  const unp = foundUnp ?? "не указан";
   const isKnownSafeIban = iban === "BY88BPSB30121544220199330000";
 
   const findings: Array<{
@@ -47,29 +105,32 @@ export async function analyzeInvoiceFile(file: File): Promise<InvoiceOcrResult> 
     current: string;
     severity: "info" | "warning" | "critical";
     note: string;
-  }> = [
-    {
+  }> = [];
+
+  if (foundIban) {
+    findings.push({
       field: "IBAN получателя (OCR)",
-      previous: "BY88BPSB30121544220199330000 (СберБанк)",
+      previous: "BY88BPSB30121544220199330000 (история)",
       current: iban,
       severity: isKnownSafeIban ? "info" : "critical",
       note: isKnownSafeIban
-        ? "Реквизиты полностью совпадают с историей платежей."
-        : "Распознанный IBAN отличается от прошлых платежей контрагента — возможна подмена счёта (BEC).",
-    },
-    {
-      field: "Сумма и УНП (OCR)",
-      previous: "2 400,00 BYN · УНП 190845120",
-      current: `${amount} · УНП ${unp}`,
-      severity: isKnownSafeIban ? "info" : "warning",
-      note: isKnownSafeIban
-        ? "Сумма в пределах обычного чека."
-        : "Сумма выше среднего чека по контрагенту — проверьте перед подписью.",
-    },
-  ];
+        ? "Распознанный IBAN совпадает с историей платежей."
+        : "Распознанный IBAN не совпадает с прошлым счётом — проверьте контрагента на подмену реквизитов (BEC).",
+    });
+  }
 
-  const sourceKind = isPdf ? "PDF-документ" : isImage ? "Фото счёта (OCR)" : "Текстовый счёт";
-  const extractedTextSummary = `Распознал ${sourceKind} «${file.name}» (${fileSizeKb} КБ): ${counterparty}, ${amount}, IBAN ${iban}. Прогнал через Антифрод-рентген по истории ваших платежей.`;
+  if (foundAmount || foundUnp) {
+    findings.push({
+      field: "Сумма и УНП (OCR)",
+      previous: "Данные из счёта",
+      current: `${amount} · УНП ${unp}`,
+      severity: "warning",
+      note: "Сверьте распознанные OCR-данные с оригиналом документа перед подписью.",
+    });
+  }
+
+  const sourceKind = isPdf ? "PDF-документ" : isImage ? "Фото (OCR)" : "Текстовый документ";
+  const extractedTextSummary = `Распознал ${sourceKind} «${file.name}» (${fileSizeKb} КБ): ${counterparty}, ${amount}, ${iban}.`;
 
   return {
     fileName: file.name,
@@ -91,10 +152,10 @@ export async function analyzeInvoiceFile(file: File): Promise<InvoiceOcrResult> 
       },
       buildAuditReceipt(
         `OCR-анализ файла: ${file.name}`,
-        ["ocr.invoice_scanner", "bank.mock/documents (история контрагента)", "antifraud.iban_diff"],
+        ["ocr.tesseract_wasm (локально в браузере)", "bank.mock/documents", "antifraud.iban_diff"],
         [
-          { label: `Файл «${file.name}» распознан без отправки ПДн в публичный LLM`, passed: true },
-          { label: isKnownSafeIban ? "Реквизиты совпали с историей" : "Быстрая подпись заблокирована до сверки IBAN", passed: true },
+          { label: `Файл «${file.name}» обработан локально без отправки ПДн в публичный LLM`, passed: true },
+          { label: isKnownSafeIban ? "Реквизиты совпали с историей" : "Требуется ручная сверка перед OTP", passed: true },
         ],
       ),
     ],
