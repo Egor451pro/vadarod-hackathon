@@ -94,6 +94,28 @@ export const scheduledInflows = pgTable('scheduled_inflows', {
   purpose: text('purpose').notNull(),
 });
 
+export const paymentRules = pgTable('payment_rules', {
+  id: serial('id').primaryKey(),
+  clientId: integer('client_id').notNull(),
+  title: text('title').notNull(),
+  amount: text('amount').notNull(),
+  counterpartyName: text('counterparty_name').notNull(),
+  account: text('account').notNull(),
+  purpose: text('purpose').notNull().default('Оплата по правилу'),
+  intervalDays: integer('interval_days').notNull().default(30),
+  nextDate: text('next_date').notNull(),
+  active: boolean('active').notNull().default(true),
+  createdAt: timestamp('created_at', { withTimezone: true }).notNull().defaultNow(),
+});
+
+export const paymentRuleRuns = pgTable('payment_rule_runs', {
+  id: serial('id').primaryKey(),
+  ruleId: integer('rule_id').notNull(),
+  runDate: text('run_date').notNull(),
+  documentId: integer('document_id'),
+  createdAt: timestamp('created_at', { withTimezone: true }).notNull().defaultNow(),
+});
+
 export const idempotencyKeys = pgTable('idempotency_keys', {
   key: text('key').primaryKey(),
   clientId: integer('client_id').notNull(),

@@ -338,13 +338,13 @@ test('excludes scheduled overlap from typical spend, caps the horizon, and avoid
   assert.equal(runwayOptions('Хватит на 999 дней?', today).horizonDays, 365);
   assert.equal(runwayOptions('Хватит на 3 дня, не учитывая ожидаемые поступления?', today).includeInflows, false);
   const { shortfall, endingBalance } = calculateRunway({
-    today, opening: 1000, horizonDays: 3,
-    history: [{ date: '2026-11-15', amount: 3000, counterparty: 'ООО Альфа' }],
-    outflows: [{ date: '2026-12-03', amount: 900, counterparty: 'Альфа' }],
+    today, openingKop: 100_000, horizonDays: 3,
+    history: [{ date: '2026-11-15', amountKop: 300_000, counterparty: 'ООО Альфа' }],
+    outflows: [{ date: '2026-12-03', amountKop: 90_000, counterparty: 'Альфа' }],
     inflows: [],
   });
   assert.equal(shortfall, undefined);
-  assert.equal(endingBalance, 100);
+  assert.equal(endingBalance, '100.00');
 
   t.mock.timers.enable({ apis: ['Date'], now: new Date(today + 'T09:00:00Z') });
   const provider = new DemoAiProvider({

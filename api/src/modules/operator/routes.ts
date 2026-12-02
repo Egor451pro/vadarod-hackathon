@@ -6,9 +6,13 @@ import { verifyAuditChain } from '../../audit.js';
 import { writeAudit } from '../../audit.js';
 import { bumpFailNext, peekFailNext } from './failNext.js';
 import {
+  getModelProfile,
   getPreferredClientId,
   isAiStopped,
+  isAllowPublicLlm,
   setAiStopped,
+  setAllowPublicLlm,
+  setModelProfile,
   setPreferredClientId,
 } from './aiStop.js';
 
@@ -30,6 +34,8 @@ export async function registerOperatorRoutes(app: FastifyInstance) {
     absDelaySeconds: config.ABS_DELAY_SECONDS,
     aiStopped: isAiStopped(),
     preferredClientId: getPreferredClientId(),
+    allowPublicLlm: isAllowPublicLlm(),
+    modelProfile: getModelProfile(),
   }));
 
   app.get('/operator/audit/verify', async (request) => {
@@ -40,7 +46,7 @@ export async function registerOperatorRoutes(app: FastifyInstance) {
   app.post('/operator/fail-next', async (request, reply) => {
     requireOperator(request);
     const parsed = z.object({
-      status: z.union([z.literal(500), z.literal(502)]),
+      status: z.union([z.literal(500), z.literal(502), z.literal(504)]),
       count: z.number().int().positive().max(20).default(1),
     }).safeParse(request.body);
     if (!parsed.success) throw new ApiError('BAD_REQUEST', 'status=500|502 и count');
@@ -95,5 +101,33 @@ export async function registerOperatorRoutes(app: FastifyInstance) {
       meta: parsed.data,
     });
     return reply.send({ ok: true, preferredClientId: getPreferredClientId() });
+  });
+
+  app.post('/operator/allow-public', async (request, reply) => {
+    requireOperator(request);
+    const parsed = z.object({ allowPublic: z.boolean() }).safeParse(request.body);
+    if (!parsed.success) throw new ApiError('BAD_REQUEST', 'allowPublic: boolean');
+    setAllowPublicLlm(parsed.data.allowPublic);
+    await writeAudit({
+      action: 'operator.allow_public',
+      result: 'ok',
+      requestId: request.id,
+      meta: parsed.data,
+    });
+    return reply.send({ ok: true, allowPublicLlm: isAllowPublicLlm() });
+  });
+
+  app.post('/operator/model-profile', async (request, reply) => {
+    requireOperator(request);
+    const parsed = z.object({ profile: z.string().min(1).max(64) }).safeParse(request.body);
+    if (!parsed.success) throw new ApiError('BAD_REQUEST', 'profile: string');
+    setModelProfile(parsed.data.profile);
+    await writeAudit({
+      action: 'operator.model_profile',
+      result: 'ok',
+      requestId: request.id,
+      meta: parsed.data,
+    });
+    return reply.send({ ok: true, modelProfile: getModelProfile() });
   });
 }

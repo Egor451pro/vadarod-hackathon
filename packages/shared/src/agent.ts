@@ -112,6 +112,8 @@ export const agentUiBlockSchema = z.discriminatedUnion("type", [
     type: z.literal("payment_draft"),
     id: z.string().optional(),
     documentId: z.number().optional(),
+    version: z.number().optional(),
+    documentHash: z.string().optional(),
     sourceOperation: z.object({ id: z.number(), date: z.string().optional() }).optional(),
     requisites: z.record(z.string()),
     needsConfirmation: z.boolean(),
@@ -121,6 +123,8 @@ export const agentUiBlockSchema = z.discriminatedUnion("type", [
     id: z.string().optional(),
     title: z.string().optional(),
     documentId: z.number().optional(),
+    version: z.number().optional(),
+    documentHash: z.string().optional(),
     sourceOperation: z.object({ id: z.number(), date: z.string().optional() }).optional(),
     needsConfirmation: z.boolean().default(true),
     fields: z.array(

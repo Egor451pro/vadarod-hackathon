@@ -18,12 +18,16 @@ export async function registerAuthRoutes(app: FastifyInstance) {
       throw new ApiError('FORBIDDEN', 'Демо-вход отключён (DEMO_MODE=false)');
     }
 
-    const schema = z.object({ clientId: z.number().int() });
-    const parsed = schema.safeParse(request.body);
-    if (!parsed.success) {
+    const { getPreferredClientId } = await import('../modules/operator/aiStop.js');
+    const schema = z.object({ clientId: z.number().int().optional() });
+    const parsed = schema.safeParse(request.body ?? {});
+    const preferred = getPreferredClientId();
+    const clientId = parsed.success && parsed.data.clientId !== undefined
+      ? parsed.data.clientId
+      : preferred ?? undefined;
+    if (clientId === undefined) {
       throw new ApiError('BAD_REQUEST', 'clientId должен быть числом');
     }
-    const { clientId } = parsed.data;
 
     const rows = await db.select().from(clients).where(eq(clients.id, clientId));
     if (!rows[0]) {

@@ -619,6 +619,74 @@ export async function registerBankRoutes(app: FastifyInstance) {
     },
   );
 
+  // ── payment rules CRUD ───────────────────────────────────────────────────
+  app.get(
+    '/clients/:id/rules',
+    { preHandler: [auth, reqId] },
+    async (request, reply) => {
+      const id = Number((request.params as { id: string }).id);
+      assertOwner(request.clientId, id);
+      const { listRules } = await import('./rules.js');
+      return reply.send(await listRules(id));
+    },
+  );
+
+  app.post(
+    '/clients/:id/rules',
+    { preHandler: [auth, reqId] },
+    async (request, reply) => {
+      const id = Number((request.params as { id: string }).id);
+      assertOwner(request.clientId, id);
+      const parsed = z.object({
+        title: z.string().min(1),
+        amount: z.string().min(1),
+        counterpartyName: z.string().min(1),
+        account: z.string().min(1),
+        purpose: z.string().optional(),
+        intervalDays: z.number().int().positive().max(365).optional(),
+        nextDate: z.string().regex(/^\d{4}-\d{2}-\d{2}$/),
+      }).safeParse(request.body);
+      if (!parsed.success) throw new ApiError('BAD_REQUEST', 'Некорректное тело правила');
+      const { createRule } = await import('./rules.js');
+      const row = await createRule({ clientId: id, ...parsed.data });
+      await writeAudit({
+        clientId: id,
+        action: 'bank.rules.create',
+        objectType: 'rule',
+        objectId: String(row.id),
+        result: 'ok',
+        requestId: request.id,
+      });
+      return reply.status(201).send(row);
+    },
+  );
+
+  app.post(
+    '/clients/:id/rules/:ruleId/activate',
+    { preHandler: [auth, reqId] },
+    async (request, reply) => {
+      const { id, ruleId } = request.params as { id: string; ruleId: string };
+      assertOwner(request.clientId, Number(id));
+      const { setRuleActive } = await import('./rules.js');
+      const row = await setRuleActive(Number(id), Number(ruleId), true);
+      if (!row) throw new ApiError('NOT_FOUND', 'Правило не найдено');
+      return reply.send(row);
+    },
+  );
+
+  app.post(
+    '/clients/:id/rules/:ruleId/pause',
+    { preHandler: [auth, reqId] },
+    async (request, reply) => {
+      const { id, ruleId } = request.params as { id: string; ruleId: string };
+      assertOwner(request.clientId, Number(id));
+      const { setRuleActive } = await import('./rules.js');
+      const row = await setRuleActive(Number(id), Number(ruleId), false);
+      if (!row) throw new ApiError('NOT_FOUND', 'Правило не найдено');
+      return reply.send(row);
+    },
+  );
+
   // ── GET /accounts/:accountNumber/balance ─────────────────────────────────
   app.get(
     '/accounts/:accountNumber/balance',

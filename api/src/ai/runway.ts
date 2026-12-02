@@ -1,3 +1,4 @@
+import { fromKop, toKop } from '@vadarod/shared';
 import { forecastPeriodPattern, monthlyStartPattern, normalizeCpName, spokenValue } from './nlu.js';
 
 const DAY_MS = 86_400_000;
@@ -40,66 +41,74 @@ export function runwayOptions(query: string, today: string, defaultHorizon = DEF
   return { horizonDays: Math.min(requested ?? defaultHorizon, MAX_HORIZON), requested, includeInflows };
 }
 
-type Payment = { date: string; amount: number; counterparty: string };
+/** Payment amounts are integer kopecks. */
+type Payment = { date: string; amountKop: number; counterparty: string };
 
 export function calculateRunway(params: {
   today: string;
-  opening: number;
+  openingKop: number;
   horizonDays: number;
   history: Payment[];
   outflows: Payment[];
   inflows: Payment[];
 }) {
-  const { today, opening, horizonDays } = params;
+  const { today, openingKop, horizonDays } = params;
   const historyStart = addDays(today, -HISTORY_DAYS);
   const endDate = addDays(today, horizonDays - 1);
-  const history = params.history.filter(({ date, amount }) => date >= historyStart && date < today && amount > 0);
+  const history = params.history.filter(({ date, amountKop }) => date >= historyStart && date < today && amountKop > 0);
   const historicByRecipient = new Map<string, number>();
-  for (const { amount, counterparty } of history) {
+  for (const { amountKop, counterparty } of history) {
     const recipient = normalizeCpName(counterparty);
-    historicByRecipient.set(recipient, (historicByRecipient.get(recipient) ?? 0) + amount);
+    historicByRecipient.set(recipient, (historicByRecipient.get(recipient) ?? 0) + amountKop);
   }
-  const inPeriod = ({ date, amount }: Payment) => date >= today && date <= endDate && amount > 0;
+  const inPeriod = ({ date, amountKop }: Payment) => date >= today && date <= endDate && amountKop > 0;
   const outflows = params.outflows.filter(inPeriod);
   const inflows = params.inflows.filter(inPeriod);
   const byDay = new Map<string, number>();
   const plannedRecipientsByMonth = new Map<string, Set<string>>();
-  for (const { date, amount, counterparty } of outflows) {
-    byDay.set(date, (byDay.get(date) ?? 0) - amount);
+  for (const { date, amountKop, counterparty } of outflows) {
+    byDay.set(date, (byDay.get(date) ?? 0) - amountKop);
     const month = date.slice(0, 7);
     const recipients = plannedRecipientsByMonth.get(month) ?? new Set<string>();
     const name = normalizeCpName(counterparty);
     if (name) recipients.add(name);
     plannedRecipientsByMonth.set(month, recipients);
   }
-  for (const { date, amount } of inflows) {
-    byDay.set(date, (byDay.get(date) ?? 0) + amount);
+  for (const { date, amountKop } of inflows) {
+    byDay.set(date, (byDay.get(date) ?? 0) + amountKop);
   }
 
-  const totalHistory = history.reduce((total, { amount }) => total + amount, 0);
+  const totalHistoryKop = history.reduce((total, { amountKop }) => total + amountKop, 0);
   const typicalPerMonth = new Map<string, number>();
   for (const [month, recipients] of plannedRecipientsByMonth) {
     const overlap = [...recipients].reduce((total, recipient) => total + (historicByRecipient.get(recipient) ?? 0), 0);
-    typicalPerMonth.set(month, (totalHistory - overlap) / HISTORY_DAYS);
+    typicalPerMonth.set(month, Math.round((totalHistoryKop - overlap) / HISTORY_DAYS));
   }
 
-  let balance = opening;
-  let shortfall: { date: string; daysCovered: number; shortage: number } | undefined;
+  let balanceKop = openingKop;
+  let shortfall: { date: string; daysCovered: number; shortageKop: number } | undefined;
   for (let day = 0; day < horizonDays; day++) {
     const date = addDays(today, day);
-    if (day > 0) balance -= typicalPerMonth.get(date.slice(0, 7)) ?? (totalHistory / HISTORY_DAYS);
-    balance += byDay.get(date) ?? 0;
-    if (!shortfall && Math.round(balance * 100) < 0) {
-      shortfall = { date, daysCovered: day, shortage: -balance };
+    if (day > 0) balanceKop -= typicalPerMonth.get(date.slice(0, 7)) ?? Math.round(totalHistoryKop / HISTORY_DAYS);
+    balanceKop += byDay.get(date) ?? 0;
+    if (!shortfall && balanceKop < 0) {
+      shortfall = { date, daysCovered: day, shortageKop: -balanceKop };
     }
   }
 
   return {
-    shortfall,
-    endingBalance: balance,
+    shortfall: shortfall
+      ? { date: shortfall.date, daysCovered: shortfall.daysCovered, shortage: fromKop(shortfall.shortageKop) }
+      : undefined,
+    endingBalance: fromKop(balanceKop),
+    endingBalanceKop: balanceKop,
     historyCount: history.length,
-    typicalDaily: totalHistory / HISTORY_DAYS,
-    scheduledOutflow: outflows.reduce((total, { amount }) => total + amount, 0),
-    scheduledInflow: inflows.reduce((total, { amount }) => total + amount, 0),
+    typicalDaily: fromKop(Math.round(totalHistoryKop / HISTORY_DAYS)),
+    scheduledOutflow: fromKop(outflows.reduce((total, { amountKop }) => total + amountKop, 0)),
+    scheduledInflow: fromKop(inflows.reduce((total, { amountKop }) => total + amountKop, 0)),
   };
+}
+
+export function paymentKop(amount: string): number {
+  return toKop(amount);
 }

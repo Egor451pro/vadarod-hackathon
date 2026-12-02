@@ -1,4 +1,5 @@
 export type UiLang = "ru" | "be" | "en" | "zh";
+export type UiLocale = UiLang;
 
 export const UI_LANGS: Array<{ id: UiLang; code: string; label: string }> = [
   { id: "ru", code: "RU", label: "Русский" },
@@ -243,4 +244,46 @@ const DICT: Record<UiLang, UiCopy> = {
 
 export function t(lang: UiLang): UiCopy {
   return DICT[lang] ?? DICT.ru;
+}
+
+const dict = {
+  ru: {
+    agentFab: "ИИ агент",
+    langLabel: "Язык",
+    auditTitle: "Журнал аудита",
+    agentRail: "Ход агента",
+  },
+  be: {
+    agentFab: "ІІ агент",
+    langLabel: "Мова",
+    auditTitle: "Журнал аўдыту",
+    agentRail: "Ход агента",
+  },
+  en: {
+    agentFab: "AI agent",
+    langLabel: "Language",
+    auditTitle: "Audit log",
+    agentRail: "Agent steps",
+  },
+  zh: {
+    agentFab: "AI 助手",
+    langLabel: "语言",
+    auditTitle: "审计日志",
+    agentRail: "执行步骤",
+  },
+} as const;
+
+export type UiMessageKey = keyof typeof dict.ru;
+
+export function getUiLocale(): UiLocale {
+  return readUiLang();
+}
+
+export function setUiLocale(locale: UiLocale) {
+  saveUiLang(locale);
+  document.documentElement.lang = locale;
+}
+
+export function ut(key: UiMessageKey, locale: UiLocale = getUiLocale()): string {
+  return dict[locale]?.[key] ?? dict.ru[key];
 }

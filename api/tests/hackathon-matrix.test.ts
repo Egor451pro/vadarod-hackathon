@@ -703,12 +703,12 @@ describe('Hackathon 1500-case white-box test matrix', () => {
   describe('Production cashflow calendar module', () => {
     it('builds monthly cashflow calendar and flags cash gap risk', () => {
       const cal = buildCashflowCalendar({
-        openingBalance: 1000,
+        openingBalance: '1000.00',
         month: '2026-12',
         events: [
-          { date: '2026-12-05', amount: 400, title: 'Аренда', type: 'outflow' },
-          { date: '2026-12-10', amount: 800, title: 'Налоги', type: 'outflow' },
-          { date: '2026-12-15', amount: 500, title: 'Оплата от клиента', type: 'inflow' },
+          { date: '2026-12-05', amount: '400.00', title: 'Аренда', type: 'outflow' },
+          { date: '2026-12-10', amount: '800.00', title: 'Налоги', type: 'outflow' },
+          { date: '2026-12-15', amount: '500.00', title: 'Оплата от клиента', type: 'inflow' },
         ],
       });
       assert.equal(cal.days.length, 31);
@@ -719,7 +719,7 @@ describe('Hackathon 1500-case white-box test matrix', () => {
 
     it('extracts rehearsal parameters from natural text', () => {
       const parsed = extractRehearsalFromText('А если заплачу 1250,50 BYN 2026-12-12?');
-      assert.deepEqual(parsed, { amount: 1250.5, date: '2026-12-12' });
+      assert.deepEqual(parsed, { amount: '1250.50', date: '2026-12-12' });
     });
   });
 });

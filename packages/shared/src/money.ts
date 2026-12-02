@@ -2,19 +2,23 @@
 
 export type MoneyString = string;
 
-/** Parse BYN string/number into integer kopecks (half-up via digit math, not float). */
-export function toKop(value: string | number): number {
-  if (typeof value === 'number') {
-    if (!Number.isFinite(value)) return 0;
-    return Math.round(value * 100);
+/**
+ * Parse a decimal money string into integer kopecks (digit math, not float).
+ * Numbers are rejected — pass a decimal string.
+ */
+export function toKop(value: string): number {
+  if (typeof value !== 'string') {
+    throw new TypeError('float/number for money is forbidden: pass a decimal string');
   }
-  const normalized = String(value).trim().replace(/\s+/g, '').replace(',', '.');
+  const normalized = value.trim().replace(/\s+/g, '').replace(',', '.');
   if (!normalized || normalized === '-' || normalized === '+' || normalized === '.') return 0;
   const sign = normalized.startsWith('-') ? -1 : 1;
   const unsigned = normalized.replace(/^[+-]/, '');
   if (!/^\d+(?:\.\d*)?$/.test(unsigned)) return 0;
   const [wholePart = '0', fracPart = ''] = unsigned.split('.');
-  const kop = Number(wholePart) * 100 + Number((fracPart + '00').slice(0, 2));
+  const whole = Number(wholePart);
+  const frac = Number((fracPart + '00').slice(0, 2));
+  const kop = whole * 100 + frac;
   return sign * (Number.isFinite(kop) ? kop : 0);
 }
 
@@ -28,23 +32,31 @@ export function fromKop(kop: number): MoneyString {
   return `${sign}${whole}.${frac}`;
 }
 
+/** UI/chart boundary only: major-unit number from kop (not for business math). */
+export function kopToMajor(kop: number): number {
+  const rounded = Math.round(kop);
+  const sign = rounded < 0 ? -1 : 1;
+  const abs = Math.abs(rounded);
+  return sign * (Math.floor(abs / 100) + (abs % 100) / 100);
+}
+
 /** Apply percent to kopecks with banker's half-up on the result. */
 export function addPercentKop(kop: number, pct: number): number {
   return Math.round((kop * (100 + pct)) / 100);
 }
 
-export function sumKop(values: Array<string | number>): number {
+export function sumKop(values: string[]): number {
   return values.reduce<number>((acc, value) => acc + toKop(value), 0);
 }
 
-export function formatByn(amount: string | number): string {
+export function formatByn(amount: string): string {
   const kop = toKop(amount);
   const [whole, frac] = fromKop(kop).replace('-', '').split('.');
-  const sign = toKop(amount) < 0 ? '-' : '';
+  const sign = kop < 0 ? '-' : '';
   return `${sign}${whole},${frac} BYN`;
 }
 
-/** @deprecated Prefer toKop/fromKop for business math; kept for display/parse helpers. */
+/** @deprecated Prefer toKop/fromKop; major units for legacy display only. */
 export function parseAmount(value: string): number {
-  return toKop(value) / 100;
+  return kopToMajor(toKop(value));
 }

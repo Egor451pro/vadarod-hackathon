@@ -1,8 +1,10 @@
-import { toKop } from '@vadarod/shared';
+import { fromKop, toKop } from '@vadarod/shared';
 import { extractAmount } from '../../ai/nlu.js';
+
 export type CashflowEventInput = {
   date: string; // YYYY-MM-DD
-  amount: number;
+  /** Decimal string BYN, e.g. "100.50" */
+  amount: string;
   title: string;
   type: 'inflow' | 'outflow' | 'rehearsal';
 };
@@ -29,14 +31,11 @@ export type CashflowResult = {
 };
 
 export type RehearsalInput = {
-  amount: number;
+  /** Decimal string BYN */
+  amount: string;
   date: string;
   title?: string;
 };
-
-function money(n: number): string {
-  return n.toFixed(2);
-}
 
 function daysInMonth(year: number, monthIndex0: number): number {
   return new Date(Date.UTC(year, monthIndex0 + 1, 0)).getUTCDate();
@@ -50,10 +49,10 @@ function parseYmd(date: string): { y: number; m: number; d: number } | null {
 
 /**
  * Build a month cashflow strip from opening balance + scheduled events.
- * Marks the day with the minimum closing (and any negative closing) as risk.
+ * All money math in kopecks; strings only at the edges.
  */
 export function buildCashflowCalendar(params: {
-  openingBalance: number;
+  openingBalance: string;
   month: string; // YYYY-MM
   events: CashflowEventInput[];
   fromDate?: string;
@@ -68,7 +67,7 @@ export function buildCashflowCalendar(params: {
   const dim = daysInMonth(year, monthNum - 1);
 
   const events = [...params.events];
-  if (params.rehearsal && params.rehearsal.amount > 0) {
+  if (params.rehearsal && toKop(params.rehearsal.amount) > 0) {
     events.push({
       date: params.rehearsal.date,
       amount: params.rehearsal.amount,
@@ -87,31 +86,32 @@ export function buildCashflowCalendar(params: {
   }
 
   const days: CashflowDayResult[] = [];
-  let balance = params.openingBalance;
-  let minClosing = Number.POSITIVE_INFINITY;
+  let balanceKop = toKop(params.openingBalance);
+  let minClosingKop = Number.POSITIVE_INFINITY;
   let minDate: string | undefined;
 
   for (let day = 1; day <= dim; day++) {
     const date = `${year}-${String(monthNum).padStart(2, '0')}-${String(day).padStart(2, '0')}`;
     if (params.fromDate && date < params.fromDate) continue;
-    const opening = balance;
+    const openingKop = balanceKop;
     const dayEvents = byDate.get(date) ?? [];
     for (const event of dayEvents) {
-      if (event.type === 'inflow') balance += event.amount;
-      else balance -= event.amount;
+      const amt = toKop(event.amount);
+      if (event.type === 'inflow') balanceKop += amt;
+      else balanceKop -= amt;
     }
-    const closing = balance;
-    if (closing < minClosing) {
-      minClosing = closing;
+    const closingKop = balanceKop;
+    if (closingKop < minClosingKop) {
+      minClosingKop = closingKop;
       minDate = date;
     }
     days.push({
       date,
-      opening: money(opening),
-      closing: money(closing),
+      opening: fromKop(openingKop),
+      closing: fromKop(closingKop),
       events: dayEvents.map((event) => ({
         type: event.type,
-        amount: money(event.amount),
+        amount: fromKop(toKop(event.amount)),
         title: event.title,
       })),
       expandable: true,
@@ -124,7 +124,7 @@ export function buildCashflowCalendar(params: {
   }
 
   const riskDay = days.find((d) => d.date === minDate);
-  const riskClosing = riskDay ? riskDay.closing : money(minClosing);
+  const riskClosing = riskDay ? riskDay.closing : fromKop(Number.isFinite(minClosingKop) ? minClosingKop : 0);
   const summary = riskDay
     ? `${formatRuDay(riskDay.date)} останется ${riskClosing} BYN` +
       (toKop(riskClosing) < 0 ? ' (кассовый риск).' : '.')
@@ -155,13 +155,14 @@ export function extractRehearsalFromText(
 ): RehearsalInput | null {
   const dateMatch = text.match(/(\d{4}-\d{2}-\d{2})/);
   const date = dateMatch?.[1] ?? fallbackDate;
-  const { amount } = extractAmount(text);
-  if (!amount || amount <= 0 || !date) return null;
+  const { amount, raw } = extractAmount(text);
+  if (amount === null || amount <= 0 || !date || !raw) return null;
   const parsedDate = new Date(date + 'T00:00:00Z');
   if (!Number.isFinite(parsedDate.getTime()) || parsedDate.toISOString().slice(0, 10) !== date) return null;
+  const amountStr = fromKop(toKop(raw.replace(',', '.')));
   return dateMatch
-    ? { amount, date }
-    : { amount, date, title: 'Гипотетический платёж' };
+    ? { amount: amountStr, date }
+    : { amount: amountStr, date, title: 'Гипотетический платёж' };
 }
 
 export function rehearsalEdit(text: string, previous?: RehearsalInput, today?: string): RehearsalInput | null {
@@ -176,6 +177,10 @@ export function rehearsalEdit(text: string, previous?: RehearsalInput, today?: s
   }
   const change = text.match(/^(?:и сумму|измени сумму на|а если)\s+(.+?)[.!?]*$/iu);
   if (!change) return null;
-  const amount = /^полторы(?: тысячи)?$/iu.test(change[1]!) && previous.amount >= 1000 ? 1500 : extractAmount(change[1]!).amount;
-  return amount && amount > 0 ? { ...previous, amount } : null;
+  if (/^полторы(?: тысячи)?$/iu.test(change[1]!) && toKop(previous.amount) >= 100_000) {
+    return { ...previous, amount: '1500.00' };
+  }
+  const extracted = extractAmount(change[1]!);
+  if (!extracted.raw || extracted.amount === null || extracted.amount <= 0) return null;
+  return { ...previous, amount: fromKop(toKop(extracted.raw.replace(',', '.'))) };
 }

@@ -1,4 +1,4 @@
-import { isRunwayQuestion } from '@vadarod/shared';
+import { fromKop, isRunwayQuestion, kopToMajor, toKop } from '@vadarod/shared';
 import { minskIsoDay } from './dates.js';
 import type { AiContext } from './interface.js';
 import type { Intent } from './demo.js';
@@ -124,6 +124,7 @@ export function detectIntent(text: string): Intent {
   if (/(?:не (?:надо |нужно )?|как |можно ли |могу ли )(?:повтор|перев[ео]|платить|оплат|заплат|отправ)/u.test(t)) return 'clarify';
   if (/расход|потра[тч]|трат|сколько.*(?:заплатил|списал)|по контрагент|диаграмм|статистик/u.test(t)) return 'expenses';
   if (/баланс|остаток|сколько.*(на счет|на счёт|денег|средств)/.test(t)) return 'balance';
+  if (/(?:создай|создать|активируй|пауза|приостанов)\s+правил|правил[оа]\s+платеж/u.test(t)) return 'manage_rules';
   if (/почему|объясни|как так|откуда|источник|как (?:это |ты )?(?:посчита|рассчита)/.test(t)) return 'explain';
   if (/где\s+(?:мои\s+)?деньг|куда\s+(?:ушл|дела|делись)|статус\s+(?:плат|перевод)|что\s+с\s+плат[её]ж/u.test(t)) {
     return 'where_money';
@@ -382,30 +383,37 @@ function extractSpokenAmount(text: string): { amount: number; raw: string } | un
   return { amount: negative ? -amount : amount, raw: match[0] };
 }
 
-export function extractAmount(text: string): { amount: number | null; raw?: string } {
+export function extractAmount(text: string): { amount: number | null; raw?: string; amountKop?: number } {
   const cleaned = stripDatesAndMeta(text).replace(/(\d)[ \u00a0\u202f](?=\d{3}(?!\d))/g, '$1');
   if (/(?<!\p{L})(?:миллион\p{L}*|миллиард\p{L}*|копеек|копейк\p{L}*|доллар(?:ов|а)?|евро|USD|EUR|RUB)(?!\p{L})/iu.test(cleaned)) {
     return { amount: null };
   }
   if (/\d[.,]\d+\s+тысяч|\d{4,}\s+тысяч/iu.test(cleaned)) return { amount: null };
   const spoken = extractSpokenAmount(cleaned);
-  if (spoken) return spoken;
+  if (spoken) {
+    // spoken amounts are whole BYN integers from word tables — convert via decimal string
+    const amountKop = toKop(String(spoken.amount));
+    return { amount: spoken.amount, raw: fromKop(amountKop), amountKop };
+  }
   if (/(?<!\p{L})тысяч(?:и)?(?!\p{L})/iu.test(cleaned)) return { amount: null };
   const minusWord = cleaned.match(/(?<!\p{L})минус\s+(\d+(?:[.,]\d+)?)/iu);
   if (minusWord) {
-    const val = -parseFloat(minusWord[1]!.replace(',', '.'));
-    return { amount: val, raw: `-${minusWord[1]}` };
+    const raw = `-${minusWord[1]!.replace(',', '.')}`;
+    const amountKop = toKop(raw);
+    return { amount: kopToMajor(amountKop), raw, amountKop };
   }
   const negMatch = cleaned.match(/(?:^|\s)-\s*(\d+(?:[.,]\d+)?)/);
   if (negMatch) {
-    const val = -parseFloat(negMatch[1]!.replace(',', '.'));
-    return { amount: val, raw: `-${negMatch[1]}` };
+    const raw = `-${negMatch[1]!.replace(',', '.')}`;
+    const amountKop = toKop(raw);
+    return { amount: kopToMajor(amountKop), raw, amountKop };
   }
 
   const posMatch = cleaned.match(/(?:^|\s)(\d+(?:[.,]\d+)?)\s*(?:byn|бел\.?\s*руб\.?|руб(?:л[яей]*)?|р\.?)?(?=$|[\s,.!?])/iu);
   if (posMatch) {
-    const val = parseFloat(posMatch[1]!.replace(',', '.'));
-    if (Number.isFinite(val)) return { amount: val, raw: posMatch[1] };
+    const raw = posMatch[1]!.replace(',', '.');
+    const amountKop = toKop(raw);
+    return { amount: kopToMajor(amountKop), raw: posMatch[1], amountKop };
   }
   return { amount: null };
 }
