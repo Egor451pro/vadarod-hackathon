@@ -75,6 +75,10 @@ test('search filters by counterparty and date and offers a retry after an empty 
   const empty = await provider.respond(ctx, 'Найди платежи для ООО АСТРА за декабрь 2026');
   assert.match(empty.text, /операции не найдены/);
   assert.ok(empty.blocks.some((block) => block.type === 'actions'));
+  for (const phrase of ['Найди операции с 1 по 31 ноября 2026', 'Покажи расходы за 2026-02-31', 'Найди операции за 31 февраля 2026']) {
+    const invalid = await new DemoAiProvider({ ...bank, getDocuments: async () => { assert.fail('Invalid date reached bank'); } }).respond(ctx, phrase);
+    assert.match(invalid.text, /уточните даты/i);
+  }
 });
 
 test('a demo fault stops the selected bank call and gives a recovery action', async () => {
@@ -367,6 +371,41 @@ test('forecast respects horizon, currency, receipts and conversational refinemen
     getScheduledInflows: async () => [{ ...plan, amount: '200', date: '2026-12-02' }],
   });
   const lastResult = { intent: 'forecast', horizonDays: 14, includeInflows: false };
+  const monthly = await provider.respond({ ...ctx, lastResult: { ...lastResult, horizonDays: 90 } }, 'А если я каждый месяц плачу по 4000 по альфа?');
+  const projection = monthly.blocks.find(b => b.type === 'forecast');
+  assert.equal(projection?.horizonDays, 90);
+  assert.equal(projection?.projectedBalance, '-11600.00');
+  assert.match(monthly.text, /3 × 4000,00 BYN/);
+  const revised = await provider.respond({ ...ctx, lastResult: { ...lastResult, horizonDays: 90, monthlyExpense: monthly.monthlyExpense } }, 'Нет, по 3000');
+  assert.equal(revised.blocks.find(b => b.type === 'forecast')?.projectedBalance, '-8600.00');
+  const withHorizonFirst = await provider.respond(ctx, 'Прогноз на 90 дней, если каждый месяц плачу 4000');
+  assert.match(withHorizonFirst.text, /3 × 4000,00 BYN/);
+  const spokenHorizon = await provider.respond(ctx, 'Прогноз на девяносто дней, если каждый месяц плачу 4000');
+  assert.equal(spokenHorizon.blocks.find(b => b.type === 'forecast')?.horizonDays, 90);
+  assert.equal(spokenHorizon.monthlyExpense, 4000);
+  const noExpense = await provider.respond({ ...ctx, lastResult: { ...lastResult, horizonDays: 90 } }, 'А если я не плачу 4000 каждый месяц?');
+  assert.equal(noExpense.blocks.find(b => b.type === 'forecast')?.projectedBalance, '400.00');
+  const recurringContext = { ...ctx, lastResult: { ...lastResult, horizonDays: 90, monthlyExpense: 4000 } };
+  const shorter = await provider.respond(recurringContext, 'А на 60 дней?');
+  assert.match(shorter.text, /За 60 дней: 2 × 4000,00 BYN/);
+  const receipts = await provider.respond(recurringContext, 'А с учётом поступлений?');
+  assert.match(receipts.text, /За 90 дней: 3 × 4000,00 BYN/);
+  assert.equal(receipts.includeInflows, true);
+  const stopped = await provider.respond(recurringContext, 'Я больше не плачу каждый месяц');
+  assert.equal(stopped.monthlyExpense, 0);
+  const delayed = await provider.respond(recurringContext, 'Каждый месяц плачу 4000, но только с января');
+  assert.match(delayed.text, /За 90 дней: 2 × 4000,00 BYN/);
+  const dateFirst = await provider.respond(recurringContext, 'С 15 января ежемесячно плачу 4000');
+  assert.equal(dateFirst.monthlyExpense, 4000);
+  assert.equal(dateFirst.monthlyStart, '2027-01-15');
+  const impossibleDate = await provider.respond(recurringContext, 'С 31 февраля ежемесячно плачу 4000');
+  assert.match(impossibleDate.text, /дату/u);
+  assert.equal(impossibleDate.blocks.length, 0);
+  assert.equal(impossibleDate.preserveLastResult, true);
+  const correctedDate = await provider.respond(recurringContext, 'Тогда с 28 февраля');
+  assert.equal(correctedDate.monthlyStart, '2027-02-28');
+  assert.equal(correctedDate.monthlyExpense, 4000);
+  assert.equal(correctedDate.blocks.find(block => block.type === 'forecast')?.horizonDays, 90);
   for (const [query, days, balance] of [
     ['Прогноз на 14 дней', 14, '700.00'], ['а на неделю?', 7, '1000.00'], ['а с учётом поступлений?', 14, '900.00'],
   ] as const) {

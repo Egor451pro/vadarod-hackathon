@@ -8,6 +8,7 @@ import { requireAuth } from '../../auth/jwt.js';
 import { writeAudit } from '../../audit.js';
 import { createAiProvider } from '../../ai/createProvider.js';
 import type { AiContext, AiMessage, AiResponse } from '../../ai/interface.js';
+import { historyMessageLimit } from '../../ai/interface.js';
 import { demoFaultsSchema, documentStatusIds, type AgentUiBlock, type DemoFaults } from '@vadarod/shared';
 import { config } from '../../config.js';
 import { isActionRecall, summarizeActions } from '../../ai/actionMemory.js';
@@ -16,6 +17,12 @@ import { createHash } from 'node:crypto';
 import { assertDemoOtp, rejectSignableDocument, signDocumentToAccepted } from '../bank/sign.js';
 
 const aiProvider = createAiProvider(config);
+const paymentAcceptedText = 'Платёж отправлен. Статус обновится автоматически.';
+
+function paymentExecutedMessageId(sessionId: string, documentId: number) {
+  const hash = createHash('sha256').update(`payment-executed:${sessionId}:${documentId}`).digest('hex');
+  return `${hash.slice(0, 8)}-${hash.slice(8, 12)}-8${hash.slice(13, 16)}-8${hash.slice(17, 20)}-${hash.slice(20, 32)}`;
+}
 
 const emptyDemoFaults: DemoFaults = { api500: false, searchEmpty: false, slow: false };
 
@@ -24,7 +31,7 @@ async function recentHistory(sessionId: string, currentMessageId: string): Promi
     .from(agentMessages)
     .where(and(eq(agentMessages.sessionId, sessionId), ne(agentMessages.id, currentMessageId)))
     .orderBy(desc(agentMessages.createdAt), desc(agentMessages.id))
-    .limit(24);
+    .limit(historyMessageLimit);
   return rows.reverse().map(({ role, text }) => ({ role: role as AiMessage['role'], text: text ?? '' }));
 }
 
@@ -107,6 +114,10 @@ async function storeIdempotentResponse(params: {
 }
 
 function lastExplainFromAi(aiResp: {
+  monthlyExpense?: number;
+  monthlyStart?: string;
+  riskExplanation?: string;
+  rehearsal?: { amount: number; date: string; title?: string };
   text?: string;
   intent?: string;
   explainSteps?: string[];
@@ -117,6 +128,10 @@ function lastExplainFromAi(aiResp: {
   const explanation = aiResp.blocks.find((block) => block.type === 'explain');
   return {
     horizonDays: forecast?.horizonDays,
+    monthlyExpense: aiResp.monthlyExpense,
+    monthlyStart: aiResp.monthlyStart,
+    rehearsal: aiResp.rehearsal,
+    riskExplanation: aiResp.riskExplanation,
     includeInflows: aiResp.includeInflows,
     steps: aiResp.explainSteps ?? [],
     intent: aiResp.intent ?? null,
@@ -204,8 +219,11 @@ export async function registerAgentRoutes(app: FastifyInstance) {
       .orderBy(asc(agentMessages.createdAt));
 
     const messages = msgs.map(msgToDto);
-    const paymentBlocks = messages.flatMap(({ blocks }) => blocks.filter((block) => block.type === 'document'))
-      .filter(({ document }) => document.status.id === documentStatusIds.acceptedByBank);
+    const paymentBlocks = messages.flatMap((message) => message.blocks.flatMap((block) =>
+      block.type === 'document' && block.document.status.id === documentStatusIds.acceptedByBank
+        ? [{ document: block.document, signedHere: message.role === 'assistant' && message.text === paymentAcceptedText }]
+        : [],
+    ));
 
     if (paymentBlocks.length) {
       const currentDocs = await db.select({
@@ -219,7 +237,9 @@ export async function registerAgentRoutes(app: FastifyInstance) {
         inArray(documents.id, paymentBlocks.map(({ document }) => document.id)),
       ));
       const docsById = new Map(currentDocs.map((doc) => [doc.id, doc]));
-      for (const { document } of paymentBlocks) {
+      const knownMessageIds = new Set(messages.map((message) => message.id));
+      const newCompletionMessages = new Map<string, typeof agentMessages.$inferInsert>();
+      for (const { document, signedHere } of paymentBlocks) {
         const doc = docsById.get(document.id);
         if (doc) {
           document.status = {
@@ -228,7 +248,27 @@ export async function registerAgentRoutes(app: FastifyInstance) {
             statusColor: doc.statusColor ?? undefined,
             iconName: doc.statusIcon ?? undefined,
           };
+          if (signedHere && doc.statusId === documentStatusIds.executed) {
+            const messageId = paymentExecutedMessageId(id, doc.id);
+            if (!knownMessageIds.has(messageId)) {
+              newCompletionMessages.set(messageId, {
+                id: messageId,
+                sessionId: id,
+                role: 'assistant',
+                text: `Банк исполнил платёж №${doc.id}.`,
+                blocks: [],
+              });
+            }
+          }
         }
+      }
+      if (newCompletionMessages.size) {
+        await db.insert(agentMessages).values([...newCompletionMessages.values()]).onConflictDoNothing();
+        const completed = await db.select().from(agentMessages).where(and(
+          eq(agentMessages.sessionId, id),
+          inArray(agentMessages.id, [...newCompletionMessages.keys()]),
+        )).orderBy(asc(agentMessages.createdAt), asc(agentMessages.id));
+        messages.push(...completed.map(msgToDto));
       }
     }
 
@@ -398,7 +438,7 @@ export async function registerAgentRoutes(app: FastifyInstance) {
         await db.update(agentSessions).set({
           pendingAction: aiResp.pendingAction,
           pendingDocumentId: aiResp.pendingDocumentId,
-          lastExplain: lastExplainFromAi(aiResp),
+          lastExplain: aiResp.preserveLastResult ? undefined : lastExplainFromAi(aiResp),
         }).where(and(eq(agentSessions.id, id), eq(agentSessions.status, 'active')));
       }
 
@@ -570,7 +610,7 @@ export async function registerAgentRoutes(app: FastifyInstance) {
       const [otpMsg] = await db.insert(agentMessages).values({
         sessionId: id,
         role: 'assistant',
-        text: 'Платёж отправлен. Статус обновится автоматически.',
+        text: paymentAcceptedText,
         blocks: [
           {
             type: 'document',
@@ -735,7 +775,7 @@ export async function registerAgentRoutes(app: FastifyInstance) {
         await db.update(agentSessions).set({
           pendingAction: aiResp.pendingAction,
           pendingDocumentId: aiResp.pendingDocumentId,
-          lastExplain: lastExplainFromAi(aiResp),
+          lastExplain: aiResp.preserveLastResult ? undefined : lastExplainFromAi(aiResp),
         }).where(and(eq(agentSessions.id, id), eq(agentSessions.status, 'active')));
       }
 

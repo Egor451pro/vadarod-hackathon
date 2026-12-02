@@ -7,11 +7,11 @@ import { randomUUID } from 'node:crypto';
 import type { AiContext, AiMessage, AiProvider, AiResponse } from './interface.js';
 import { formatByn, type AgentUiBlock } from '@vadarod/shared';
 import { formatMinskDate, formatMinskDateTime, minskIsoDay } from './dates.js';
-import { addDays, calculateRunway, HISTORY_DAYS, runwayOptions } from './runway.js';
+import { addDays, calculateRunway, HISTORY_DAYS, monthlyExpenseStart, runwayOptions } from './runway.js';
 import { bankFailureIntroduction, bankFailureStage, type BankFailureWording } from './bankFailure.js';
 import { explainFromReferences, getKnowledgeReferences, isKnowledgeQuestion } from './knowledge.js';
 import { findSelectedAccount, getPaymentFollowup, rememberPaymentDetails, requestedRecipientAccount } from './paymentContext.js';
-import { buildCashflowCalendar, extractRehearsalFromText } from '../modules/agent/cashflow.js';
+import { asksAboutRisk, buildCashflowCalendar, extractRehearsalFromText, rehearsalEdit } from '../modules/agent/cashflow.js';
 import {
   BankUpstreamError,
   createDrizzleBankDataSource,
@@ -33,6 +33,7 @@ import {
   isVagueContinuation,
   lastBankingUserIntent,
   matchesCounterparty,
+  monthlyExpense,
   resolveFollowupIntent,
 } from './nlu.js';
 
@@ -310,6 +311,13 @@ export class DemoAiProvider implements AiProvider {
   }
 
   async respond(ctx: AiContext, userMessage: string, requestedIntent?: Intent): Promise<AiResponse> {
+    if (!ctx.pendingAction && ctx.lastResult?.riskExplanation && asksAboutRisk(userMessage)) {
+      const { riskExplanation, rehearsal } = ctx.lastResult;
+      return { text: riskExplanation, rehearsal, riskExplanation, blocks: [], intent: 'cashflow' };
+    }
+    if (!ctx.pendingAction && rehearsalEdit(userMessage, ctx.lastResult?.rehearsal, minskIsoDay(new Date()))) {
+      return this.handleCashflow(ctx, userMessage, []);
+    }
     const continuation = analyticalFollowup(userMessage, ctx.lastResult);
     if (continuation) userMessage = continuation.query;
     const intent = continuation?.intent
@@ -367,7 +375,7 @@ export class DemoAiProvider implements AiProvider {
           case 'create_payment':
             return await this.handleCreatePayment(effectiveCtx, userMessage, steps);
           case 'forecast':
-            return await this.handleForecast(effectiveCtx, userMessage, steps);
+            return await this.handleForecast(effectiveCtx, userMessage, steps, continuation?.intent === 'forecast');
           case 'runway':
             return await this.handleRunway(effectiveCtx, userMessage);
           case 'cashflow':
@@ -495,6 +503,7 @@ export class DemoAiProvider implements AiProvider {
 
     steps.push('Поиск в истории операций');
     const dateRange = extractDateRange(userMessage);
+    if (dateRange?.invalid) return { text: 'Уточните даты поиска операций.', blocks: [], intent: 'clarify', preserveLastResult: true };
     const hint = extractCounterpartyHint(userMessage);
     if (hint) steps.push(`Фильтр по контрагенту: «${hint}»`);
     if (dateRange) steps.push(`Фильтр по периоду: ${dateRange.label}`);
@@ -679,6 +688,7 @@ export class DemoAiProvider implements AiProvider {
 
   private async handleExpenses(ctx: AiContext, query: string, steps: string[]): Promise<AiResponse> {
     const period = extractDateRange(query);
+    if (period?.invalid) return { text: 'Уточните даты расчёта расходов.', blocks: [], intent: 'clarify', preserveLastResult: true };
     steps.push('Подсчёт исполненных расходов в BYN');
     const documents = await this.callBank(ctx, 'GET /api/v1/clients/{id}/documents', () =>
       this.source().getDocuments(ctx.clientId, { statusId: 17041, limit: 500 }),
@@ -1496,9 +1506,16 @@ export class DemoAiProvider implements AiProvider {
     };
   }
 
-  private async handleForecast(ctx: AiContext, query: string, steps: string[]): Promise<AiResponse> {
+  private async handleForecast(ctx: AiContext, query: string, steps: string[], followup: boolean): Promise<AiResponse> {
     const today = minskIsoDay(new Date());
-    const { horizonDays, includeInflows } = runwayOptions(query, today, 30);
+    const previous = ctx.lastResult?.intent === 'forecast' ? ctx.lastResult : undefined;
+    const monthly = monthlyExpense(query, previous?.monthlyExpense) ?? (followup ? previous?.monthlyExpense : undefined);
+    const requestedStart = monthly ? monthlyExpenseStart(query, today) : undefined;
+    if (requestedStart === null) {
+      return { text: 'Укажите действительную дату начала ежемесячных платежей.', blocks: [], intent: 'clarify', preserveLastResult: true };
+    }
+    const monthlyStart = monthly ? requestedStart ?? (followup ? previous?.monthlyStart : undefined) ?? today : undefined;
+    const { horizonDays, includeInflows } = runwayOptions(query + (monthly !== undefined && previous?.includeInflows ? ' с учётом поступлений' : ''), today, monthly !== undefined ? previous?.horizonDays ?? 30 : 30);
     const end = addDays(today, horizonDays - 1);
     const bank = this.source();
     const accounts = deduplicateAccounts(await bank.getAccounts(ctx.clientId))
@@ -1514,13 +1531,38 @@ export class DemoAiProvider implements AiProvider {
     const opening = accounts.reduce((sum, account) => sum + Number(account.balance), 0);
     const outflow = sumInPeriod(scheduled);
     const inflow = sumInPeriod(receipts);
-    const projected = opening - outflow + inflow;
-    const rationale = `По плану на ${formatMinskDate(new Date(end + 'T12:00:00Z'))} ${projected < 0 ? 'не хватит' : 'останется'} ${formatByn(Math.abs(projected))}.`;
+    let payments = 0;
+    let firstPayment: string | undefined;
+    if (monthlyStart) {
+      const start = new Date(monthlyStart + 'T00:00:00Z');
+      for (let offset = 0; ; offset++) {
+        const monthEnd = new Date(Date.UTC(start.getUTCFullYear(), start.getUTCMonth() + offset + 1, 0));
+        monthEnd.setUTCDate(Math.min(start.getUTCDate(), monthEnd.getUTCDate()));
+        const paymentDate = monthEnd.toISOString().slice(0, 10);
+        if (paymentDate > end) break;
+        if (paymentDate < today) continue;
+        firstPayment ??= paymentDate;
+        payments++;
+      }
+    }
+    const extra = (monthly ?? 0) * payments;
+    const projected = opening - outflow + inflow - extra;
+    const schedule = firstPayment
+      ? `Первый платёж в прогнозе — ${formatMinskDate(new Date(firstPayment + 'T12:00:00Z'))}. Расходы ежемесячные, сверх уже запланированных.`
+      : 'Дополнительные платежи начинаются за пределами периода прогноза.';
+    const scenario = monthly ? ` За ${horizonDays} дней: ${payments} × ${formatByn(monthly)} = ${formatByn(extra)} дополнительных расходов. ${schedule}` : monthly === 0 ? ' Дополнительные ежемесячные расходы исключены из сценария.' : '';
+    const rationale = `По плану на ${formatMinskDate(new Date(end + 'T12:00:00Z'))} ${projected < 0 ? 'не хватит' : 'останется'} ${formatByn(Math.abs(projected))}.` + scenario;
     const facts = [`Текущий остаток — ${formatByn(opening)}`, `Платежи за период — ${formatByn(outflow)}`];
     if (includeInflows) facts.push(`Ожидаемые поступления — ${formatByn(inflow)}`);
     const assumptions = ['Учтены известные платежи со счетов в BYN.', includeInflows ? 'Поступления ожидаются по графику.' : 'Будущие поступления исключены из расчёта.'];
     steps.push('Сложены остатки на счетах в BYN.', `Учтён график с ${today} по ${end} включительно.`);
-    return { text: rationale, blocks: withWhyButton([{ type: 'forecast', horizonDays, projectedBalance: projected.toFixed(2), rationale, facts, assumptions }]), intent: 'forecast', includeInflows, explainSteps: steps };
+    if (monthly) {
+      facts.push(`Дополнительные расходы — ${payments} × ${formatByn(monthly)} = ${formatByn(extra)}.`);
+      assumptions.push(schedule);
+      steps.push('Дополнительные ежемесячные расходы вычтены из прогнозного остатка.');
+    }
+    if (monthly === 0) facts.push('Дополнительные ежемесячные расходы — 0 BYN.');
+    return { text: rationale, blocks: withWhyButton([{ type: 'forecast', horizonDays, projectedBalance: projected.toFixed(2), rationale, facts, assumptions }]), intent: 'forecast', includeInflows, monthlyExpense: monthly, monthlyStart, explainSteps: steps };
   }
 
   private async handleCashflow(
@@ -1560,7 +1602,9 @@ export class DemoAiProvider implements AiProvider {
       })),
     ];
 
-    const rehearsal = extractRehearsalFromText(userMessage, today);
+    const rehearsal = rehearsalEdit(userMessage, ctx.lastResult?.rehearsal, today) ?? extractRehearsalFromText(userMessage, today);
+    const recipient = userMessage.match(/(?:заплачу|оплачу|переведу)\s+([А-ЯЁ][а-яё]+)(?=\s)/u);
+    if (rehearsal && recipient) rehearsal.title = recipient[1];
     if (rehearsal && rehearsal.date < today) return { text: 'Укажите сегодняшнюю или будущую дату для расчёта.', blocks: [], intent: 'cashflow' };
     if (!rehearsal && /репетиц|если/iu.test(userMessage)) {
       return { text: 'Какую сумму в BYN проверить на календаре? Например, «а если 500».', blocks: [], intent: 'cashflow' };
@@ -1581,6 +1625,10 @@ export class DemoAiProvider implements AiProvider {
     );
 
     const riskText = calendar.riskDate ? calendar.summary : 'Риск-день не выделен.';
+    const riskDay = calendar.days.find(day => day.date === calendar.riskDate);
+    const movements = riskDay?.events.map(event =>
+      `${event.title}: ${event.type === 'inflow' ? 'плюс' : 'минус'} ${event.amount} BYN`
+    );
 
     return {
       text: rehearsal
@@ -1627,6 +1675,8 @@ export class DemoAiProvider implements AiProvider {
         },
       ]),
       intent: 'cashflow',
+      rehearsal: rehearsal ?? undefined,
+      riskExplanation: riskDay && `${riskDay.date}. В начале дня ${riskDay.opening} BYN. ${movements?.join('. ') || 'Движений по счёту нет'}. Остаток ${riskDay.closing} BYN.`,
       explainSteps: steps,
     };
   }

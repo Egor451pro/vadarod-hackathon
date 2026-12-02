@@ -1,6 +1,7 @@
+import { fetchSpeechAudio, transcribeAudio } from "../backendFetch";
 import type { VoiceSpeaker } from '@vadarod/shared';
 
-const SILENCE_MS = 950;
+const SILENCE_MS = 2000;
 const MIN_SPEECH_MS = 300;
 const MAX_LISTEN_MS = 15_000;
 const RMS_THRESHOLD = 0.028;
@@ -10,7 +11,6 @@ const RECORDER_TIMESLICE_MS = 250;
 const AUDIO_BITS_PER_SECOND = 128_000;
 /** Skip STT for near-empty blobs (noise-only / accidental tap). */
 const MIN_AUDIO_BYTES = 2500;
-const MAX_TTS_CHARS = 500;
 
 const MIC_CONSTRAINTS: MediaStreamConstraints = {
   audio: {
@@ -46,16 +46,6 @@ export function normalizeTranscript(text: string): string {
   return value.replace(/\s+/g, " ").trim();
 }
 
-function* speechChunks(text: string) {
-  let remaining = text.replace(/\s+/g, " ").trim();
-  while (remaining.length > MAX_TTS_CHARS) {
-    const boundary = remaining.lastIndexOf(" ", MAX_TTS_CHARS);
-    const end = boundary > 0 ? boundary : MAX_TTS_CHARS;
-    yield remaining.slice(0, end);
-    remaining = remaining.slice(end).trimStart();
-  }
-  if (remaining) yield remaining;
-}
 
 export class BrowserVoice {
   private recorder: MediaRecorder | null = null;
@@ -112,7 +102,9 @@ export class BrowserVoice {
       this.audioContext = null;
     }
   }
-  private startVad(stream: MediaStream, listenGen: number) {
+  get microphoneStream() { return this.stream; }
+
+  private startVad(stream: MediaStream, listenGen: number, onSpeech: () => void, waitingForReply: boolean) {
     this.clearVad();
     const context = new AudioContext();
     this.audioContext = context;
@@ -121,14 +113,15 @@ export class BrowserVoice {
     analyser.fftSize = 2048;
     source.connect(analyser);
     const data = new Uint8Array(analyser.fftSize);
-    const startedAt = performance.now();
+    let startedAt = performance.now();
+    let interruptionSince = 0;
     let heardSpeech = false;
     let speechStartedAt = 0;
     let silenceStartedAt: number | null = null;
     let peakRms = RMS_THRESHOLD;
 
     this.vadTimer = setInterval(() => {
-      if (listenGen !== this.listenGeneration || this.recorder?.state !== "recording") {
+      if (listenGen !== this.listenGeneration || !this.recorder) {
         this.clearVad();
         return;
       }
@@ -140,11 +133,28 @@ export class BrowserVoice {
       }
       const rms = Math.sqrt(sum / data.length);
       const now = performance.now();
+      if (this.speaking) {
+        startedAt = now;
+        if (rms < RMS_THRESHOLD * 2) {
+          interruptionSince = 0;
+          return;
+        }
+        if (!interruptionSince) interruptionSince = now;
+        if (now - interruptionSince < MIN_SPEECH_MS) return;
+        this.interrupt();
+      }
       const elapsed = now - startedAt;
 
-      if (elapsed >= MAX_LISTEN_MS) {
-        this.stop();
-        return;
+      if (elapsed >= MAX_LISTEN_MS && (heardSpeech || !waitingForReply)) {
+        if (heardSpeech) {
+          this.stop();
+          return;
+        }
+        if (rms < RMS_THRESHOLD) {
+          this.dispose();
+          this.transcriptHandlers.forEach(handler => handler("", { final: true }));
+          return;
+        }
       }
 
       const activeFloor = Math.max(RMS_THRESHOLD, peakRms * PEAK_SILENCE_RATIO);
@@ -152,6 +162,8 @@ export class BrowserVoice {
         if (!heardSpeech) {
           heardSpeech = true;
           speechStartedAt = now;
+          startedAt = now;
+          onSpeech();
         }
         peakRms = Math.max(peakRms, rms);
         silenceStartedAt = null;
@@ -164,19 +176,17 @@ export class BrowserVoice {
       if (now - silenceStartedAt >= SILENCE_MS) this.stop();
     }, VAD_INTERVAL_MS);
   }
-  async startListening() {
+  async startListening(duringReply = false, manual = false) {
     // Barge-in path: interrupt() stops TTS before a new recording starts.
-    this.interrupt();
+    if (!duringReply) this.interrupt();
     // Invalidate any in-flight onstop from a previous recorder before stopping it.
-    this.listenGeneration += 1;
-    this.transcription?.abort();
-    this.transcription = null;
-    this.stop();
+    this.cancelListening();
     const listenGen = this.listenGeneration;
     let stream: MediaStream;
     try {
       stream = await navigator.mediaDevices.getUserMedia(MIC_CONSTRAINTS);
     } catch {
+      if (listenGen !== this.listenGeneration) return;
       // Some browsers reject exact sampleRate — retry with processing flags only.
       stream = await navigator.mediaDevices.getUserMedia({
         audio: {
@@ -193,17 +203,22 @@ export class BrowserVoice {
     }
     this.stream = stream;
     const mimeType = pickRecorderMimeType();
-    const recorder = mimeType
-      ? new MediaRecorder(stream, { mimeType, audioBitsPerSecond: AUDIO_BITS_PER_SECOND })
-      : new MediaRecorder(stream, { audioBitsPerSecond: AUDIO_BITS_PER_SECOND });
+    let recorder: MediaRecorder;
+    try {
+      recorder = new MediaRecorder(stream, { mimeType, audioBitsPerSecond: AUDIO_BITS_PER_SECOND });
+    } catch (error) {
+      this.dispose();
+      throw error;
+    }
     this.recorder = recorder;
+    let heardReply = manual;
     const chunks: Blob[] = [];
     const snapshot = () => new Blob(chunks, { type: recorder.mimeType || mimeType || "audio/webm" });
     recorder.ondataavailable = (event) => {
       if (!event.data.size || listenGen !== this.listenGeneration) return;
       chunks.push(event.data);
       // Partial STT while recording (one in flight at a time).
-      if (recorder.state === "recording" && !this.transcription && snapshot().size >= MIN_AUDIO_BYTES) {
+      if (heardReply && !this.speaking && recorder.state === "recording" && !this.transcription && snapshot().size >= MIN_AUDIO_BYTES) {
         void this.transcribe(snapshot(), listenGen, false);
       }
     };
@@ -219,6 +234,10 @@ export class BrowserVoice {
       if (this.stream === stream) this.stream = null;
       this.setListening(false);
       this.transcription?.abort();
+      if (!heardReply) {
+        this.transcriptHandlers.forEach(handler => handler("", { final: true }));
+        return;
+      }
       const blob = snapshot();
       if (blob.size < MIN_AUDIO_BYTES) {
         this.errorHandlers.forEach((handler) => handler("Говорите чуть дольше — запись слишком короткая."));
@@ -227,23 +246,50 @@ export class BrowserVoice {
       }
       void this.transcribe(blob, listenGen, true);
     };
-    recorder.start(RECORDER_TIMESLICE_MS);
-    this.setListening(true);
-    this.startVad(stream, listenGen);
+    const reportRecorderError = () => {
+      if (listenGen !== this.listenGeneration) return;
+      this.dispose();
+      this.transcriptHandlers.forEach(handler => handler("", { final: true }));
+      this.errorHandlers.forEach(handler => handler("Не удалось записать звук. Включите микрофон ещё раз."));
+    };
+    recorder.onerror = reportRecorderError;
+    try {
+      if (!duringReply) recorder.start(RECORDER_TIMESLICE_MS);
+      if (!manual) this.startVad(stream, listenGen, () => {
+        heardReply = true;
+        try {
+          if (recorder.state === "inactive") recorder.start(RECORDER_TIMESLICE_MS);
+        } catch {
+          reportRecorderError();
+        }
+      }, duringReply);
+      this.setListening(true);
+    } catch (error) {
+      this.dispose();
+      throw error;
+    }
   }
   stop() {
     this.clearVad();
+    if (this.recorder?.state === "inactive") {
+      this.stream?.getTracks().forEach(track => track.stop());
+      this.stream = null;
+    }
     if (this.recorder?.state === "recording") this.recorder.stop();
     this.recorder = null;
     if (this.listening) this.setListening(false);
   }
-  dispose() {
+  cancelListening() {
     this.listenGeneration += 1;
     this.transcription?.abort();
-    if (this.recorder) this.recorder.onstop = null;
+    this.transcription = null;
     this.stop();
     this.stream?.getTracks().forEach((track) => track.stop());
     this.stream = null;
+  }
+
+  dispose() {
+    this.cancelListening();
     this.interrupt();
   }
   private async transcribe(audio: Blob, listenGen: number, final: boolean) {
@@ -251,18 +297,7 @@ export class BrowserVoice {
     this.transcription = controller;
     const isCurrent = () => !controller.signal.aborted && listenGen === this.listenGeneration;
     try {
-      const response = await fetch("/voice/transcribe", {
-        method: "POST",
-        headers: {
-          authorization: `Bearer ${this.token}`,
-          "content-type": audio.type || "audio/webm",
-        },
-        body: audio,
-        signal: controller.signal,
-      });
-      if (!response.ok) throw new Error();
-      const data: { text: string } = await response.json();
-      const text = normalizeTranscript(data.text ?? "");
+      const text = normalizeTranscript(await transcribeAudio(audio, this.token, controller.signal, final));
       if (!isCurrent()) return;
       if (!text) {
         if (final) {
@@ -282,7 +317,7 @@ export class BrowserVoice {
       if (this.transcription === controller) this.transcription = null;
     }
   }
-  async speak(text: string, speaker: VoiceSpeaker) {
+  async speak(text: string, speaker: VoiceSpeaker, onCaption?: (text: string) => void) {
     if (!text.trim() || this.listening) return;
     this.interrupt();
     const controller = new AbortController();
@@ -291,19 +326,10 @@ export class BrowserVoice {
     this.setSpeaking(true);
 
     try {
-      for (const chunk of speechChunks(text)) {
-        const response = await fetch("/voice/tts", {
-          method: "POST",
-          headers: { authorization: `Bearer ${this.token}`, "content-type": "application/json" },
-          body: JSON.stringify({ text: chunk, speaker }),
-          signal,
-        });
-        if (!response.ok) throw new Error();
-        const blob = await response.blob();
-        if (signal.aborted) return;
-        await this.playSpeech(blob, signal);
-        if (signal.aborted) return;
-      }
+      const { audio, caption } = await fetchSpeechAudio(this.token, JSON.stringify({ text, speaker }), signal);
+      if (signal.aborted) return;
+      if (caption && onCaption) onCaption(new TextDecoder().decode(Uint8Array.from(atob(caption), ch => ch.charCodeAt(0))));
+      await this.playSpeech(audio, signal);
     } catch {
       if (!signal.aborted) this.errorHandlers.forEach((handler) => handler("Не удалось озвучить ответ."));
     } finally {

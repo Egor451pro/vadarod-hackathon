@@ -29,7 +29,7 @@ const paths = {
   send: "M12 19V5M5 12l7-7 7 7",
   close: "M18 6 6 18M6 6l12 12",
   spark: "M12 3l1.9 5.1L19 10l-5.1 1.9L12 17l-1.9-5.1L5 10l5.1-1.9L12 3ZM19 16l.9 2.1L22 19l-2.1.9L19 22l-.9-2.1L16 19l2.1-.9L19 16Z",
-  stop: "M8 8h8v8H8z",
+  stop: "M6 6h12v12H6z",
   sun: "M12 4v2m0 12v2M4 12h2m12 0h2M6.3 6.3l1.4 1.4m8.6 8.6 1.4 1.4M6.3 17.7l1.4-1.4m8.6-8.6 1.4-1.4M16 12a4 4 0 1 1-8 0 4 4 0 0 1 8 0Z",
   moon: "M21 12.8A9 9 0 1 1 11.2 3a7 7 0 0 0 9.8 9.8Z",
 };
@@ -38,7 +38,7 @@ export function HomeIcon({ name }: { name: keyof typeof paths }) {
   return (
     <svg aria-hidden="true" viewBox="0 0 24 24" fill="none" stroke="currentColor"
       strokeWidth="1.7" strokeLinecap="round" strokeLinejoin="round">
-      <path d={paths[name]} />
+      <path d={paths[name]} fill={name === "stop" ? "currentColor" : undefined} />
     </svg>
   );
 }

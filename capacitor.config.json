@@ -1,0 +1,10 @@
+{
+  "appId": "dev.jaraslau.sber.demo",
+  "appName": "СберБизнес",
+  "webDir": "web/dist",
+  "plugins": {
+    "CapacitorHttp": {
+      "enabled": true
+    }
+  }
+}

@@ -2,6 +2,22 @@ import assert from 'node:assert/strict';
 import test from 'node:test';
 import { historyForLlm, OpenAiCompatibleProvider, refersToPriorBankResult, sanitizeLlmCurrency } from './openai.js';
 
+test('sends the last 30 previous messages and the current request in order', async t => {
+  const history = Array.from({ length: 34 }, (_, i) => ({
+    role: i % 2 ? 'assistant' as const : 'user' as const, text: String(i),
+  }));
+  const mock = t.mock.method(globalThis, 'fetch', async (_url: string, init: RequestInit) => {
+    const body = JSON.parse(String(init.body));
+    assert.deepEqual(body.messages.slice(1).map((m: { content: string }) => m.content),
+      [...history.slice(4).map(m => m.text), 'Привет']);
+    return Response.json({ choices: [{ message: { content: '{"text":"Привет"}' } }] });
+  });
+  const provider = new OpenAiCompatibleProvider('https://example.test', 'key', 'model');
+  const result = await provider.respond({ clientId: 1, sessionId: 'test', history }, 'Привет');
+  assert.equal(mock.mock.callCount(), 1);
+  assert.equal(result.text, 'Привет');
+});
+
 test('rewrites RUB slips to BYN in LLM replies', () => {
   assert.equal(sanitizeLlmCurrency('Переведите 2000 RUB получателю'), 'Переведите 2000 BYN получателю');
   assert.equal(sanitizeLlmCurrency('Сумма 100 ₽'), 'Сумма 100 BYN');

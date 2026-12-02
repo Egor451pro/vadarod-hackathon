@@ -6,6 +6,10 @@ export type CashflowEventInput = {
   type: 'inflow' | 'outflow' | 'rehearsal';
 };
 
+export function asksAboutRisk(text: string) {
+  return /почему.*(?:этот день|этот минимум|так мало|минимум|остаток)/iu.test(text);
+}
+
 export type CashflowDayResult = {
   date: string;
   opening: string;
@@ -157,4 +161,20 @@ export function extractRehearsalFromText(
   return dateMatch
     ? { amount, date }
     : { amount, date, title: 'Гипотетический платёж' };
+}
+
+export function rehearsalEdit(text: string, previous?: RehearsalInput, today?: string): RehearsalInput | null {
+  if (!previous || !today) return null;
+  const phrase = text.toLowerCase().replace(/[,.!?]/g, ' ').trim();
+  const day = phrase.match(/^(?:подожди\s+)?(?:(?:а если|лучше|перенеси)\s+)?(?:в|на)\s+(понедельник|вторник|среду|четверг|пятницу|субботу|воскресенье)$/u);
+  if (day) {
+    const weekdays = ['воскресенье','понедельник','вторник','среду','четверг','пятницу','субботу'];
+    const date = new Date(today + 'T00:00:00Z');
+    date.setUTCDate(date.getUTCDate() + (weekdays.indexOf(day[1]!) - date.getUTCDay() + 7) % 7);
+    return { ...previous, date: date.toISOString().slice(0, 10) };
+  }
+  const change = text.match(/^(?:и сумму|измени сумму на|а если)\s+(.+?)[.!?]*$/iu);
+  if (!change) return null;
+  const amount = /^полторы(?: тысячи)?$/iu.test(change[1]!) && previous.amount >= 1000 ? 1500 : extractAmount(change[1]!).amount;
+  return amount && amount > 0 ? { ...previous, amount } : null;
 }

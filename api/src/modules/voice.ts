@@ -5,7 +5,8 @@ import { config } from '../config.js';
 import { requireAuth } from '../auth/jwt.js';
 import { ApiError } from '../errors.js';
 
-import { normalizeVoiceTranscript } from './voiceNormalize.js';
+import { correctVoiceTranscript, normalizeVoiceTranscript } from './voiceNormalize.js';
+import { spokenSummary } from './spokenSummary.js';
 
 /** Whisper-style vocabulary bias for banking demo phrases (ru). */
 const STT_PROMPT =
@@ -64,20 +65,24 @@ export async function registerVoiceRoutes(app: FastifyInstance) {
     const text = normalizeVoiceTranscript(parsed.data.text);
     if (!text) throw new ApiError('EMPTY_RESULT', 'Речь не распознана. Повторите фразу чуть громче.');
 
-    return reply.send({ text });
+    const { final } = request.query as { final?: string };
+    return reply.send({ text: final === 'true' && config.DEMO_MODE
+      ? await correctVoiceTranscript(text, config.DEEPSEEK_API_KEY)
+      : text });
   });
 
   app.post('/tts', { preHandler: requireAuth }, async (request, reply) => {
     const parsed = z.object({
-      text: z.string().trim().min(1).max(500),
+      text: z.string().trim().min(1).max(32000),
       speaker: z.enum(voiceSpeakers).default(defaultVoiceSpeaker),
     }).safeParse(request.body);
     if (!parsed.success) throw new ApiError('BAD_REQUEST', 'Проверьте текст и выбранный голос');
+    const narration = spokenSummary(parsed.data.text);
     const upstream = await fetch(voiceUrl('/tts'), {
       method: 'POST', headers: { ...headers(), 'Content-Type': 'application/json' },
-      body: JSON.stringify(parsed.data), signal: AbortSignal.timeout(60000),
+      body: JSON.stringify({ speaker: parsed.data.speaker, text: narration }), signal: AbortSignal.timeout(60000),
     });
     if (!upstream.ok) throw new ApiError('UPSTREAM_ERROR', 'Не удалось озвучить ответ');
-    return reply.type('audio/wav').send(Buffer.from(await upstream.arrayBuffer()));
+    return reply.header('X-Spoken-Text', Buffer.from(narration).toString('base64')).type('audio/wav').send(Buffer.from(await upstream.arrayBuffer()));
   });
 }

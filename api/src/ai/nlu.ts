@@ -8,6 +8,7 @@ export type DateRange = {
   from?: string;
   to?: string;
   label: string;
+  invalid?: true;
 };
 
 export type ParsedPaymentRequest = {
@@ -31,6 +32,12 @@ const RU_MONTHS: Array<[RegExp, number, number]> = [
   [/ноябр[ьяею]?/i, 11, 30],
   [/декабр[ьяею]?/i, 12, 31],
 ];
+
+const monthGenitives = 'января февраля марта апреля мая июня июля августа сентября октября ноября декабря'.split(' ');
+const spokenDateRange = new RegExp(
+  `(?<!\\p{L})с\\s+(\\d{1,2})(?:\\s+(${monthGenitives.join('|')})(?:\\s+(20\\d{2})(?:\\s+года)?)?)?\\s+по\\s+(\\d{1,2})\\s+(${monthGenitives.join('|')})(?:\\s+(20\\d{2})(?:\\s+года)?)?(?!\\p{L})`,
+  'iu',
+);
 
 const COMMAND_STOPWORDS = new Set([
   'покажи', 'показать', 'найди', 'найти', 'поиск', 'список', 'история', 'историю',
@@ -58,13 +65,33 @@ export function extractDemoBankFault(text: string): string | undefined {
   return command ? command[1]?.trim() || 'Покажи все операции' : undefined;
 }
 
+export const monthlyStartPattern = /(?<!\p{L})с\s+(?:(\d{1,2})\s+)?(января|февраля|марта|апреля|мая|июня|июля|августа|сентября|октября|ноября|декабря)(?:\s+(\d{4})(?!\d))?(?!\p{L})/iu;
+
+export function monthlyExpense(text: string, previous?: number): number | undefined {
+  const revision = previous !== undefined && /^(?:нет[, ]+|лучше\s+|а если\s+)?(?:по\s+|сумму\s+на\s+)(.+)$/iu.exec(text.trim());
+  if (!revision && (!/(?:каждый месяц|ежемесячно|раз в месяц)/iu.test(text) || !/плачу|платить|платёж|платеж|трачу|расход|перевожу/iu.test(text))) return;
+  const stopped = /(?:^|\s)(?:не|перестану|перестать)\s+(?:буду\s+)?(?:плачу|платить|трачу|тратить|перевожу|переводить)/iu.test(text);
+  if (stopped && previous !== undefined) return 0;
+  const clause = (revision ? revision[1]! : text).replace(forecastPeriodPattern, ' ');
+  const amount = extractAmount(clause.replace(monthlyStartPattern, ' ').replace(/[?!]/gu, ' ')).amount;
+  if (amount === null || amount < 0) return;
+  return stopped ? 0 : amount;
+}
+
 export function analyticalFollowup(text: string, last: AiContext['lastResult']): { intent: Intent; query: string } | undefined {
+  if (last?.intent === 'forecast' && monthlyExpense(text, last.monthlyExpense) !== undefined) return { intent: 'forecast', query: text };
+  if (last?.intent === 'forecast' && (last.monthlyExpense ?? 0) > 0) {
+    const dateOnly = text.trim().replace(/^(?:а если|тогда|лучше|поправка)[,\s]+/iu, '').replace(/[.!?]+$/u, '').trim();
+    if (monthlyStartPattern.exec(dateOnly)?.[0] === dateOnly) {
+      return { intent: 'forecast', query: dateOnly };
+    }
+  }
   if (last?.intent === 'cashflow' && /^\s*[\d.,]+(?:\s*(?:byn|рублей|рубля|рубль))?[?!.]?\s*$/iu.test(text)) {
     return { intent: 'cashflow', query: 'а если ' + text.trim() };
   }
   if (last?.intent !== 'forecast' && last?.intent !== 'runway' && last?.intent !== 'expenses') return;
   const reply = text.trim().replace(/^(?:а\s+)?/iu, '').replace(/[?!.]+$/u, '').trim();
-  const periodOnly = /^(?:(?:на|за|через)\s+(?:(?:\d+|одну?|дв[ае]|три|четыре|пять)\s+)?(?:день|дня|дней|недел[юиь]|месяц[а-я]*)|до конца (?:недели|месяца)|(?:за |в )?(?:прошл(?:ый|ом)|эт(?:от|ом)) месяц[ае]?|вчера|сегодня)$/iu.test(reply);
+  const periodOnly = forecastPeriodPattern.exec(reply)?.[0] === reply || /^(?:до конца (?:недели|месяца)|(?:за |в )?(?:прошл(?:ый|ом)|эт(?:от|ом)) месяц[ае]?|вчера|сегодня)$/iu.test(reply);
   const receiptsOnly = /^(?:с уч[её]том|без) (?:ожидаемых |будущих )?поступлений$/iu.test(reply);
   if (last.intent === 'expenses') {
     if (periodOnly && extractDateRange(reply)) return { intent: last.intent, query: reply };
@@ -79,6 +106,7 @@ export function analyticalFollowup(text: string, last: AiContext['lastResult']):
 export function detectIntent(text: string): Intent {
   const t = text.toLowerCase().trim();
 
+  if (/если (?:я )?(?:сегодня )?(?:заплачу|оплачу|переведу)/u.test(t)) return 'cashflow';
   if (isRunwayQuestion(t)) return 'runway';
 
   // Forecast before balance — «Прогноз баланса…» must not become a balance snapshot.
@@ -193,7 +221,13 @@ export function extractPercentAdjustment(text: string): number | null {
 }
 
 export function extractDateRange(text: string): DateRange | null {
+  const invalidDate = { label: 'Некорректная дата', invalid: true } as const;
+  const isValid = (day: string) => {
+    const date = new Date(day + 'T00:00:00Z');
+    return Number.isFinite(date.getTime()) && date.toISOString().slice(0, 10) === day;
+  };
   const isoMatches = [...text.matchAll(/\b(\d{4}-\d{2}-\d{2})\b/g)].map((m) => m[1]!);
+  if (isoMatches.some(day => !isValid(day))) return invalidDate;
   if (isoMatches.length >= 2) {
     const [a, b] = isoMatches[0]! <= isoMatches[1]! ? [isoMatches[0]!, isoMatches[1]!] : [isoMatches[1]!, isoMatches[0]!];
     return { from: a, to: b, label: `${a} — ${b}` };
@@ -205,6 +239,7 @@ export function extractDateRange(text: string): DateRange | null {
   const ruMatches = [...text.matchAll(/\b(\d{1,2})\.(\d{1,2})\.(\d{4})\b/g)].map(
     (m) => `${m[3]}-${m[2]!.padStart(2, '0')}-${m[1]!.padStart(2, '0')}`,
   );
+  if (ruMatches.some(day => !isValid(day))) return invalidDate;
   if (ruMatches.length >= 2) {
     const [a, b] = ruMatches[0]! <= ruMatches[1]! ? [ruMatches[0]!, ruMatches[1]!] : [ruMatches[1]!, ruMatches[0]!];
     return { from: a, to: b, label: `${a} — ${b}` };
@@ -214,6 +249,28 @@ export function extractDateRange(text: string): DateRange | null {
   }
 
   const today = minskIsoDay(new Date());
+  const spoken = spokenDateRange.exec(text);
+  if (spoken) {
+    const [, firstDay, firstMonth, firstYear, lastDay, lastMonth, lastYear] = spoken;
+    const endMonth = monthGenitives.indexOf(lastMonth!.toLowerCase()) + 1;
+    const startMonth = firstMonth ? monthGenitives.indexOf(firstMonth.toLowerCase()) + 1 : endMonth;
+    const crossesYear = Number(startMonth > endMonth);
+    const endYear = Number(lastYear ?? (firstYear ? Number(firstYear) + crossesYear : today.slice(0, 4)));
+    const startYear = Number(firstYear ?? endYear - crossesYear);
+    const from = `${startYear}-${String(startMonth).padStart(2, '0')}-${firstDay!.padStart(2, '0')}`;
+    const to = `${endYear}-${String(endMonth).padStart(2, '0')}-${lastDay!.padStart(2, '0')}`;
+    if (Number(firstDay) >= 1 && Number(firstDay) <= new Date(Date.UTC(startYear, startMonth, 0)).getUTCDate() &&
+        Number(lastDay) >= 1 && Number(lastDay) <= new Date(Date.UTC(endYear, endMonth, 0)).getUTCDate() && from <= to) {
+      return { from, to, label: `${from} — ${to}` };
+    }
+    return invalidDate;
+  }
+  const exactDay = new RegExp(`(?<![\\p{L}\\d])(\\d{1,2})\\s+(${monthGenitives.join('|')})(?:\\s+(20\\d{2})(?!\\d))?(?!\\p{L})`, 'iu').exec(text);
+  if (exactDay) {
+    const month = monthGenitives.indexOf(exactDay[2]!.toLowerCase()) + 1;
+    const day = `${exactDay[3] ?? today.slice(0, 4)}-${String(month).padStart(2, '0')}-${exactDay[1]!.padStart(2, '0')}`;
+    return isValid(day) ? { from: day, to: day, label: day } : invalidDate;
+  }
   const anchor = new Date(today + 'T00:00:00Z');
   const iso = (date: Date) => date.toISOString().slice(0, 10);
   if (/сегодня|вчера/iu.test(text)) {
@@ -253,6 +310,7 @@ export function extractDateRange(text: string): DateRange | null {
 
 function stripDatesAndMeta(text: string): string {
   let cleaned = text
+    .replace(spokenDateRange, ' ')
     .replace(/\b\d{4}-\d{2}-\d{2}\b/g, ' ')
     .replace(/\b\d{1,2}\.\d{1,2}\.\d{4}\b/g, ' ')
     .replace(/№\s*\d+/g, ' ')
@@ -277,6 +335,10 @@ const spokenUnderThousand = [
   alternation(SPOKEN_UNITS),
 ].join('|');
 const spokenGroup = `(?:[1-9]\\d{0,2}|${spokenUnderThousand})`;
+export const forecastPeriodPattern = new RegExp(
+  `(?<!\\p{L})(?:на|через|за)\\s+(?:(\\d+|одну|${spokenUnderThousand})\\s+)?(день|дня|дней|недел\\p{L}*|месяц\\p{L}*)(?!\\p{L})`,
+  'iu',
+);
 const currency = '(?:byn|белорусских\\s+рублей|бел\\.?\\s*руб\\.?|руб(?:ль|ля|лей)?|₽)';
 const spokenThousands = new RegExp(
   `(?<![\\p{L}\\p{N}.,])(?<negative>минус\\s+|-\\s*)?(?:(?<count>${spokenGroup})\\s+тысяч(?:а|и|у)?|тысяч[ау])(?:\\s+(?<rest>${spokenGroup})(?=\\s+${currency}(?!\\p{L})|[\\s.!?,]*$|\\s+(?:ООО|ОАО|РУП|УП|ИП|ЗАО|ЧУП)(?!\\p{L})))?(?:\\s+${currency})?(?![\\p{L}\\p{N}])`,
@@ -294,7 +356,8 @@ const spokenValues = new Map([
   ['ноль', 0] as const,
 ]);
 
-function spokenValue(group: string): number {
+export function spokenValue(group: string): number {
+  if (group.toLowerCase() === 'одну') return 1;
   if (/^\d+$/.test(group)) return Number(group);
   return group.toLowerCase().split(/\s+/).reduce((total, word) => total + spokenValues.get(word)!, 0);
 }
