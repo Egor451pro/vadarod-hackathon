@@ -3,6 +3,14 @@ import test from 'node:test';
 import { classifyIntent, DeepSeekAiProvider } from './deepseek.js';
 import { DemoAiProvider } from './demo.js';
 
+test('routes an explicit recurring-expense forecast to the bank calculator', async t => {
+  const provider = new DeepSeekAiProvider('test');
+  const calculate = t.mock.method(DemoAiProvider.prototype, 'respond', async () => ({ text: 'Прогноз', blocks: [], intent: 'forecast' }));
+  const reply = await provider.respond({ clientId: 1, sessionId: 'test', history: [] }, 'Прогноз на 90 дней, если каждый месяц плачу 4000');
+  assert.equal(reply.intent, 'forecast');
+  assert.equal(calculate.mock.calls[0]?.arguments[2], 'forecast');
+});
+
 test('accepts a plain-text answer in tool mode', async t => {
   const provider = new DeepSeekAiProvider('test');
   t.mock.method(globalThis, 'fetch', async () => Response.json({
