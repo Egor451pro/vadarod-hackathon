@@ -376,6 +376,9 @@ test('forecast respects horizon, currency, receipts and conversational refinemen
   assert.equal(revised.blocks.find(b => b.type === 'forecast')?.projectedBalance, '-8600.00');
   const withHorizonFirst = await provider.respond(ctx, 'Прогноз на 90 дней, если каждый месяц плачу 4000');
   assert.match(withHorizonFirst.text, /3 × 4000,00 BYN/);
+  const spokenHorizon = await provider.respond(ctx, 'Прогноз на девяносто дней, если каждый месяц плачу 4000');
+  assert.equal(spokenHorizon.blocks.find(b => b.type === 'forecast')?.horizonDays, 90);
+  assert.equal(spokenHorizon.monthlyExpense, 4000);
   const noExpense = await provider.respond({ ...ctx, lastResult: { ...lastResult, horizonDays: 90 } }, 'А если я не плачу 4000 каждый месяц?');
   assert.equal(noExpense.blocks.find(b => b.type === 'forecast')?.projectedBalance, '400.00');
   const recurringContext = { ...ctx, lastResult: { ...lastResult, horizonDays: 90, monthlyExpense: 4000 } };

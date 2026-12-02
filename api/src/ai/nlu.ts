@@ -65,7 +65,7 @@ export function monthlyExpense(text: string, previous?: number): number | undefi
   if (!revision && (!/(?:каждый месяц|ежемесячно|раз в месяц)/iu.test(text) || !/плачу|платить|платёж|платеж|трачу|расход|перевожу/iu.test(text))) return;
   const stopped = /(?:^|\s)(?:не|перестану|перестать)\s+(?:буду\s+)?(?:плачу|платить|трачу|тратить|перевожу|переводить)/iu.test(text);
   if (stopped && previous !== undefined) return 0;
-  const clause = revision ? revision[1]! : text.replace(/(?:на|через|за)\s+\d+\s+(?:день|дня|дней|недел\p{L}*|месяц\p{L}*)(?!\p{L})/giu, ' ');
+  const clause = (revision ? revision[1]! : text).replace(forecastPeriodPattern, ' ');
   const amount = extractAmount(clause.replace(monthlyStartPattern, ' ').replace(/[?!]/gu, ' ')).amount;
   if (amount === null || amount < 0) return;
   return stopped ? 0 : amount;
@@ -84,7 +84,7 @@ export function analyticalFollowup(text: string, last: AiContext['lastResult']):
   }
   if (last?.intent !== 'forecast' && last?.intent !== 'runway' && last?.intent !== 'expenses') return;
   const reply = text.trim().replace(/^(?:а\s+)?/iu, '').replace(/[?!.]+$/u, '').trim();
-  const periodOnly = /^(?:(?:на|за|через)\s+(?:(?:\d+|одну?|дв[ае]|три|четыре|пять)\s+)?(?:день|дня|дней|недел[юиь]|месяц[а-я]*)|до конца (?:недели|месяца)|(?:за |в )?(?:прошл(?:ый|ом)|эт(?:от|ом)) месяц[ае]?|вчера|сегодня)$/iu.test(reply);
+  const periodOnly = forecastPeriodPattern.exec(reply)?.[0] === reply || /^(?:до конца (?:недели|месяца)|(?:за |в )?(?:прошл(?:ый|ом)|эт(?:от|ом)) месяц[ае]?|вчера|сегодня)$/iu.test(reply);
   const receiptsOnly = /^(?:с уч[её]том|без) (?:ожидаемых |будущих )?поступлений$/iu.test(reply);
   if (last.intent === 'expenses') {
     if (periodOnly && extractDateRange(reply)) return { intent: last.intent, query: reply };
@@ -298,6 +298,10 @@ const spokenUnderThousand = [
   alternation(SPOKEN_UNITS),
 ].join('|');
 const spokenGroup = `(?:[1-9]\\d{0,2}|${spokenUnderThousand})`;
+export const forecastPeriodPattern = new RegExp(
+  `(?<!\\p{L})(?:на|через|за)\\s+(?:(\\d+|одну|${spokenUnderThousand})\\s+)?(день|дня|дней|недел\\p{L}*|месяц\\p{L}*)(?!\\p{L})`,
+  'iu',
+);
 const currency = '(?:byn|белорусских\\s+рублей|бел\\.?\\s*руб\\.?|руб(?:ль|ля|лей)?|₽)';
 const spokenThousands = new RegExp(
   `(?<![\\p{L}\\p{N}.,])(?<negative>минус\\s+|-\\s*)?(?:(?<count>${spokenGroup})\\s+тысяч(?:а|и|у)?|тысяч[ау])(?:\\s+(?<rest>${spokenGroup})(?=\\s+${currency}(?!\\p{L})|[\\s.!?,]*$|\\s+(?:ООО|ОАО|РУП|УП|ИП|ЗАО|ЧУП)(?!\\p{L})))?(?:\\s+${currency})?(?![\\p{L}\\p{N}])`,
@@ -315,7 +319,8 @@ const spokenValues = new Map([
   ['ноль', 0] as const,
 ]);
 
-function spokenValue(group: string): number {
+export function spokenValue(group: string): number {
+  if (group.toLowerCase() === 'одну') return 1;
   if (/^\d+$/.test(group)) return Number(group);
   return group.toLowerCase().split(/\s+/).reduce((total, word) => total + spokenValues.get(word)!, 0);
 }

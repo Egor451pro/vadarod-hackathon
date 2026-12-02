@@ -1,4 +1,4 @@
-import { monthlyStartPattern, normalizeCpName } from './nlu.js';
+import { forecastPeriodPattern, monthlyStartPattern, normalizeCpName, spokenValue } from './nlu.js';
 
 const DAY_MS = 86_400_000;
 export const HISTORY_DAYS = 30;
@@ -23,21 +23,16 @@ export function monthlyExpenseStart(query: string, today: string): string | null
   return new Date(Date.UTC(targetYear, targetMonth - 1, day)).toISOString().slice(0, 10);
 }
 
-const countWords: Record<string, number> = {
-  один: 1, одну: 1, одна: 1, два: 2, две: 2, три: 3, четыре: 4, пять: 5,
-  шесть: 6, семь: 7, восемь: 8, девять: 9, десять: 10,
-};
-
 export function runwayOptions(query: string, today: string, defaultHorizon = DEFAULT_HORIZON) {
   const [year, month, day] = today.split('-').map(Number) as [number, number, number];
   const weekday = new Date(today + 'T00:00:00Z').getUTCDay() || 7;
-  const interval = /(?:на\s+|через\s+)(?:(\d+|один|одну|одна|два|две|три|четыре|пять|шесть|семь|восемь|девять|десять)\s+)?(день|дня|дней|недел\p{L}*|месяц\p{L}*)(?!\p{L})/iu.exec(query);
+  const interval = forecastPeriodPattern.exec(query);
   const requested = /до конца месяц/iu.test(query)
     ? new Date(Date.UTC(year, month, 0)).getUTCDate() - day + 1
     : /до конца недел/iu.test(query)
       ? 8 - weekday
       : interval
-        ? (Number(interval[1]) || countWords[interval[1]?.toLowerCase() ?? ''] || 1) *
+        ? (interval[1] ? Math.max(1, spokenValue(interval[1])) : 1) *
           (/^недел/iu.test(interval[2]!) ? 7 : /^месяц/iu.test(interval[2]!) ? 30 : 1)
         : undefined;
   const excludeInflows = /без (?:будущих |ожидаемых )?поступлен|не учитыва(?:й|я|ть).{0,26}поступлен/iu.test(query);
