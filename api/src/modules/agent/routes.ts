@@ -7,7 +7,7 @@ import { ApiError } from '../../errors.js';
 import { requireAuth } from '../../auth/jwt.js';
 import { writeAudit } from '../../audit.js';
 import { createAiProvider } from '../../ai/createProvider.js';
-import type { AiContext, AiMessage, AiResponse } from '../../ai/interface.js';
+import type { AiContext, AiMessage, AiResponse, BankHttpCall } from '../../ai/interface.js';
 import { historyMessageLimit } from '../../ai/interface.js';
 import {
   bankActivityLabel,
@@ -38,6 +38,52 @@ import { isAiStopped } from '../operator/aiStop.js';
 
 const aiProvider = createAiProvider(config);
 const paymentAcceptedText = 'Платёж отправлен. Статус обновится автоматически.';
+
+/** Compact bank HTTP chain for audit meta (jury-readable ops log). */
+function auditBankHttpCalls(calls?: BankHttpCall[]) {
+  return (calls ?? []).map((call) => ({
+    method: call.method,
+    path: call.path,
+    status: call.status,
+    ms: call.ms,
+    requestId: call.requestId,
+  }));
+}
+
+function truncateAuditHash(hash: string | null | undefined): string | null {
+  if (!hash) return null;
+  if (hash.length <= 16) return hash;
+  return `${hash.slice(0, 8)}…${hash.slice(-4)}`;
+}
+
+function assistantAuditMeta(params: {
+  intent?: string | null;
+  runId?: string;
+  stream?: boolean;
+  via?: string;
+  actionId?: string;
+  bankHttpCalls?: BankHttpCall[];
+  bankFailure?: AiResponse['bankFailure'];
+  pending?: PendingConfirmation | null;
+}) {
+  const pending = params.pending ?? null;
+  return {
+    intent: params.intent ?? null,
+    ...(params.runId !== undefined ? { runId: params.runId } : {}),
+    ...(params.stream !== undefined ? { stream: params.stream } : {}),
+    ...(params.via !== undefined ? { via: params.via } : {}),
+    ...(params.actionId !== undefined ? { actionId: params.actionId } : {}),
+    bankHttpCalls: auditBankHttpCalls(params.bankHttpCalls),
+    ...(params.bankFailure ? { bankFailure: params.bankFailure } : {}),
+    ...(pending
+      ? {
+          documentId: pending.documentId,
+          documentVersion: pending.version,
+          documentHash: truncateAuditHash(pending.documentHash),
+        }
+      : {}),
+  };
+}
 
 function bearerToken(request: FastifyRequest): string | undefined {
   const auth = request.headers.authorization;
@@ -646,9 +692,16 @@ export async function registerAgentRoutes(app: FastifyInstance) {
         action: 'agent.message.assistant',
         objectType: 'session',
         objectId: id,
-        result: 'ok',
+        result: aiResp.bankFailure ? 'error' : 'ok',
         requestId: request.id,
-        meta: { intent: aiResp.intent, runId, stream },
+        meta: assistantAuditMeta({
+          intent: aiResp.intent,
+          runId,
+          stream,
+          bankHttpCalls: aiResp.bankHttpCalls,
+          bankFailure: aiResp.bankFailure,
+          pending: pending ?? null,
+        }),
       });
 
       if (stream) {
@@ -965,7 +1018,18 @@ export async function registerAgentRoutes(app: FastifyInstance) {
         objectId: id,
         result: 'ok',
         requestId: request.id,
-        meta: { pendingDocumentId },
+        meta: {
+          pendingDocumentId,
+          confirmation: 'signed',
+          statusId: signedDoc.status.id,
+          bankHttpCalls: [
+            {
+              method: 'POST',
+              path: `/api/v1/clients/${request.clientId}/documents/${pendingDocumentId}/sign`,
+              status: 200,
+            },
+          ],
+        },
       });
 
       return reply.send(dto);
@@ -1109,9 +1173,15 @@ export async function registerAgentRoutes(app: FastifyInstance) {
         action: 'agent.message.assistant',
         objectType: 'session',
         objectId: id,
-        result: 'ok',
+        result: aiResp.bankFailure ? 'error' : 'ok',
         requestId: request.id,
-        meta: { intent: aiResp.intent, via: 'ui-action', actionId },
+        meta: assistantAuditMeta({
+          intent: aiResp.intent,
+          via: 'ui-action',
+          actionId,
+          bankHttpCalls: aiResp.bankHttpCalls,
+          bankFailure: aiResp.bankFailure,
+        }),
       });
 
       return reply.send(msgToDto(assistantMsg!));
@@ -1410,7 +1480,10 @@ async function confirmPendingPayment(params: {
       actionId: actionId ?? null,
       pendingAction: session.pendingAction,
       pendingDocumentId: session.pendingDocumentId,
-      documentHash: gate.ok ? gate.pending.documentHash : null,
+      documentId: gate.ok ? gate.pending.documentId : session.pendingDocumentId,
+      documentVersion: gate.ok ? gate.pending.version : null,
+      documentHash: truncateAuditHash(gate.ok ? gate.pending.documentHash : null),
+      confirmation: 'accepted',
     },
   });
 

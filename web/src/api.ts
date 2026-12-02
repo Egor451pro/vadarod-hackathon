@@ -272,6 +272,34 @@ export async function putDemoFaults(token: string, id: string, demoFaults: DemoF
   );
 }
 
+export type AuditBankHttpCall = {
+  method?: string;
+  path?: string;
+  status?: number;
+  ms?: number;
+  requestId?: string;
+};
+
+export type AuditEventMeta = {
+  intent?: string | null;
+  runId?: string;
+  stream?: boolean;
+  via?: string;
+  actionId?: string;
+  bankHttpCalls?: AuditBankHttpCall[];
+  bankFailure?: { operation?: string; statusCode?: number };
+  documentId?: number | string | null;
+  documentVersion?: number | null;
+  documentHash?: string | null;
+  pendingDocumentId?: number | string | null;
+  pendingAction?: string | null;
+  confirmation?: string | null;
+  statusId?: number | null;
+  reason?: string;
+  code?: string;
+  [key: string]: unknown;
+};
+
 export type AuditEvent = {
   id: number | string;
   action: string;
@@ -280,6 +308,9 @@ export type AuditEvent = {
   result?: string | null;
   requestId?: string | null;
   createdAt?: string | null;
+  meta?: AuditEventMeta | null;
+  hash?: string | null;
+  prevHash?: string | null;
 };
 
 export async function fetchAudit(token: string, limit = 30, signal?: AbortSignal) {
@@ -289,4 +320,21 @@ export async function fetchAudit(token: string, limit = 30, signal?: AbortSignal
       headers: { authorization: `Bearer ${token}` },
     }),
   );
+}
+
+export async function downloadAuditExport(token: string, signal?: AbortSignal) {
+  const res = await backendFetch("/agent/audit/export", {
+    signal,
+    headers: { authorization: `Bearer ${token}` },
+  });
+  if (!res.ok) {
+    throw new Error("Не удалось скачать журнал аудита.");
+  }
+  const body = await res.text();
+  const url = URL.createObjectURL(new Blob([body], { type: "application/x-ndjson;charset=utf-8" }));
+  const anchor = document.createElement("a");
+  anchor.href = url;
+  anchor.download = `audit-export-${new Date().toISOString().slice(0, 10)}.jsonl`;
+  anchor.click();
+  window.setTimeout(() => URL.revokeObjectURL(url), 1_000);
 }

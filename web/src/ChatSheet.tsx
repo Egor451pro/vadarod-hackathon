@@ -293,6 +293,7 @@ export function ChatSheet({
   const [busy, setBusy] = useState<string | null>(null);
   const [liveSteps, setLiveSteps] = useState<Array<{ id: string; title: string; summary?: string }>>([]);
   const [auditEvents, setAuditEvents] = useState<api.AuditEvent[] | null>(null);
+  const [auditFromSettings, setAuditFromSettings] = useState(false);
   const [error, setError] = useState<string | null>(null);
   const [needsRefresh, setNeedsRefresh] = useState(false);
   const [sessionAttempt, setSessionAttempt] = useState(0);
@@ -1223,6 +1224,23 @@ export function ChatSheet({
           </div>
           <div className="chat-actions">
             <button
+              type="button"
+              className="sheet-close agent-rail-audit"
+              disabled={!token || blocked}
+              aria-label={copy.auditBtn}
+              title={copy.auditBtn}
+              onClick={() => {
+                if (!token) return;
+                setAuditFromSettings(false);
+                void run("Загружаем журнал…", async (signal) => {
+                  const rows = await api.fetchAudit(token, 100, signal);
+                  if (!signal.aborted) setAuditEvents(rows);
+                });
+              }}
+            >
+              Журнал
+            </button>
+            <button
               ref={voiceSettingsTrigger}
               type="button"
               className="sheet-close"
@@ -1365,8 +1383,9 @@ export function ChatSheet({
                   onClick={() => {
                     if (!token) return;
                     setVoiceSettingsOpen(false);
+                    setAuditFromSettings(true);
                     void run("Загружаем журнал…", async (signal) => {
-                      const rows = await api.fetchAudit(token, 50, signal);
+                      const rows = await api.fetchAudit(token, 100, signal);
                       if (!signal.aborted) setAuditEvents(rows);
                     });
                   }}
@@ -1378,14 +1397,38 @@ export function ChatSheet({
           </div>
         )}
 
-        {auditEvents && <ChatAudit events={auditEvents} onClose={() => {
-          setAuditEvents(null);
-          setVoiceSettingsOpen(true);
-        }} />}
+        {auditEvents && (
+          <ChatAudit
+            events={auditEvents}
+            token={token}
+            onClose={() => {
+              setAuditEvents(null);
+              if (auditFromSettings) setVoiceSettingsOpen(true);
+              setAuditFromSettings(false);
+            }}
+          />
+        )}
 
         {liveSteps.length > 0 ? (
           <section className="live-trace" aria-live="polite" aria-label="Ход агента">
-            <h3>Ход агента</h3>
+            <div className="agent-rail-head">
+              <h3>Ход агента</h3>
+              <button
+                type="button"
+                className="agent-rail-audit"
+                disabled={!token || blocked}
+                onClick={() => {
+                  if (!token) return;
+                  setAuditFromSettings(false);
+                  void run("Загружаем журнал…", async (signal) => {
+                    const rows = await api.fetchAudit(token, 100, signal);
+                    if (!signal.aborted) setAuditEvents(rows);
+                  });
+                }}
+              >
+                Журнал
+              </button>
+            </div>
             <ol>
               {liveSteps.map((step) => (
                 <li key={step.id}>
