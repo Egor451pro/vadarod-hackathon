@@ -286,6 +286,32 @@ test('repeat with +10% scales amount and emits payment_diff', async () => {
     assert.equal(amountField?.status, 'changed');
     assert.match(amountField?.after ?? '', /110/);
   }
+
+  const spokenInc = await provider.respond(ctx, 'Повтори последний платёж, но увеличь сумму на 10%');
+  assert.equal(spokenInc.intent, 'repeat_payment');
+  assert.equal(savedAmount, '110.00');
+  assert.ok(spokenInc.blocks.some((block) => block.type === 'payment_diff'));
+});
+
+test('cashflow rehearsal works without "если" for spoken payment + runway question', async (t) => {
+  t.mock.timers.enable({ apis: ['Date'], now: new Date('2026-12-02T10:00:00Z') });
+  const provider = new DemoAiProvider({
+    ...bank,
+    getAccounts: async () => [{
+      iban: 'BY02BPSB30121962750139330010',
+      clientId: 1,
+      currencyCode: '933',
+      currencyAlpha: 'BYN',
+      balance: '10000.00',
+    }],
+    getScheduledPayments: async () => [],
+    getScheduledInflows: async () => [],
+  });
+  const res = await provider.respond(ctx, 'Я сегодня заплачу 2000 рублей Астрия. Хватит ли денег до конца месяца.');
+  assert.equal(res.intent, 'cashflow');
+  assert.equal(res.rehearsal?.amount, '2000.00');
+  assert.ok(res.blocks.some((b) => b.type === 'calendar_cashflow'));
+  assert.ok(res.blocks.some((b) => b.type === 'rehearsal_controls' && b.amount === '2000.00'));
 });
 
 test('answers the runway question with a date and a separate card, and includes receipts only on request', async (t) => {

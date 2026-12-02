@@ -59,6 +59,8 @@ const COMMAND_STOPWORDS = new Set([
   'сколько', 'какие', 'где', 'кому-нибудь', 'деньгами',
   'но', 'прошлый', 'прошлом', 'прошлая', 'раз', 'раза', 'процент', 'процента', 'процентов',
   'досье', 'профиль', 'карточка', 'карточку', 'кто', 'такой', 'такая', 'такие',
+  'увеличь', 'увеличить', 'уменьши', 'уменьшить', 'прибавь', 'добавь', 'снизь',
+  'больше', 'меньше', 'выше', 'ниже',
 ]);
 
 export function extractDemoBankFault(text: string): string | undefined {
@@ -107,7 +109,12 @@ export function analyticalFollowup(text: string, last: AiContext['lastResult']):
 export function detectIntent(text: string): Intent {
   const t = text.toLowerCase().trim();
 
-  if (/если (?:я )?(?:сегодня )?(?:заплачу|оплачу|переведу)/u.test(t)) return 'cashflow';
+  if (
+    /если\s+(?:я\s+)?(?:сегодня\s+|завтра\s+)?(?:заплачу|оплачу|переведу)/u.test(t) ||
+    (/(?:заплачу|оплачу|переведу)/u.test(t) && /хватит|останет|до конца|разрыв|календар/u.test(t))
+  ) {
+    return 'cashflow';
+  }
   if (isRunwayQuestion(t)) return 'runway';
 
   // Forecast before balance — «Прогноз баланса…» must not become a balance snapshot.
@@ -215,12 +222,14 @@ export function extractPercentAdjustment(text: string): number | null {
     const value = parseFloat(plus[1]!.replace(',', '.'));
     return Number.isFinite(value) ? value : null;
   }
-  const more = text.match(/на\s+(\d+(?:[.,]\d+)?)\s*%\s*(?:больше|выше)/iu);
+  const more = text.match(/на\s+(\d+(?:[.,]\d+)?)\s*%\s*(?:больше|выше)/iu)
+    ?? text.match(/(?:увелич\p{L}*|прибав\p{L}*|добав\p{L}*|подним\p{L}*)\s+(?:сумму\s+)?на\s+(\d+(?:[.,]\d+)?)\s*%/iu);
   if (more) {
     const value = parseFloat(more[1]!.replace(',', '.'));
     return Number.isFinite(value) ? value : null;
   }
-  const less = text.match(/на\s+(\d+(?:[.,]\d+)?)\s*%\s*(?:меньше|ниже)/iu);
+  const less = text.match(/на\s+(\d+(?:[.,]\d+)?)\s*%\s*(?:меньше|ниже)/iu)
+    ?? text.match(/(?:уменьш\p{L}*|сниз\p{L}*|убав\p{L}*)\s+(?:сумму\s+)?на\s+(\d+(?:[.,]\d+)?)\s*%/iu);
   if (less) {
     const value = parseFloat(less[1]!.replace(',', '.'));
     return Number.isFinite(value) ? -value : null;
@@ -427,6 +436,7 @@ export function extractCounterpartyHint(text: string): string | undefined {
     .replace(/за (?:последн(?:ие|их) )?\d+ (?:день|дня|дней)|(?:за |в )?(?:прошл(?:ый|ом)|эт(?:от|ом)|текущ(?:ий|ем)) месяц[ае]?/giu, ' ')
     .replace(/\+\s*\d+(?:[.,]\d+)?\s*%/gu, ' ')
     .replace(/на\s+\d+(?:[.,]\d+)?\s*%\s*(?:больше|выше|меньше|ниже)/giu, ' ')
+    .replace(/(?:увелич\p{L}*|уменьш\p{L}*|прибав\p{L}*|добав\p{L}*|сниз\p{L}*|убав\p{L}*)\s+(?:сумму\s+)?на\s+\d+(?:[.,]\d+)?\s*%/giu, ' ')
     .replace(/как\s+в\s+прошл[а-яё]*\s*(?:раз[аеу]?)?/giu, ' ')
     .replace(/в\s+прошл[а-яё]*\s+раз[аеу]?/giu, ' ')
     .replace(/прошл[а-яё]+/giu, ' ')

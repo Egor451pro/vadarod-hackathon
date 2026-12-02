@@ -1,6 +1,6 @@
 import { z } from 'zod';
 import { historyMessageLimit } from './interface.js';
-import { asksAboutRisk, rehearsalEdit } from '../modules/agent/cashflow.js';
+import { asksAboutRisk, extractRehearsalFromText, rehearsalEdit } from '../modules/agent/cashflow.js';
 import { minskIsoDay } from './dates.js';
 import { createDrizzleBankDataSource } from './bankData.js';
 import { DemoAiProvider, type Intent } from './demo.js';
@@ -139,6 +139,17 @@ export class OpenAiCompatibleProvider implements AiProvider {
       }
       if (intent === 'counterparty_profile' || intent === 'period_compare' || intent === 'obligations_checklist') {
         return this.bank.respond(ctx, userMessage, intent);
+      }
+      const isDefinition = /^\s*(?:а\s+)?(?:что такое|что значит|что означает)\s/iu.test(request);
+      if (!ctx.pendingAction && !ctx.pendingDocumentId && !isDefinition) {
+        const today = minskIsoDay(new Date());
+        if (
+          (ctx.lastResult?.riskExplanation && asksAboutRisk(request)) ||
+          rehearsalEdit(request, ctx.lastResult?.rehearsal, today) ||
+          (intent === 'cashflow' && extractRehearsalFromText(request, today))
+        ) {
+          return this.bank.respond(ctx, userMessage, 'cashflow');
+        }
       }
     }
     const lastWasConversation = ctx.lastResult?.intent === 'llm.chat' || ctx.lastResult?.intent === 'knowledge';
