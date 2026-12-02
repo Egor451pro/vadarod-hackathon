@@ -1224,23 +1224,6 @@ export function ChatSheet({
           </div>
           <div className="chat-actions">
             <button
-              type="button"
-              className="sheet-close agent-rail-audit"
-              disabled={!token || blocked}
-              aria-label={copy.auditBtn}
-              title={copy.auditBtn}
-              onClick={() => {
-                if (!token) return;
-                setAuditFromSettings(false);
-                void run("Загружаем журнал…", async (signal) => {
-                  const rows = await api.fetchAudit(token, 100, signal);
-                  if (!signal.aborted) setAuditEvents(rows);
-                });
-              }}
-            >
-              Журнал
-            </button>
-            <button
               ref={voiceSettingsTrigger}
               type="button"
               className="sheet-close"
@@ -1411,24 +1394,7 @@ export function ChatSheet({
 
         {liveSteps.length > 0 ? (
           <section className="live-trace" aria-live="polite" aria-label="Ход агента">
-            <div className="agent-rail-head">
-              <h3>Ход агента</h3>
-              <button
-                type="button"
-                className="agent-rail-audit"
-                disabled={!token || blocked}
-                onClick={() => {
-                  if (!token) return;
-                  setAuditFromSettings(false);
-                  void run("Загружаем журнал…", async (signal) => {
-                    const rows = await api.fetchAudit(token, 100, signal);
-                    if (!signal.aborted) setAuditEvents(rows);
-                  });
-                }}
-              >
-                Журнал
-              </button>
-            </div>
+            <h3>Ход агента</h3>
             <ol>
               {liveSteps.map((step) => (
                 <li key={step.id}>
