@@ -10,6 +10,7 @@
     "test:report": "tsx scripts/run-test-report.ts",
     "db:migrate": "tsx src/db/migrate.ts",
     "db:seed": "tsx src/db/seed.ts",
+    "verify:seed": "tsx scripts/verify-seed-quality.ts",
     "start": "tsx src/server.ts"
   },
   "dependencies": {

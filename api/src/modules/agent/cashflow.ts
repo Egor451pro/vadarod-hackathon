@@ -1,3 +1,4 @@
+import { toKop } from '@vadarod/shared';
 import { extractAmount } from '../../ai/nlu.js';
 export type CashflowEventInput = {
   date: string; // YYYY-MM-DD
@@ -118,15 +119,15 @@ export function buildCashflowCalendar(params: {
   }
 
   for (const day of days) {
-    const closing = parseFloat(day.closing);
-    day.risk = day.date === minDate || closing < 0;
+    const closingKop = toKop(day.closing);
+    day.risk = day.date === minDate || closingKop < 0;
   }
 
   const riskDay = days.find((d) => d.date === minDate);
   const riskClosing = riskDay ? riskDay.closing : money(minClosing);
   const summary = riskDay
     ? `${formatRuDay(riskDay.date)} останется ${riskClosing} BYN` +
-      (parseFloat(riskClosing) < 0 ? ' (кассовый риск).' : '.')
+      (toKop(riskClosing) < 0 ? ' (кассовый риск).' : '.')
     : `Календарь на ${params.month} построен.`;
 
   return {

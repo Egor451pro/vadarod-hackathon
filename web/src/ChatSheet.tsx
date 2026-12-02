@@ -1210,20 +1210,35 @@ export function ChatSheet({ token, loadingProfile = false, initialPrompt, autoSt
                     if (!token) return;
                     setVoiceSettingsOpen(false);
                     void run("Загружаем журнал…", async () => {
-                      const rows = await api.fetchAudit(token, 25);
+                      const rows = await api.fetchAudit(token, 50);
                       const lines = rows.length
                         ? rows.map((row) => {
                           const when = row.createdAt ? new Date(row.createdAt).toLocaleString("ru-BY") : "—";
                           return `• ${when} · ${row.action} · ${row.result ?? "—"} · ${row.objectId ?? ""}`;
                         })
                         : ["Пока нет событий аудита для этого клиента."];
+                      if (rows.length) {
+                        const stamp = new Date().toISOString().slice(0, 10);
+                        const blob = new Blob([JSON.stringify(rows, null, 2)], { type: "application/json" });
+                        const url = URL.createObjectURL(blob);
+                        const a = document.createElement("a");
+                        a.href = url;
+                        a.download = `audit-${stamp}.json`;
+                        a.click();
+                        URL.revokeObjectURL(url);
+                      }
                       setLocalMessages((current) => [
                         ...current,
                         {
                           id: crypto.randomUUID(),
                           role: "assistant",
                           text: "Журнал действий (без секретов)",
-                          blocks: [{ type: "text", text: lines.join("\n") }],
+                          blocks: [{
+                            type: "text",
+                            text: rows.length
+                              ? `${lines.join("\n")}\n\nСкачан audit-${new Date().toISOString().slice(0, 10)}.json (${rows.length} событий).`
+                              : lines.join("\n"),
+                          }],
                           createdAt: new Date().toISOString(),
                         },
                       ]);

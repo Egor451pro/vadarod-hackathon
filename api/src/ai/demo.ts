@@ -289,7 +289,7 @@ export class DemoAiProvider implements AiProvider {
       this.source().getAccounts(ctx.clientId),
     );
     const unique = deduplicateAccounts(accs).filter(a => a.currencyAlpha === 'BYN');
-    const balance = unique.reduce((s, a) => s + parseFloat(a.balance), 0);
+    const balance = unique.reduce((s, a) => s + toKop(a.balance), 0) / 100;
 
     const [plan, cps] = await Promise.all([
       this.source().getScheduledPayments(ctx.clientId),
@@ -301,11 +301,11 @@ export class DemoAiProvider implements AiProvider {
     const today = minskIsoDay(new Date());
     const accounts = new Set(unique.map(a => a.iban));
     const scheduled = plan.filter(p => accounts.has(p.account) && p.date >= today);
-    const totalPlanned = scheduled.reduce((s, p) => s + parseFloat(p.amount), 0);
+    const totalPlanned = scheduled.reduce((s, p) => s + toKop(p.amount), 0) / 100;
     const projected = balance - totalPlanned;
     const upcoming = [...scheduled].sort((a, b) => a.date.localeCompare(b.date))[0];
     const largeUpcoming = scheduled
-      .filter((p) => parseFloat(p.amount) >= 5000)
+      .filter((p) => toKop(p.amount) >= 500_000)
       .sort((a, b) => a.date.localeCompare(b.date))[0];
 
     const nameCounts = new Map<string, number>();
@@ -540,7 +540,7 @@ export class DemoAiProvider implements AiProvider {
     steps.push(`Найдено счетов: ${unique.length}`);
     const totals = new Map<string, number>();
     for (const account of unique) {
-      totals.set(account.currencyAlpha, (totals.get(account.currencyAlpha) ?? 0) + Number(account.balance));
+      totals.set(account.currencyAlpha, (totals.get(account.currencyAlpha) ?? 0) + toKop(account.balance) / 100);
     }
     const balanceText = [...totals].map(([currency, value]) => currency === 'BYN' ? formatByn(value) : `${value.toLocaleString('ru-BY')} ${currency}`).join(', ');
     const asOf = formatMinskDateTime(new Date());
@@ -563,7 +563,7 @@ export class DemoAiProvider implements AiProvider {
       unit: unique[0]!.currencyAlpha,
       series: unique.map((a) => ({
         label: a.iban.slice(-4),
-        value: parseFloat(a.balance) || 0,
+        value: toKop(a.balance) / 100,
       })),
     };
 
@@ -739,7 +739,7 @@ export class DemoAiProvider implements AiProvider {
     const byCp = new Map<string, number>();
     for (const item of items) {
       const key = item.counterparty || 'Прочее';
-      byCp.set(key, (byCp.get(key) ?? 0) + (parseFloat(item.amount ?? '0') || 0));
+      byCp.set(key, (byCp.get(key) ?? 0) + toKop(item.amount ?? '0') / 100);
     }
     const chartSeries = [...byCp.entries()]
       .sort((a, b) => b[1] - a[1])
@@ -837,10 +837,11 @@ export class DemoAiProvider implements AiProvider {
     const byDay = new Map<string, number>();
     for (const item of items) {
       const cp = item.counterparty || 'Прочее';
-      byCp.set(cp, (byCp.get(cp) ?? 0) + (parseFloat(item.amount ?? '0') || 0));
+      const rub = toKop(item.amount ?? '0') / 100;
+      byCp.set(cp, (byCp.get(cp) ?? 0) + rub);
       const day = docDateToIso(item.date);
       if (!day) continue;
-      byDay.set(day, (byDay.get(day) ?? 0) + (parseFloat(item.amount ?? '0') || 0));
+      byDay.set(day, (byDay.get(day) ?? 0) + rub);
     }
 
     const cpSeries = [...byCp.entries()]
@@ -1572,12 +1573,12 @@ export class DemoAiProvider implements AiProvider {
     const { horizonDays, requested, includeInflows } = runwayOptions(query, today);
     const bank = this.source();
     const accounts = deduplicateAccounts(await bank.getAccounts(ctx.clientId))
-      .filter(({ currencyAlpha, balance }) => currencyAlpha === 'BYN' && balance.trim() && Number.isFinite(Number(balance)));
+      .filter(({ currencyAlpha, balance }) => currencyAlpha === 'BYN' && balance.trim().length > 0);
 
     if (!accounts.length) {
       return { text: 'Не вижу доступного остатка на счетах в BYN, поэтому не могу оценить, на сколько хватит денег.', blocks: [], intent: 'runway' };
     }
-    const opening = accounts.reduce((total, { balance }) => total + Number(balance), 0);
+    const opening = accounts.reduce((total, { balance }) => total + toKop(balance), 0) / 100;
     if (opening <= 0 && !includeInflows) {
       return { text: 'На счетах в BYN сейчас нет положительного общего остатка. Без поступлений денег на расходы уже не хватит.', blocks: [], intent: 'runway' };
     }
@@ -1592,14 +1593,14 @@ export class DemoAiProvider implements AiProvider {
       const account = getAttr(attributes, 'COMMON_COLUMNS_CUSTOMER_ACCOUNT');
       const execution = getAttr(attributes, 'COMMON_COLUMNS_DATE_EXECUTION').slice(0, 10);
       const date = docDateToIso(execution) ?? docDateToIso(getAttr(attributes, 'COMMON_COLUMNS_DOC_DATE'));
-      const amount = Number(getAttr(attributes, 'COMMON_COLUMNS_AMOUNT').replace(',', '.'));
-      return date && (currency ? currency === '933' : accountNumbers.has(account)) && Number.isFinite(amount)
+      const amount = toKop(getAttr(attributes, 'COMMON_COLUMNS_AMOUNT')) / 100;
+      return date && (currency ? currency === '933' : accountNumbers.has(account))
         ? [{ date, amount, counterparty: getAttr(attributes, 'COMMON_COLUMNS_CONTRAGENT') }]
         : [];
     });
     const onBynAccounts = (records: typeof scheduled) => records.flatMap(({ date, amount, counterpartyName, account }) =>
-      accountNumbers.has(account) && Number.isFinite(Number(amount))
-        ? [{ date, amount: Number(amount), counterparty: counterpartyName }]
+      accountNumbers.has(account)
+        ? [{ date, amount: toKop(amount) / 100, counterparty: counterpartyName }]
         : []);
     const result = calculateRunway({
       today, opening, horizonDays, history, outflows: onBynAccounts(scheduled), inflows: onBynAccounts(expected),
@@ -1666,7 +1667,7 @@ export class DemoAiProvider implements AiProvider {
     const end = addDays(today, horizonDays - 1);
     const bank = this.source();
     const accounts = deduplicateAccounts(await bank.getAccounts(ctx.clientId))
-      .filter(a => a.currencyAlpha === 'BYN' && a.balance.trim() && Number.isFinite(Number(a.balance)));
+      .filter((a) => a.currencyAlpha === 'BYN' && a.balance.trim().length > 0);
     if (!accounts.length) return { text: 'Не вижу остатка на счетах в BYN для расчёта прогноза.', blocks: [], intent: 'forecast' };
     const ibans = new Set(accounts.map(a => a.iban));
     const [scheduled, receipts] = await Promise.all([
@@ -1674,8 +1675,10 @@ export class DemoAiProvider implements AiProvider {
       includeInflows ? bank.getScheduledInflows(ctx.clientId) : [],
     ]);
     const sumInPeriod = (records: typeof scheduled) => records.reduce((sum, record) =>
-      ibans.has(record.account) && record.date >= today && record.date <= end ? sum + Number(record.amount) : sum, 0);
-    const opening = accounts.reduce((sum, account) => sum + Number(account.balance), 0);
+      ibans.has(record.account) && record.date >= today && record.date <= end
+        ? sum + toKop(record.amount) / 100
+        : sum, 0);
+    const opening = accounts.reduce((sum, account) => sum + toKop(account.balance), 0) / 100;
     const outflow = sumInPeriod(scheduled);
     const inflow = sumInPeriod(receipts);
     let payments = 0;
