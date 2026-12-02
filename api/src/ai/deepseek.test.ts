@@ -3,6 +3,38 @@ import test from 'node:test';
 import { classifyIntent, DeepSeekAiProvider } from './deepseek.js';
 import { DemoAiProvider } from './demo.js';
 
+test('runs explicit search and payment requests through server validation with DeepSeek enabled', async t => {
+  const provider = new DeepSeekAiProvider('test');
+  const bank = t.mock.method(DemoAiProvider.prototype, 'respond', async () => ({ text: 'Обработано сервером', blocks: [] }));
+  const fetchMock = t.mock.method(globalThis, 'fetch', async () => Response.json({
+    choices: [{ message: { content: '{"text":"Черновик открыт."}' } }],
+  }));
+  const ctx = { clientId: 1, sessionId: 'test', history: [] };
+  await provider.respond(ctx, 'Переведи минус 500');
+  await provider.respond(ctx, 'Найди операции за февраль 2001');
+  await provider.respond(ctx, 'Почему ты так решил?');
+  assert.deepEqual(bank.mock.calls.map(call => call.arguments[2]), ['create_payment', 'search_ops', 'explain']);
+  assert.equal(fetchMock.mock.callCount(), 0);
+});
+
+test('rejects unsolicited draft tools and unverified payment status claims', async t => {
+  const provider = new DeepSeekAiProvider('test');
+  const bank = t.mock.method(DemoAiProvider.prototype, 'respond', async () => ({ text: 'Черновик', blocks: [] }));
+  const replies = [
+    { tool_calls: [{ function: { name: 'show_view', arguments: '{"view":"create_payment"}' } }] },
+    { content: '{"text":"Я открыл черновик платежа."}' },
+    { content: '{"text":"Платёж успешно отправлен."}' },
+  ];
+  t.mock.method(globalThis, 'fetch', async () => Response.json({ choices: [{ message: replies.shift() }] }));
+  const ctx = { clientId: 1, sessionId: 'test', history: [] };
+  for (let i = 0; i < 3; i++) {
+    const reply = await provider.respond(ctx, 'Помоги разобраться с переводами');
+    assert.equal(reply.intent, 'clarify');
+    assert.deepEqual(reply.blocks, []);
+  }
+  assert.equal(bank.mock.callCount(), 0);
+});
+
 test('routes an explicit recurring-expense forecast to the bank calculator', async t => {
   const provider = new DeepSeekAiProvider('test');
   const calculate = t.mock.method(DemoAiProvider.prototype, 'respond', async () => ({ text: 'Прогноз', blocks: [], intent: 'forecast' }));
