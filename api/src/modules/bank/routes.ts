@@ -7,6 +7,7 @@ import {
   accounts,
   counterparties,
   documents,
+  documentConfirmations,
   idempotencyKeys,
   agentSessions,
 } from '../../db/schema.js';
@@ -22,6 +23,10 @@ import {
 } from './sign.js';
 import { config } from '../../config.js';
 import { validatePaymentAttributes } from './payment-validation.js';
+import {
+  DEFAULT_CONFIRM_TTL_MS,
+  hashDocumentAttributes,
+} from '../agent/pendingConfirmation.js';
 
 function idempHash(body: unknown): string {
   return createHash('sha256').update(JSON.stringify(body)).digest('hex');
@@ -337,6 +342,89 @@ export async function registerBankRoutes(app: FastifyInstance) {
     },
   );
 
+  // ── POST /clients/:id/documents/:documentId/confirmation ─────────────────
+  app.post(
+    '/clients/:id/documents/:documentId/confirmation',
+    { preHandler: [auth, reqId] },
+    async (request, reply) => {
+      const id = Number((request.params as { id: string; documentId: string }).id);
+      const documentId = Number((request.params as { id: string; documentId: string }).documentId);
+      assertOwner(request.clientId, id);
+
+      const rows = await db
+        .select()
+        .from(documents)
+        .where(and(eq(documents.id, documentId), eq(documents.clientId, id)));
+      if (!rows[0]) throw new ApiError('NOT_FOUND', 'Документ не найден');
+      if (rows[0].statusId !== 17010 && rows[0].statusId !== 0) {
+        throw new ApiError(
+          'DOCUMENT_WRONG_STATUS',
+          `Подтверждение доступно только для черновика. Сейчас: «${rows[0].statusName}»`,
+        );
+      }
+
+      const attrs = (rows[0].attributes as { enumName: string; value: string }[]) ?? [];
+      const documentHash = hashDocumentAttributes(attrs);
+      const [latest] = await db
+        .select()
+        .from(documentConfirmations)
+        .where(eq(documentConfirmations.documentId, documentId))
+        .orderBy(desc(documentConfirmations.createdAt))
+        .limit(1);
+
+      if (latest && !latest.consumedAt && latest.expiresAt.getTime() > Date.now()) {
+        if (latest.documentHash === documentHash) {
+          return reply.send({
+            documentId,
+            version: latest.version,
+            documentHash: latest.documentHash,
+            expiresAt: latest.expiresAt.toISOString(),
+          });
+        }
+        throw new ApiError(
+          'DOCUMENT_WRONG_STATUS',
+          'Реквизиты изменились после выдачи подтверждения. Создайте подтверждение заново после PATCH.',
+        );
+      }
+
+      const version = (latest?.version ?? 0) + 1;
+      const expiresAt = new Date(Date.now() + DEFAULT_CONFIRM_TTL_MS);
+      await db.insert(documentConfirmations).values({
+        documentId,
+        clientId: id,
+        version,
+        documentHash,
+        expiresAt,
+      });
+
+      if (rows[0].statusId === 0) {
+        await db.update(documents).set({
+          statusId: 17010,
+          statusName: 'Готов к подписанию',
+          statusColor: '#FFA500',
+          statusIcon: 'Pending',
+        }).where(eq(documents.id, documentId));
+      }
+
+      await writeAudit({
+        clientId: id,
+        action: 'bank.documents.confirmation',
+        objectType: 'document',
+        objectId: String(documentId),
+        result: 'ok',
+        requestId: request.id,
+        meta: { version, documentHash },
+      });
+
+      return reply.status(201).send({
+        documentId,
+        version,
+        documentHash,
+        expiresAt: expiresAt.toISOString(),
+      });
+    },
+  );
+
   // ── POST /clients/:id/documents/:documentId/sign ─────────────────────────
   app.post(
     '/clients/:id/documents/:documentId/sign',
@@ -445,6 +533,16 @@ export async function registerBankRoutes(app: FastifyInstance) {
           'Документ больше нельзя подписать (отменён или уже обработан)',
         );
       }
+
+      await db
+        .update(documentConfirmations)
+        .set({ consumedAt: new Date() })
+        .where(
+          and(
+            eq(documentConfirmations.documentId, documentId),
+            eq(documentConfirmations.clientId, id),
+          ),
+        );
 
       // Clear agent session gate after successful bank sign.
       await db

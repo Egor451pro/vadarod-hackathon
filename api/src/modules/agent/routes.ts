@@ -476,6 +476,7 @@ export async function registerAgentRoutes(app: FastifyInstance) {
             session,
             requestId: request.id,
             via: 'message',
+            authToken: bearerToken(request),
           });
           return reply.send(msgToDto(confirmMsg));
         }
@@ -688,6 +689,7 @@ export async function registerAgentRoutes(app: FastifyInstance) {
         session,
         requestId: request.id,
         via: 'confirm',
+        authToken: bearerToken(request),
       });
       const dto = msgToDto(confirmMsg);
       await storeIdempotentResponse({
@@ -909,6 +911,7 @@ export async function registerAgentRoutes(app: FastifyInstance) {
           requestId: request.id,
           via: 'ui-action',
           actionId,
+          authToken: bearerToken(request),
         });
         return reply.send(msgToDto(confirmMsg));
       }
@@ -1140,22 +1143,29 @@ async function confirmPendingPayment(params: {
   requestId: string;
   via: string;
   actionId?: string;
+  authToken?: string;
 }) {
-  const { sessionId, clientId, session, requestId, via, actionId } = params;
+  const { sessionId, clientId, session, requestId, via, actionId, authToken } = params;
 
   if (!session.pendingDocumentId) {
     throw new ApiError('BAD_REQUEST', 'Нет черновика платежа для подтверждения.');
   }
 
-  // Idempotent re-confirm while already waiting for OTP.
+  // Double confirm on button/API → 409; soft reminder only for chat text.
   if (session.status === 'awaiting_otp') {
-    const [confirmMsg] = await db.insert(agentMessages).values({
-      sessionId,
-      role: 'assistant',
-      text: 'Платёж уже подтверждён. Введите OTP-код (в DEMO_MODE: 000000).',
-      blocks: [{ type: 'otp_prompt', message: 'Введите одноразовый код из SMS' }] as AgentUiBlock[],
-    }).returning();
-    return confirmMsg!;
+    if (via === 'message') {
+      const [confirmMsg] = await db.insert(agentMessages).values({
+        sessionId,
+        role: 'assistant',
+        text: 'Платёж уже подтверждён. Введите OTP-код (в DEMO_MODE: 000000).',
+        blocks: [{ type: 'otp_prompt', message: 'Введите одноразовый код из SMS' }] as AgentUiBlock[],
+      }).returning();
+      return confirmMsg!;
+    }
+    throw new ApiError(
+      'DOCUMENT_WRONG_STATUS',
+      'Подтверждение уже принято. Введите OTP или отмените платёж.',
+    );
   }
 
   const docRows = await db
@@ -1175,22 +1185,47 @@ async function confirmPendingPayment(params: {
     );
   }
 
-  const pending = session.pendingConfirmation as PendingConfirmation | null;
-  const gate = evaluatePendingConfirmation({
-    pending: pending ?? createPendingConfirmation({
-      documentId: session.pendingDocumentId,
-      attributes: (docRows[0].attributes as { enumName: string; value: string }[]) ?? [],
-      sessionId,
-      clientId,
-    }),
+  const attrs = (docRows[0].attributes as { enumName: string; value: string }[]) ?? [];
+  let bankConfirmation: { version: number; documentHash: string; expiresAt: string } | null = null;
+  if (authToken) {
+    const { HttpBankClient, defaultBankBaseUrl } = await import('../../bankClient/httpBank.js');
+    const bankPort = config.SERVICE_MODE === 'agent' ? config.BANK_PORT : config.PORT;
+    const client = new HttpBankClient({
+      baseUrl: config.BANK_BASE_URL ?? defaultBankBaseUrl(bankPort),
+      getToken: () => authToken,
+    });
+    try {
+      bankConfirmation = await client.issueConfirmation(clientId, session.pendingDocumentId);
+    } catch (error) {
+      const message = error instanceof Error ? error.message : 'Не удалось выдать банковское подтверждение';
+      throw new ApiError('UPSTREAM_ERROR', message);
+    }
+  }
+
+  const pending = (session.pendingConfirmation as PendingConfirmation | null) ?? createPendingConfirmation({
     documentId: session.pendingDocumentId,
-    attributes: (docRows[0].attributes as { enumName: string; value: string }[]) ?? [],
+    attributes: attrs,
+    sessionId,
+    clientId,
+    version: bankConfirmation?.version,
+  });
+  const gatedPending: PendingConfirmation = bankConfirmation
+    ? {
+        ...pending,
+        version: bankConfirmation.version,
+        documentHash: bankConfirmation.documentHash,
+        expiresAt: bankConfirmation.expiresAt,
+        state: 'awaiting',
+      }
+    : pending;
+
+  const gate = evaluatePendingConfirmation({
+    pending: gatedPending,
+    documentId: session.pendingDocumentId,
+    attributes: attrs,
   });
 
-  // Legacy sessions without pendingConfirmation: synthesize from current attrs (first confirm seeds hash).
-  if (!pending && gate.ok) {
-    // fall through
-  } else if (!gate.ok) {
+  if (!gate.ok) {
     await writeAudit({
       clientId,
       action: 'agent.confirm_rejected_stale',
@@ -1205,7 +1240,7 @@ async function confirmPendingPayment(params: {
         status: 'active',
         pendingDocumentId: null,
         pendingAction: null,
-        pendingConfirmation: { ...(pending ?? {}), state: 'expired' },
+        pendingConfirmation: { ...gatedPending, state: 'expired' },
       }).where(eq(agentSessions.id, sessionId));
     }
     throw new ApiError(
@@ -1217,27 +1252,16 @@ async function confirmPendingPayment(params: {
   const updated = await db.update(agentSessions)
     .set({
       status: 'awaiting_otp',
-      pendingConfirmation: pending
-        ? { ...pending, state: 'accepted' }
-        : createPendingConfirmation({
-            documentId: session.pendingDocumentId,
-            attributes: (docRows[0].attributes as { enumName: string; value: string }[]) ?? [],
-            sessionId,
-            clientId,
-          }),
+      pendingConfirmation: { ...gate.pending, state: 'accepted' },
     })
     .where(and(eq(agentSessions.id, sessionId), eq(agentSessions.status, 'active')))
     .returning({ id: agentSessions.id });
 
   if (!updated[0]) {
-    // Lost race / double confirm — treat as already awaiting OTP.
-    const [confirmMsg] = await db.insert(agentMessages).values({
-      sessionId,
-      role: 'assistant',
-      text: 'Платёж уже подтверждён. Введите OTP-код (в DEMO_MODE: 000000).',
-      blocks: [{ type: 'otp_prompt', message: 'Введите одноразовый код из SMS' }] as AgentUiBlock[],
-    }).returning();
-    return confirmMsg!;
+    throw new ApiError(
+      'DOCUMENT_WRONG_STATUS',
+      'Подтверждение уже принято. Введите OTP или отмените платёж.',
+    );
   }
 
   const [confirmMsg] = await db.insert(agentMessages).values({

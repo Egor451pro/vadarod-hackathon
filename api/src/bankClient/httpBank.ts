@@ -142,6 +142,19 @@ export class HttpBankClient {
       );
     }
   }
+
+  async issueConfirmation(clientId: number, documentId: number): Promise<{
+    documentId: number;
+    version: number;
+    documentHash: string;
+    expiresAt: string;
+  }> {
+    return this.request(
+      'POST',
+      `/api/v1/clients/${clientId}/documents/${documentId}/confirmation`,
+      { body: {} },
+    );
+  }
 }
 
 /**

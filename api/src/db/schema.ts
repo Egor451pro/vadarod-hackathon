@@ -59,6 +59,18 @@ export const documents = pgTable('documents', {
   acceptedAt: timestamp('accepted_at', { withTimezone: true }),
 });
 
+/** Bank-issued confirmation challenge (hash/version/TTL) before OTP/sign. */
+export const documentConfirmations = pgTable('document_confirmations', {
+  id: uuid('id').primaryKey().defaultRandom(),
+  documentId: integer('document_id').notNull(),
+  clientId: integer('client_id').notNull(),
+  version: integer('version').notNull().default(1),
+  documentHash: text('document_hash').notNull(),
+  expiresAt: timestamp('expires_at', { withTimezone: true }).notNull(),
+  consumedAt: timestamp('consumed_at', { withTimezone: true }),
+  createdAt: timestamp('created_at', { withTimezone: true }).notNull().defaultNow(),
+});
+
 export const scheduledPayments = pgTable('scheduled_payments', {
   id: uuid('id').primaryKey().defaultRandom(),
   clientId: integer('client_id').notNull(),
