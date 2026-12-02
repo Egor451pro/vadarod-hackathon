@@ -20,7 +20,17 @@ export interface AiResponse {
   explainSteps?: string[];
   includeInflows?: boolean;
   bankFailure?: { operation: string; statusCode: number };
+  /** Real HTTP `/api/v1` calls made during this turn (when authToken wired). */
+  bankHttpCalls?: BankHttpCall[];
 }
+
+export type BankHttpCall = {
+  method: string;
+  path: string;
+  requestId: string;
+  status: number;
+  ms: number;
+};
 
 export type DemoFaultFlags = {
   api500?: boolean;
@@ -35,6 +45,8 @@ export interface AiContext {
   lastResult?: { monthlyExpense?: number; monthlyStart?: string; riskExplanation?: string; rehearsal?: AiResponse['rehearsal']; intent?: string | null; horizonDays?: number; includeInflows?: boolean; steps?: string[]; facts?: string[]; assumptions?: string[] } | null;
   pendingDocumentId?: number | null;
   pendingAction?: string | null;
+  /** User session JWT — when set, DemoAiProvider uses HTTP `/api/v1` bank client. */
+  authToken?: string;
   /** One-shot /bank-500 slash command. */
   simulateBankError?: number;
   /** Session-scoped jury panel faults (DEMO_MODE). */

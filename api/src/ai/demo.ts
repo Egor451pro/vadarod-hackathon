@@ -21,6 +21,9 @@ import {
   type BankDocumentAttr,
   type BankDocumentRecord,
 } from './bankData.js';
+import { createHttpBankDataSource, defaultBankBaseUrl } from '../bankClient/httpBank.js';
+import { config } from '../config.js';
+import type { BankHttpCall } from './interface.js';
 import {
   analyticalFollowup,
   detectIntent,
@@ -136,6 +139,7 @@ function recoveryActions(userMessage: string, stage: ReturnType<typeof bankFailu
 export class DemoAiProvider implements AiProvider {
   private readonly bank: BankDataSource;
   private readonly requestBank = new AsyncLocalStorage<BankDataSource>();
+  private readonly httpCalls = new AsyncLocalStorage<BankHttpCall[]>();
 
   constructor(bank?: BankDataSource, private readonly chooseFailureWording?: BankFailureWording) {
     this.bank = bank ?? createDrizzleBankDataSource();
@@ -145,13 +149,38 @@ export class DemoAiProvider implements AiProvider {
     return this.requestBank.getStore() ?? this.bank;
   }
 
+  private takeHttpCalls(): BankHttpCall[] | undefined {
+    const calls = this.httpCalls.getStore();
+    return calls?.length ? [...calls] : undefined;
+  }
+
+  private withHttpCalls<T>(fn: () => Promise<T>): Promise<T> {
+    return this.httpCalls.run([], fn);
+  }
+
+  private attachHttpCalls(response: AiResponse): AiResponse {
+    const bankHttpCalls = this.takeHttpCalls();
+    return bankHttpCalls ? { ...response, bankHttpCalls } : response;
+  }
+
   private scopedBank(ctx: AiContext, intent: Intent) {
     const faults = {
       api500: Boolean(ctx.demoFaults?.api500) || (ctx.simulateBankError ?? 0) >= 500,
       searchEmpty: Boolean(ctx.demoFaults?.searchEmpty),
       slow: Boolean(ctx.demoFaults?.slow),
     };
-    return wrapBankDataSource(this.bank, faults, {
+    const inner = ctx.authToken
+      ? createHttpBankDataSource({
+          baseUrl: config.BANK_BASE_URL ?? defaultBankBaseUrl(config.PORT),
+          getToken: () => ctx.authToken!,
+          getDemoBankError: () => (faults.api500 ? '500' : undefined),
+          scheduledFallback: this.bank,
+          onCall: (meta) => {
+            this.httpCalls.getStore()?.push(meta);
+          },
+        })
+      : this.bank;
+    return wrapBankDataSource(inner, faults, {
       allowDocumentReads: intent === 'repeat_payment' || intent === 'create_payment',
     });
   }
@@ -194,6 +223,25 @@ export class DemoAiProvider implements AiProvider {
 
   async proactiveOpen(ctx: AiContext): Promise<AiResponse> {
     // Proactive opener ignores jury faults so session create always works.
+    return this.withHttpCalls(() => this.requestBank.run(
+      wrapBankDataSource(
+        ctx.authToken
+          ? createHttpBankDataSource({
+              baseUrl: config.BANK_BASE_URL ?? defaultBankBaseUrl(config.PORT),
+              getToken: () => ctx.authToken!,
+              scheduledFallback: this.bank,
+              onCall: (meta) => {
+                this.httpCalls.getStore()?.push(meta);
+              },
+            })
+          : this.bank,
+        null,
+      ),
+      () => this.proactiveOpenInner(ctx),
+    ));
+  }
+
+  private async proactiveOpenInner(ctx: AiContext): Promise<AiResponse> {
     const steps: string[] = ['Проактивный осмотр сессии'];
 
     const accs = await this.callBank(ctx, 'GET /api/v1/clients/{id}', () =>
@@ -302,12 +350,12 @@ export class DemoAiProvider implements AiProvider {
       },
     ];
 
-    return {
+    return this.attachHttpCalls({
       text: body,
       blocks: severity === 'warning' || severity === 'critical' ? withWhyButton(blocks) : blocks,
       intent: 'proactive',
       explainSteps: steps,
-    };
+    });
   }
 
   async respond(ctx: AiContext, userMessage: string, requestedIntent?: Intent): Promise<AiResponse> {
@@ -342,56 +390,66 @@ export class DemoAiProvider implements AiProvider {
         : selection?.kind === 'new' || followup
           ? 'create_payment'
           : intent;
-    return this.requestBank.run(this.scopedBank(ctx, bankIntent), async () => {
+    return this.withHttpCalls(() => this.requestBank.run(this.scopedBank(ctx, bankIntent), async () => {
       try {
+        let response: AiResponse;
         if (selection?.kind === 'repeat' && account) {
-          return await this.handleRepeatPayment(effectiveCtx, userMessage, steps, {
+          response = await this.handleRepeatPayment(effectiveCtx, userMessage, steps, {
             sourceId: selection.sourceId,
             account,
           });
-        }
-        if (selection?.kind === 'new') {
-          return await this.handleCreatePayment(effectiveCtx, userMessage, steps, selection);
-        }
-
-        if (followup) return await this.handleCreatePayment(effectiveCtx, userMessage, steps, undefined, followup);
-
-        switch (intent) {
-          case 'balance':
-            return await this.handleBalance(effectiveCtx, steps);
-          case 'search_ops':
-            return await this.handleSearchOps(effectiveCtx, userMessage, steps);
-          case 'expenses':
-            return await this.handleExpenses(effectiveCtx, userMessage, steps);
-          case 'repeat_payment': {
-            const operation = /^повтори плат[её]ж по операции №(\d+)$/iu.exec(userMessage.trim());
-            return await this.handleRepeatPayment(
-              effectiveCtx,
-              userMessage,
-              steps,
-              operation ? { sourceId: Number(operation[1]) } : undefined,
-            );
+        } else if (selection?.kind === 'new') {
+          response = await this.handleCreatePayment(effectiveCtx, userMessage, steps, selection);
+        } else if (followup) {
+          response = await this.handleCreatePayment(effectiveCtx, userMessage, steps, undefined, followup);
+        } else {
+          switch (intent) {
+            case 'balance':
+              response = await this.handleBalance(effectiveCtx, steps);
+              break;
+            case 'search_ops':
+              response = await this.handleSearchOps(effectiveCtx, userMessage, steps);
+              break;
+            case 'expenses':
+              response = await this.handleExpenses(effectiveCtx, userMessage, steps);
+              break;
+            case 'repeat_payment': {
+              const operation = /^повтори плат[её]ж по операции №(\d+)$/iu.exec(userMessage.trim());
+              response = await this.handleRepeatPayment(
+                effectiveCtx,
+                userMessage,
+                steps,
+                operation ? { sourceId: Number(operation[1]) } : undefined,
+              );
+              break;
+            }
+            case 'create_payment':
+              response = await this.handleCreatePayment(effectiveCtx, userMessage, steps);
+              break;
+            case 'forecast':
+              response = await this.handleForecast(effectiveCtx, userMessage, steps, continuation?.intent === 'forecast');
+              break;
+            case 'runway':
+              response = await this.handleRunway(effectiveCtx, userMessage);
+              break;
+            case 'cashflow':
+              response = await this.handleCashflow(effectiveCtx, userMessage, steps);
+              break;
+            case 'explain':
+              response = this.handleExplain(effectiveCtx);
+              break;
+            default:
+              response = this.handleClarify(userMessage, steps, effectiveCtx.history);
           }
-          case 'create_payment':
-            return await this.handleCreatePayment(effectiveCtx, userMessage, steps);
-          case 'forecast':
-            return await this.handleForecast(effectiveCtx, userMessage, steps, continuation?.intent === 'forecast');
-          case 'runway':
-            return await this.handleRunway(effectiveCtx, userMessage);
-          case 'cashflow':
-            return await this.handleCashflow(effectiveCtx, userMessage, steps);
-          case 'explain':
-            return this.handleExplain(effectiveCtx);
-          default:
-            return this.handleClarify(userMessage, steps, effectiveCtx.history);
         }
+        return this.attachHttpCalls(response);
       } catch (err) {
         if (err instanceof BankUpstreamError) {
-          return this.bankErrorResponse(err, bankIntent, userMessage, effectiveCtx);
+          return this.attachHttpCalls(await this.bankErrorResponse(err, bankIntent, userMessage, effectiveCtx));
         }
 
         steps.push('Не удалось получить данные для ответа');
-        return {
+        return this.attachHttpCalls({
           text: 'Не удалось обработать запрос из‑за ошибки на стороне сервиса. Уточните формулировку или выберите действие ниже — баланс и список операций обычно помогают продолжить.',
           blocks: [
             {
@@ -415,9 +473,9 @@ export class DemoAiProvider implements AiProvider {
           ],
           intent: 'error',
           explainSteps: steps,
-        };
+        });
       }
-    });
+    }));
   }
 
   private async handleBalance(ctx: AiContext, steps: string[]): Promise<AiResponse> {

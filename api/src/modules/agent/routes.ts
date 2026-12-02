@@ -19,6 +19,12 @@ import { assertDemoOtp, rejectSignableDocument, signDocumentToAccepted } from '.
 const aiProvider = createAiProvider(config);
 const paymentAcceptedText = 'Платёж отправлен. Статус обновится автоматически.';
 
+function bearerToken(request: FastifyRequest): string | undefined {
+  const auth = request.headers.authorization;
+  if (!auth?.startsWith('Bearer ')) return undefined;
+  return auth.slice(7);
+}
+
 function paymentExecutedMessageId(sessionId: string, documentId: number) {
   const hash = createHash('sha256').update(`payment-executed:${sessionId}:${documentId}`).digest('hex');
   return `${hash.slice(0, 8)}-${hash.slice(8, 12)}-8${hash.slice(13, 16)}-8${hash.slice(17, 20)}-${hash.slice(20, 32)}`;
@@ -162,7 +168,12 @@ export async function registerAgentRoutes(app: FastifyInstance) {
       }
 
       const proactive = await aiProvider.proactiveOpen({
-        clientId, sessionId: created.id, history: [], pendingDocumentId: null, pendingAction: null,
+        clientId,
+        sessionId: created.id,
+        history: [],
+        pendingDocumentId: null,
+        pendingAction: null,
+        authToken: bearerToken(request),
       });
       const messages = await tx.insert(agentMessages).values({
         sessionId: created.id,
@@ -413,6 +424,7 @@ export async function registerAgentRoutes(app: FastifyInstance) {
         history,
         pendingDocumentId: session.pendingDocumentId,
         pendingAction: session.pendingAction,
+        authToken: bearerToken(request),
       };
 
       const aiResp = faultQuery === undefined && isActionRecall(text)
@@ -420,6 +432,9 @@ export async function registerAgentRoutes(app: FastifyInstance) {
         : await aiProvider.respond(aiCtx, faultQuery ?? text);
       if (aiResp.bankFailure) {
         request.log.warn({ code: 'UPSTREAM_ERROR', ...aiResp.bankFailure }, 'Agent bank operation failed');
+      }
+      if (aiResp.bankHttpCalls?.length) {
+        request.log.info({ bankHttpCalls: aiResp.bankHttpCalls }, 'Agent bank HTTP chain');
       }
 
 
@@ -751,6 +766,7 @@ export async function registerAgentRoutes(app: FastifyInstance) {
         history,
         pendingDocumentId: session.pendingDocumentId,
         pendingAction: session.pendingAction,
+        authToken: bearerToken(request),
       };
 
       const aiResp = isActionRecall(echoText)
@@ -758,6 +774,9 @@ export async function registerAgentRoutes(app: FastifyInstance) {
         : await aiProvider.respond(aiCtx, echoText);
       if (aiResp.bankFailure) {
         request.log.warn({ code: 'UPSTREAM_ERROR', ...aiResp.bankFailure }, 'Agent bank operation failed');
+      }
+      if (aiResp.bankHttpCalls?.length) {
+        request.log.info({ bankHttpCalls: aiResp.bankHttpCalls }, 'Agent bank HTTP chain');
       }
 
 

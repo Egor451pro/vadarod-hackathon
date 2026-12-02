@@ -503,6 +503,8 @@ Web: phone-shell главной «Рахунак» + FAB чата.
 | `VOICE_SERVICE_URL` | для голоса | Базовый URL внешнего STT/TTS (`/transcribe`, `/tts`) |
 | `VOICE_SERVICE_TOKEN` | нет | Bearer для voice upstream |
 | `PORT` | нет | Порт API, по умолчанию `3000` |
+| `BANK_BASE_URL` | нет | База HTTP-банка для агента; по умолчанию `http://127.0.0.1:$PORT` |
+| `CONFIRM_TEXT_ENABLED` | нет | `true` (B): текстовое «да» → OTP; `false` (A): только кнопка Confirm |
 | `WEB_ORIGIN` | нет | CORS для `web/` |
 
 Секреты не коммитятся. На сервере они задаются только в `.env` или в секретах окружения.
