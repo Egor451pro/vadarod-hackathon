@@ -1009,21 +1009,41 @@ export function ChatSheet({ token, loadingProfile = false, initialPrompt, autoSt
     });
   }
 
-  function onExplain() {
-    if (!token || !sessionId || blocked) return;
-    void run("Готовим объяснение…", async () => {
-      const { explain, blocks } = await api.explainSession(token, sessionId);
-      const message: AgentMessage = {
-        id: crypto.randomUUID(),
-        role: "assistant",
-        blocks: blocks?.length ? blocks : [explain],
-        createdAt: new Date().toISOString(),
-      };
-      setExplanations((current) => [...current, message]);
+  function onExplain(source: AgentMessage) {
+    function showExplanation(blocks: AgentUiBlock[]) {
+      setExplanations((current) => [...current, {
+        id: crypto.randomUUID(), role: "assistant", blocks, createdAt: new Date().toISOString(),
+      }]);
+    }
+
+    const savedBlocks = source.blocks.filter((block) => block.type === "trace" || block.type === "explain");
+    const calculation = source.blocks.find((block) => block.type === "forecast" || block.type === "runway");
+    const savedExplanation = savedBlocks.find((block) => block.type === "explain");
+    if (savedExplanation) {
+      showExplanation(savedBlocks.map((block) => block.type === "explain" ? {
+        ...block,
+        facts: block.facts.length ? block.facts : calculation?.facts ?? [],
+        assumptions: block.assumptions.length ? block.assumptions : calculation?.assumptions ?? [],
+      } : block));
+      return;
+    }
+    if (calculation) {
+      showExplanation([...savedBlocks, { type: "explain", steps: [], facts: calculation.facts, assumptions: calculation.assumptions }]);
+      return;
+    }
+    // The session endpoint provides the latest result and cannot look up an older answer.
+    const latestAnswer = session?.messages.filter((message) => message.role === "assistant").at(-1);
+    if (!token || !sessionId || source.id !== latestAnswer?.id) {
+      showExplanation([...savedBlocks, { type: "text", text: "Нет сохранённого объяснения для этого ответа." }]);
+      return;
+    }
+    void run("Готовим объяснение…", async (signal) => {
+      const { explain, blocks } = await api.explainSession(token, sessionId, signal);
+      if (!signal.aborted) showExplanation(blocks?.length ? blocks : [explain]);
     });
   }
 
-  function onUiAction(event: UiActionEvent) {
+  function onUiAction(event: UiActionEvent, source: AgentMessage) {
     if (blocked || awaitingOtp) return;
     if (event.action.type === "confirm" || event.action.type === "cancel") return;
     // Harden forged ids like "pay.confirm": never route them as a plain ui-action.
@@ -1036,7 +1056,7 @@ export function ChatSheet({ token, loadingProfile = false, initialPrompt, autoSt
       return;
     }
     if (event.action.type === "ui" && event.action.name === "explain") {
-      onExplain();
+      onExplain(source);
       return;
     }
     if (event.actionId === "payment-rehearsal.open") {
@@ -1334,7 +1354,7 @@ export function ChatSheet({ token, loadingProfile = false, initialPrompt, autoSt
                 activeRecipientSelection={recipientSelection}
                 onCancelRecipientSelection={() => onCancel()}
                 onOtp={message.id === otpMessage?.id ? onOtp : undefined}
-                onUiAction={awaitingOtp ? undefined : onUiAction}
+                onUiAction={awaitingOtp ? undefined : (event) => onUiAction(event, message)}
                 onPaymentRehearsalChange={(changes) => updatePaymentRehearsal(message.id, changes)}
               />
             )

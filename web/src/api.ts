@@ -222,7 +222,7 @@ export async function sendOtp(token: string, id: string, code: string): Promise<
   );
 }
 
-export async function explainSession(token: string, id: string) {
+export async function explainSession(token: string, id: string, signal?: AbortSignal) {
   return parse<{
     sessionId: string;
     explain: AgentUiBlock & { type: "explain" };
@@ -230,6 +230,7 @@ export async function explainSession(token: string, id: string) {
   }>(
     await backendFetch(`/agent/sessions/${id}/explain`, {
       headers: { authorization: `Bearer ${token}` },
+      signal,
     }),
   );
 }
