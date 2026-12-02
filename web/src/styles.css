@@ -1207,39 +1207,6 @@ body:has(.sheet-ios) {
   font-size: 0.85rem;
 }
 
-@media (min-width: 960px) {
-  .sheet-panel {
-    display: grid;
-    grid-template-columns: minmax(0, 1fr) minmax(240px, 320px);
-    grid-template-rows: auto 1fr auto;
-  }
-
-  .sheet-panel > .sheet-head {
-    grid-column: 1 / -1;
-  }
-
-  .sheet-panel > .agent-rail {
-    order: 0;
-    grid-column: 2;
-    grid-row: 2 / 4;
-    max-height: none;
-    height: 100%;
-    border-bottom: 0;
-    border-left: 1px solid color-mix(in srgb, var(--text, #222) 12%, transparent);
-  }
-
-  .sheet-panel > .chat-log {
-    grid-column: 1;
-    grid-row: 2;
-  }
-
-  .sheet-panel > .chat-composer-zone,
-  .sheet-panel > .chat-settings-modal,
-  .sheet-panel > .chat-settings-backdrop {
-    grid-column: 1;
-  }
-}
-
 .voice-ai-aura {
   position: absolute;
   inset: 0;
