@@ -259,14 +259,27 @@ export class DemoAiProvider implements AiProvider {
     const introduction = await bankFailureIntroduction(stage, this.chooseFailureWording);
     const preparingPayment = intent === 'create_payment' || intent === 'repeat_payment';
     const paymentStatus = preparingPayment ? 'Черновик не создан, деньги не списаны.' : undefined;
+    const cause = 'Причина: банковский сервис временно не ответил на запрос.';
+    const whatFailedByStage: Record<typeof stage, string> = {
+      draft: 'Запрос остановился при сохранении черновика.',
+      recipient: 'Не удалось проверить реквизиты получателя в справочнике; черновик не создан.',
+      balance: 'Не удалось получить актуальный остаток по счетам; платежи и черновики не изменялись.',
+      plan: 'Не удалось загрузить запланированные операции; расчёт не завершён.',
+      history: 'Не удалось загрузить список операций; платежи и черновики не изменялись.',
+    };
     const steps = stage === 'draft'
-      ? [intent === 'repeat_payment' ? 'Найден предыдущий платёж и подготовлены реквизиты.' : 'Проверены реквизиты получателя и сумма.',
-          'Запрос остановился при сохранении черновика.']
-      : [introduction];
+      ? [
+          intent === 'repeat_payment'
+            ? 'Найден предыдущий платёж и подготовлены реквизиты.'
+            : 'Проверены реквизиты получателя и сумма.',
+          cause,
+          whatFailedByStage.draft,
+        ]
+      : [introduction, cause, whatFailedByStage[stage]];
     return {
       text: [introduction, paymentStatus, 'Попробуйте ещё раз позже.'].filter(Boolean).join(' '),
       blocks: stage === 'draft' || paymentStatus
-        ? [{ type: 'explain', steps, facts: paymentStatus ? [paymentStatus] : [], assumptions: [] }, recoveryActions(userMessage, stage)]
+        ? [{ type: 'explain', steps, facts: [cause, paymentStatus ?? whatFailedByStage[stage]], assumptions: [] }, recoveryActions(userMessage, stage)]
         : [recoveryActions(userMessage, stage)],
       intent: 'error',
       explainSteps: steps,
@@ -1556,12 +1569,14 @@ export class DemoAiProvider implements AiProvider {
       needsConfirmation: true,
     };
 
+    const confirmHint = config.CONFIRM_TEXT_ENABLED
+      ? 'Подтвердите кнопкой или скажите «Да» / «Нет». Без confirm и OTP деньги не уйдут.'
+      : 'Нажмите кнопку подтверждения (или отмените кнопкой «Отмена» / словом «Нет»). Для отправки потребуется код подписи.';
+
     return {
       text: amountChanged
-        ? 'Подготовил повтор платежа с вашими правками по сумме. Изменения на карточке diff, реквизиты — ниже. Подтвердите кнопкой или скажите «Да» / «Нет». Без confirm и OTP деньги не уйдут.'
-        : 'Подготовил черновик повторного платежа по найденной операции. ' +
-          'Проверьте сумму и реквизиты на карточке, затем подтвердите кнопкой или скажите «Да» / «Нет». ' +
-          'Без явного confirm и OTP деньги не уйдут.',
+        ? `Подготовил повтор платежа с вашими правками по сумме. Изменения на карточке diff, реквизиты — ниже. ${confirmHint}`
+        : `Подготовил черновик повторного платежа по найденной операции. Проверьте сумму и реквизиты на карточке. ${confirmHint}`,
       blocks: [
         diffBlock,
         draftBlock,
