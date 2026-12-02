@@ -57,6 +57,8 @@ test('previews cumulative audio and only finalizes the completed recording', asy
   voice.onTranscript((text, meta) => transcripts.push([text, meta?.final]));
 
   await voice.startListening();
+  level = 160;
+  tick();
   recorder!.chunk('first-');
   assert.equal(requested.length, 0, 'wait for enough audio before requesting a preview');
   const audio = 'audio-'.repeat(500);
@@ -80,6 +82,7 @@ test('previews cumulative audio and only finalizes the completed recording', asy
   assert.deepEqual(paths, ['/voice/transcribe', '/voice/transcribe', '/voice/transcribe?final=true']);
 
   await voice.startListening(true);
+  level = 128;
   now += 20_000;
   tick();
   assert.equal(voice.microphoneStream !== null, true);
@@ -94,6 +97,7 @@ test('previews cumulative audio and only finalizes the completed recording', asy
   now += 1000;
   tick();
   assert.equal(recorder!.state, 'recording');
+
   now += 1000;
   tick();
   responses.at(-1)!(Response.json({ text: 'second turn' }));
@@ -122,4 +126,12 @@ test('previews cumulative audio and only finalizes the completed recording', asy
   await playback;
   assert.equal(paused, true, 'speaking over the assistant interrupts playback');
   assert.equal(recorder!.state, 'recording');
+
+  await voice.startListening();
+  level = 128;
+  const requestsBeforeSilence = paths.length;
+  recorder!.chunk(audio);
+  now += 16_000;
+  tick();
+  assert.equal(paths.length, requestsBeforeSilence, 'silence is not sent to Whisper');
 });

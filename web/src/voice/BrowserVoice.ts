@@ -145,8 +145,15 @@ export class BrowserVoice {
       const elapsed = now - startedAt;
 
       if (elapsed >= MAX_LISTEN_MS && (heardSpeech || !waitingForReply)) {
-        this.stop();
-        return;
+        if (heardSpeech) {
+          this.stop();
+          return;
+        }
+        if (rms < RMS_THRESHOLD) {
+          this.dispose();
+          this.transcriptHandlers.forEach(handler => handler("", { final: true }));
+          return;
+        }
       }
 
       const activeFloor = Math.max(RMS_THRESHOLD, peakRms * PEAK_SILENCE_RATIO);
@@ -201,7 +208,7 @@ export class BrowserVoice {
       ? new MediaRecorder(stream, { mimeType, audioBitsPerSecond: AUDIO_BITS_PER_SECOND })
       : new MediaRecorder(stream, { audioBitsPerSecond: AUDIO_BITS_PER_SECOND });
     this.recorder = recorder;
-    let heardReply = !duringReply;
+    let heardReply = false;
     const chunks: Blob[] = [];
     const snapshot = () => new Blob(chunks, { type: recorder.mimeType || mimeType || "audio/webm" });
     recorder.ondataavailable = (event) => {
