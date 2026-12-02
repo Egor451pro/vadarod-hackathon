@@ -3,6 +3,7 @@ import { db } from '../../db/client.js';
 import { agentSessions, documents } from '../../db/schema.js';
 import { ApiError } from '../../errors.js';
 import { config } from '../../config.js';
+import { reservePaymentAmount } from './reserve.js';
 
 const SIGNABLE_STATUS_IDS = [0, 17010] as const;
 
@@ -115,6 +116,8 @@ export async function signDocumentToAccepted(params: {
     .returning();
 
   if (!updated) return null;
+
+  await reservePaymentAmount({ clientId: params.clientId, attributes: updatedAttrs });
 
   return {
     id: updated.id,

@@ -27,7 +27,10 @@ export const accounts = pgTable(
     clientId: integer('client_id').notNull(),
     currencyCode: text('currency_code').notNull().default('933'),
     currencyAlpha: text('currency_alpha').notNull().default('BYN'),
+    /** Ledger / book balance (not yet reduced until ABS execute). */
     balance: text('balance').notNull().default('0'),
+    /** Held for status 17020 payments until ABS promotes to 17041. */
+    reserved: text('reserved').notNull().default('0.00'),
   },
   (t) => [primaryKey({ columns: [t.clientId, t.iban] })],
 );

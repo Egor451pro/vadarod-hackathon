@@ -185,13 +185,16 @@ export function createHttpBankDataSource(
             clientId: number;
             currency: { code: string; alphaCode: string };
             balance: string;
+            available?: string;
+            ledger?: string;
+            reserved?: string;
           }>('GET', `/api/v1/accounts/${encodeURIComponent(iban)}/balance`);
           accounts.push({
             iban: bal.accountNumber,
             clientId: bal.clientId,
             currencyCode: bal.currency.code,
             currencyAlpha: bal.currency.alphaCode,
-            balance: bal.balance,
+            balance: bal.available ?? bal.balance,
           });
         } catch (err) {
           if (err instanceof BankUpstreamError && err.statusCode === 404) continue;

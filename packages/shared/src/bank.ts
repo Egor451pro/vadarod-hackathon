@@ -9,7 +9,14 @@ export const balanceSchema = z.object({
   accountNumber: z.string(),
   clientId: z.number(),
   currency: currencySchema,
+  /** Available = ledger - reserved (spendable). */
   balance: z.string(),
+  /** Ledger / book balance before pending reserves. */
+  ledger: z.string().optional(),
+  /** Amount held for accepted-but-not-executed payments. */
+  reserved: z.string().optional(),
+  /** Alias of spendable balance (same as `balance`). */
+  available: z.string().optional(),
 });
 
 export const counterpartySchema = z.object({

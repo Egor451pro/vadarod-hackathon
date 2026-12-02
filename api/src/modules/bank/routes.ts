@@ -603,11 +603,16 @@ export async function registerBankRoutes(app: FastifyInstance) {
         throw new ApiError('FORBIDDEN', 'Счёт принадлежит другому клиенту');
       }
 
+      const { availableBalance } = await import('./reserve.js');
+      const available = availableBalance(owned.balance, owned.reserved ?? '0.00');
       return reply.send({
         accountNumber: owned.iban,
         clientId: owned.clientId,
         currency: { code: owned.currencyCode, alphaCode: owned.currencyAlpha },
-        balance: owned.balance,
+        balance: available,
+        available,
+        ledger: owned.balance,
+        reserved: owned.reserved ?? '0.00',
       });
     },
   );
