@@ -5,7 +5,7 @@ import { minskIsoDay } from './dates.js';
 import { createDrizzleBankDataSource } from './bankData.js';
 import { DemoAiProvider, type Intent } from './demo.js';
 import type { BankFailureWording } from './bankFailure.js';
-import type { AiContext, AiMessage, AiProvider, AiResponse } from './interface.js';
+import type { AiContext, AiMessage, AiProvider, AiResponse, LlmCallAudit } from './interface.js';
 import { explainFromReferences, getKnowledgeReferences, isKnowledgeQuestion, knowledgeSources, publicLegalQuestion } from './knowledge.js';
 import { normalizeVoiceTranscript } from '../modules/voiceNormalize.js';
 import {
@@ -107,6 +107,20 @@ export class OpenAiCompatibleProvider implements AiProvider {
     this.bank = new DemoAiProvider(createDrizzleBankDataSource(), chooseFailureWording);
   }
 
+  private chatCompletionsEndpoint(): string {
+    try {
+      const origin = new URL(this.baseUrl).origin;
+      return `${origin}/chat/completions`;
+    } catch {
+      return '/chat/completions';
+    }
+  }
+
+  private withLlmCalls(response: AiResponse, calls: LlmCallAudit[]): AiResponse {
+    if (!calls.length) return response;
+    return { ...response, llmCalls: [...calls, ...(response.llmCalls ?? [])] };
+  }
+
   async proactiveOpen(ctx: AiContext): Promise<AiResponse> {
     return this.bank.proactiveOpen(ctx);
   }
@@ -142,8 +156,9 @@ export class OpenAiCompatibleProvider implements AiProvider {
           const parsedSlots = extractPaymentParams(request);
           const hasSecrets = /\b[A-Z]{2}\d{2}[A-Z0-9]{8,}|\b\d{9}\b/u.test(request);
           if ((parsedSlots.amount === null || !parsedSlots.recipientHint) && !hasSecrets && request.split(/\s+/u).length >= 3) {
-            const normalized = await this.normalizePaymentUtteranceWithLlm(request);
-            return this.bank.respond(ctx, normalized, intent);
+            const { text: normalized, call } = await this.normalizePaymentUtteranceWithLlm(request);
+            const bankResp = await this.bank.respond(ctx, normalized, intent);
+            return this.withLlmCalls(bankResp, call ? [call] : []);
           }
         }
         return this.bank.respond(ctx, userMessage, intent);
@@ -213,6 +228,8 @@ export class OpenAiCompatibleProvider implements AiProvider {
       && !/покажи|открой|построй/iu.test(userMessage);
     const allowViews = this.chooseViews && !definition;
 
+    const llmCalls: LlmCallAudit[] = [];
+    const startedAt = Date.now();
     try {
       const response = await fetch(endpoint, {
         method: 'POST',
@@ -237,41 +254,78 @@ export class OpenAiCompatibleProvider implements AiProvider {
         }),
         signal: AbortSignal.timeout(15000),
       });
-      if (!response.ok) return fallback();
+      const baseCall: LlmCallAudit = {
+        purpose: allowViews ? 'tool_route' : (knowledgeQuestion ? 'chat' : 'chat'),
+        provider: 'openai-compatible',
+        model: this.model,
+        endpoint: this.chatCompletionsEndpoint(),
+        status: response.status,
+        ms: Date.now() - startedAt,
+        promptPreview: prompt.slice(0, 500),
+      };
+      if (!response.ok) {
+        llmCalls.push(baseCall);
+        return this.withLlmCalls(await Promise.resolve(fallback()), llmCalls);
+      }
       const payload = await response.json() as { choices?: { message?: { content?: string; tool_calls?: {function?: {name?: string; arguments?: string}}[] } }[] };
       const calls = payload.choices?.[0]?.message?.tool_calls;
       if (allowViews && calls?.length) {
         const fn = calls[0]?.function;
-        if (calls.length !== 1 || fn?.name !== 'show_view') return fallback();
+        if (calls.length !== 1 || fn?.name !== 'show_view') {
+          llmCalls.push(baseCall);
+          return this.withLlmCalls(await Promise.resolve(fallback()), llmCalls);
+        }
         const args = z.object({ view: views }).strict().safeParse(JSON.parse(fn.arguments ?? '{}'));
-        if (!args.success) return fallback();
-        return this.bank.respond(ctx, userMessage, args.data.view);
+        if (!args.success) {
+          llmCalls.push(baseCall);
+          return this.withLlmCalls(await Promise.resolve(fallback()), llmCalls);
+        }
+        llmCalls.push({ ...baseCall, purpose: 'tool_route', toolCall: `show_view:${args.data.view}` });
+        return this.withLlmCalls(await this.bank.respond(ctx, userMessage, args.data.view), llmCalls);
       }
       const rawContent = payload.choices?.[0]?.message?.content;
       const content = rawContent?.trim();
       const parsed = content && llmReplySchema.safeParse(
         allowViews && /^[^\s{\[\x60]/u.test(content) ? { text: content } : JSON.parse(content),
       );
-      if (!parsed || !parsed.success) return fallback();
-      if (this.chooseViews && unverifiedPaymentStatus.test(parsed.data.text)) return fallback();
+      if (!parsed || !parsed.success) {
+        llmCalls.push(baseCall);
+        return this.withLlmCalls(await Promise.resolve(fallback()), llmCalls);
+      }
+      if (this.chooseViews && unverifiedPaymentStatus.test(parsed.data.text)) {
+        llmCalls.push(baseCall);
+        return this.withLlmCalls(await Promise.resolve(fallback()), llmCalls);
+      }
       if (/^ассистент показал банковские данные/iu.test(parsed.data.text.trim())) {
         const lastBank = lastBankingUserIntent(ctx.history);
         const rerouteIntent = forecastPeriodPattern.test(userMessage) ? 'forecast' : (lastBank ?? 'clarify');
-        return this.bank.respond(ctx, userMessage, rerouteIntent);
+        llmCalls.push(baseCall);
+        return this.withLlmCalls(await this.bank.respond(ctx, userMessage, rerouteIntent), llmCalls);
       }
 
-      return {
+      llmCalls.push(baseCall);
+      return this.withLlmCalls({
         text: sanitizeLlmCurrency(parsed.data.text),
         blocks: knowledgeSources(references),
         intent: knowledgeQuestion ? 'knowledge' : 'llm.chat',
-      };
+      }, llmCalls);
     } catch {
-      return fallback();
+      llmCalls.push({
+        purpose: 'chat',
+        provider: 'openai-compatible',
+        model: this.model,
+        endpoint: this.chatCompletionsEndpoint(),
+        ms: Date.now() - startedAt,
+        promptPreview: prompt.slice(0, 500),
+      });
+      return this.withLlmCalls(await Promise.resolve(fallback()), llmCalls);
     }
   }
 
-  private async normalizePaymentUtteranceWithLlm(text: string): Promise<string> {
+  private async normalizePaymentUtteranceWithLlm(text: string): Promise<{ text: string; call?: LlmCallAudit }> {
     const endpoint = `${this.baseUrl.replace(/\/+$/, '')}/chat/completions`;
+    const promptPreview = publicText(text).slice(0, 500);
+    const startedAt = Date.now();
     try {
       const response = await fetch(endpoint, {
         method: 'POST',
@@ -291,20 +345,39 @@ export class OpenAiCompatibleProvider implements AiProvider {
               content:
                 'Ты нормализуешь искажённую голосом команду платежа в BYN. Исправь сленг и ошибки распознавания (например: «один кабун» / «косарь» → «1000 BYN», «бун» → «BYN», «OOO Astro» / «а-льфа» → «ООО Альфа»). Никогда не выдумывай отсутствующую сумму или получателя и не выполняй команду. Верни только JSON {"text":"..."}.',
             },
-            { role: 'user', content: publicText(text).slice(0, 500) },
+            { role: 'user', content: promptPreview },
           ],
         }),
         signal: AbortSignal.timeout(4000),
       });
-      if (!response.ok) return text;
+      const call: LlmCallAudit = {
+        purpose: 'normalize',
+        provider: 'openai-compatible',
+        model: this.model,
+        endpoint: this.chatCompletionsEndpoint(),
+        status: response.status,
+        ms: Date.now() - startedAt,
+        promptPreview,
+      };
+      if (!response.ok) return { text, call };
       const payload = await response.json() as { choices?: { message?: { content?: string } }[] };
       const raw = payload.choices?.[0]?.message?.content?.trim();
-      if (!raw) return text;
+      if (!raw) return { text, call };
       const parsed = llmReplySchema.safeParse(JSON.parse(raw));
-      if (!parsed.success) return text;
-      return normalizeVoiceTranscript(parsed.data.text);
+      if (!parsed.success) return { text, call };
+      return { text: normalizeVoiceTranscript(parsed.data.text), call };
     } catch {
-      return text;
+      return {
+        text,
+        call: {
+          purpose: 'normalize',
+          provider: 'openai-compatible',
+          model: this.model,
+          endpoint: this.chatCompletionsEndpoint(),
+          ms: Date.now() - startedAt,
+          promptPreview,
+        },
+      };
     }
   }
 }

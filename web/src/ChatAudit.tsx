@@ -1,6 +1,6 @@
 import { useEffect, useRef, useState } from "react";
 import * as api from "./api";
-import type { AuditEvent, AuditEventMeta } from "./api";
+import type { AuditEvent, AuditEventMeta, AuditLlmCall } from "./api";
 import { HomeIcon } from "./HomeIcon";
 
 const actionLabels: Record<string, string> = {
@@ -54,7 +54,25 @@ function formatApiCalls(meta?: AuditEventMeta | null) {
     const path = call.path ?? "";
     const status = call.status != null ? String(call.status) : "—";
     const ms = call.ms != null ? `${call.ms} ms` : null;
-    return [method, path, status, ms].filter(Boolean).join(" · ");
+    const requestId = call.requestId ? `id=${call.requestId.slice(0, 8)}` : null;
+    return [method, path, status, ms, requestId].filter(Boolean).join(" · ");
+  });
+}
+
+function formatLlmCalls(meta?: AuditEventMeta | null) {
+  const calls = meta?.llmCalls;
+  if (!Array.isArray(calls) || calls.length === 0) return [] as Array<{ summary: string; call: AuditLlmCall }>;
+  return calls.map((call) => {
+    const summary = [
+      call.purpose ?? "llm",
+      call.provider,
+      call.model,
+      call.endpoint,
+      call.status != null ? `HTTP ${call.status}` : null,
+      call.ms != null ? `${call.ms} ms` : null,
+      call.toolCall ? `tool ${call.toolCall}` : null,
+    ].filter(Boolean).join(" · ");
+    return { summary, call };
   });
 }
 
@@ -67,12 +85,24 @@ function confirmFacts(meta?: AuditEventMeta | null) {
   if (meta.statusId != null) facts.push(`statusId: ${meta.statusId}`);
   if (meta.intent) facts.push(`intent: ${meta.intent}`);
   if (meta.via) facts.push(`via: ${meta.via}`);
+  if (meta.actionId) facts.push(`actionId: ${meta.actionId}`);
+  if (meta.durationMs != null) facts.push(`duration: ${meta.durationMs} ms`);
   if (meta.code) facts.push(`code: ${meta.code}`);
   if (meta.reason) facts.push(`reason: ${meta.reason}`);
   if (meta.bankFailure?.operation) {
     facts.push(`bankFailure: ${meta.bankFailure.operation}/${meta.bankFailure.statusCode ?? "?"}`);
   }
   return facts;
+}
+
+function previewHint(meta?: AuditEventMeta | null) {
+  const apiCount = Array.isArray(meta?.bankHttpCalls) ? meta!.bankHttpCalls!.length : 0;
+  const llmCount = Array.isArray(meta?.llmCalls) ? meta!.llmCalls!.length : 0;
+  const parts: string[] = [];
+  if (apiCount) parts.push(`${apiCount} API`);
+  if (llmCount) parts.push(`${llmCount} LLM`);
+  if (meta?.intent) parts.push(String(meta.intent));
+  return parts.join(" · ");
 }
 
 export function ChatAudit({
@@ -93,6 +123,7 @@ export function ChatAudit({
   const rows = events.map((event) => {
     const date = Date.parse(event.createdAt ?? "");
     const id = String(event.id);
+    const meta = event.meta ?? null;
     return {
       id,
       actionCode: event.action,
@@ -102,10 +133,14 @@ export function ChatAudit({
       createdAt: Number.isFinite(date) ? new Date(date).toISOString() : undefined,
       documentId: documentRef(event),
       requestId: event.requestId ?? undefined,
-      meta: event.meta ?? null,
+      meta,
       success: event.result === "ok",
-      apiCalls: formatApiCalls(event.meta),
-      facts: confirmFacts(event.meta),
+      hint: previewHint(meta),
+      userText: meta?.userText ?? meta?.text ?? undefined,
+      apiCalls: formatApiCalls(meta),
+      llmCalls: formatLlmCalls(meta),
+      facts: confirmFacts(meta),
+      steps: Array.isArray(meta?.steps) ? meta!.steps!.filter(Boolean) : [],
     };
   });
   const visible = rows.filter((row) => filter === "all" || row.success === (filter === "ok"));
@@ -142,7 +177,7 @@ export function ChatAudit({
           </button>
         </div>
         <p className="chat-audit-hint muted">
-          Операции агента и банка: вызовы API, результаты и факты подтверждения — не транскрипт диалога.
+          Кратко — что сделал агент. Нажмите на строку, чтобы увидеть запросы к ИИ, API и другие технические детали.
         </p>
         <label className="chat-audit-filter">
           Результат
@@ -156,44 +191,89 @@ export function ChatAudit({
           <ol className="chat-audit-events" aria-label="События журнала">
             {visible.map((row) => {
               const open = Boolean(expanded[row.id]);
-              const hasDetails = row.apiCalls.length > 0 || row.facts.length > 0 || Boolean(row.requestId);
               return (
-                <li key={row.id} data-result={row.resultCode ?? "unknown"}>
-                  <div className="chat-audit-row-head">
-                    <strong>
-                      {row.action}
-                      {row.documentId ? ` №${row.documentId}` : ""}
-                    </strong>
-                    <span className={`chat-audit-result${row.success ? " ok" : " bad"}`}>{row.result}</span>
-                  </div>
-                  <code className="chat-audit-action-code">{row.actionCode}</code>
-                  {row.createdAt && (
-                    <time dateTime={row.createdAt}>{dateFormat.format(new Date(row.createdAt))}</time>
-                  )}
-                  {row.apiCalls.length > 0 && (
-                    <ul className="chat-audit-api" aria-label="Вызовы API">
-                      {row.apiCalls.slice(0, open ? row.apiCalls.length : 2).map((line) => (
-                        <li key={line}><code>{line}</code></li>
-                      ))}
-                    </ul>
-                  )}
-                  {open && row.facts.length > 0 && (
-                    <ul className="chat-audit-facts" aria-label="Факты подтверждения">
-                      {row.facts.map((fact) => <li key={fact}>{fact}</li>)}
-                    </ul>
-                  )}
-                  {open && row.requestId && (
-                    <p className="chat-audit-request muted">requestId: <code>{row.requestId}</code></p>
-                  )}
-                  {hasDetails && (
-                    <button
-                      type="button"
-                      className="chat-audit-toggle"
-                      aria-expanded={open}
-                      onClick={() => setExpanded((prev) => ({ ...prev, [row.id]: !open }))}
-                    >
-                      {open ? "Свернуть" : "Подробнее"}
-                    </button>
+                <li key={row.id} data-result={row.resultCode ?? "unknown"} className={open ? "open" : undefined}>
+                  <button
+                    type="button"
+                    className="chat-audit-row"
+                    aria-expanded={open}
+                    onClick={() => setExpanded((prev) => ({ ...prev, [row.id]: !open }))}
+                  >
+                    <div className="chat-audit-row-head">
+                      <strong>
+                        {row.action}
+                        {row.documentId ? ` №${row.documentId}` : ""}
+                      </strong>
+                      <span className={`chat-audit-result${row.success ? " ok" : " bad"}`}>{row.result}</span>
+                    </div>
+                    {row.createdAt && (
+                      <time dateTime={row.createdAt}>{dateFormat.format(new Date(row.createdAt))}</time>
+                    )}
+                    {row.hint && <span className="chat-audit-preview muted">{row.hint}</span>}
+                  </button>
+                  {open && (
+                    <div className="chat-audit-details">
+                      <p className="chat-audit-tech-line">
+                        <code>{row.actionCode}</code>
+                        {row.requestId && <> · requestId <code>{row.requestId}</code></>}
+                      </p>
+                      {row.userText && (
+                        <div className="chat-audit-block">
+                          <h4>Запрос</h4>
+                          <p>{row.userText}</p>
+                        </div>
+                      )}
+                      {row.llmCalls.length > 0 && (
+                        <div className="chat-audit-block">
+                          <h4>Обращения к ИИ</h4>
+                          <ul className="chat-audit-api">
+                            {row.llmCalls.map(({ summary, call }) => (
+                              <li key={`${summary}-${call.promptPreview ?? ""}`}>
+                                <code>{summary}</code>
+                                {call.promptPreview && (
+                                  <p className="chat-audit-prompt muted">{call.promptPreview}</p>
+                                )}
+                              </li>
+                            ))}
+                          </ul>
+                        </div>
+                      )}
+                      {row.apiCalls.length > 0 && (
+                        <div className="chat-audit-block">
+                          <h4>Вызовы API</h4>
+                          <ul className="chat-audit-api" aria-label="Вызовы API">
+                            {row.apiCalls.map((line) => (
+                              <li key={line}><code>{line}</code></li>
+                            ))}
+                          </ul>
+                        </div>
+                      )}
+                      {row.steps.length > 0 && (
+                        <div className="chat-audit-block">
+                          <h4>Шаги</h4>
+                          <ol className="chat-audit-facts">
+                            {row.steps.map((step) => <li key={step}>{step}</li>)}
+                          </ol>
+                        </div>
+                      )}
+                      {row.facts.length > 0 && (
+                        <div className="chat-audit-block">
+                          <h4>Факты</h4>
+                          <ul className="chat-audit-facts" aria-label="Факты подтверждения">
+                            {row.facts.map((fact) => <li key={fact}>{fact}</li>)}
+                          </ul>
+                        </div>
+                      )}
+                      {row.meta && (
+                        <div className="chat-audit-block">
+                          <h4>meta JSON</h4>
+                          <pre className="chat-audit-json">{JSON.stringify(row.meta, null, 2)}</pre>
+                        </div>
+                      )}
+                      {!row.meta && !row.requestId && (
+                        <p className="muted">Технических деталей для этой записи нет.</p>
+                      )}
+                    </div>
                   )}
                 </li>
               );

@@ -22,7 +22,20 @@ export interface AiResponse {
   bankFailure?: { operation: string; statusCode: number };
   /** Real HTTP `/api/v1` calls made during this turn (when authToken wired). */
   bankHttpCalls?: BankHttpCall[];
+  /** LLM / router calls for audit accordion (no secrets, truncated prompts). */
+  llmCalls?: LlmCallAudit[];
 }
+
+export type LlmCallAudit = {
+  purpose: string;
+  provider: string;
+  model?: string;
+  endpoint?: string;
+  status?: number;
+  ms?: number;
+  promptPreview?: string;
+  toolCall?: string;
+};
 
 export type BankHttpCall = {
   method: string;

@@ -7,7 +7,7 @@ import { ApiError } from '../../errors.js';
 import { requireAuth } from '../../auth/jwt.js';
 import { writeAudit } from '../../audit.js';
 import { createAiProvider } from '../../ai/createProvider.js';
-import type { AiContext, AiMessage, AiResponse, BankHttpCall } from '../../ai/interface.js';
+import type { AiContext, AiMessage, AiResponse, BankHttpCall, LlmCallAudit } from '../../ai/interface.js';
 import { historyMessageLimit } from '../../ai/interface.js';
 import {
   bankActivityLabel,
@@ -56,24 +56,46 @@ function truncateAuditHash(hash: string | null | undefined): string | null {
   return `${hash.slice(0, 8)}…${hash.slice(-4)}`;
 }
 
+function auditLlmCalls(calls?: LlmCallAudit[]) {
+  return (calls ?? []).map((call) => ({
+    purpose: call.purpose,
+    provider: call.provider,
+    ...(call.model ? { model: call.model } : {}),
+    ...(call.endpoint ? { endpoint: call.endpoint } : {}),
+    ...(call.status != null ? { status: call.status } : {}),
+    ...(call.ms != null ? { ms: call.ms } : {}),
+    ...(call.promptPreview ? { promptPreview: call.promptPreview.slice(0, 500) } : {}),
+    ...(call.toolCall ? { toolCall: call.toolCall } : {}),
+  }));
+}
+
 function assistantAuditMeta(params: {
   intent?: string | null;
   runId?: string;
   stream?: boolean;
   via?: string;
   actionId?: string;
+  userText?: string;
+  durationMs?: number;
+  steps?: string[];
   bankHttpCalls?: BankHttpCall[];
+  llmCalls?: LlmCallAudit[];
   bankFailure?: AiResponse['bankFailure'];
   pending?: PendingConfirmation | null;
 }) {
   const pending = params.pending ?? null;
+  const steps = params.steps?.filter(Boolean).slice(0, 20);
   return {
     intent: params.intent ?? null,
     ...(params.runId !== undefined ? { runId: params.runId } : {}),
     ...(params.stream !== undefined ? { stream: params.stream } : {}),
     ...(params.via !== undefined ? { via: params.via } : {}),
     ...(params.actionId !== undefined ? { actionId: params.actionId } : {}),
+    ...(params.userText ? { userText: params.userText.slice(0, 500) } : {}),
+    ...(params.durationMs != null ? { durationMs: params.durationMs } : {}),
+    ...(steps?.length ? { steps } : {}),
     bankHttpCalls: auditBankHttpCalls(params.bankHttpCalls),
+    llmCalls: auditLlmCalls(params.llmCalls),
     ...(params.bankFailure ? { bankFailure: params.bankFailure } : {}),
     ...(pending
       ? {
@@ -698,7 +720,11 @@ export async function registerAgentRoutes(app: FastifyInstance) {
           intent: aiResp.intent,
           runId,
           stream,
+          userText: text,
+          durationMs: elapsed,
+          steps: aiResp.explainSteps,
           bankHttpCalls: aiResp.bankHttpCalls,
+          llmCalls: aiResp.llmCalls,
           bankFailure: aiResp.bankFailure,
           pending: pending ?? null,
         }),
@@ -1179,7 +1205,10 @@ export async function registerAgentRoutes(app: FastifyInstance) {
           intent: aiResp.intent,
           via: 'ui-action',
           actionId,
+          userText: echoText,
+          steps: aiResp.explainSteps,
           bankHttpCalls: aiResp.bankHttpCalls,
+          llmCalls: aiResp.llmCalls,
           bankFailure: aiResp.bankFailure,
         }),
       });

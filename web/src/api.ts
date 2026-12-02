@@ -280,13 +280,28 @@ export type AuditBankHttpCall = {
   requestId?: string;
 };
 
+export type AuditLlmCall = {
+  purpose?: string;
+  provider?: string;
+  model?: string;
+  endpoint?: string;
+  status?: number;
+  ms?: number;
+  promptPreview?: string;
+  toolCall?: string;
+};
+
 export type AuditEventMeta = {
   intent?: string | null;
   runId?: string;
   stream?: boolean;
   via?: string;
   actionId?: string;
+  userText?: string;
+  durationMs?: number;
+  steps?: string[];
   bankHttpCalls?: AuditBankHttpCall[];
+  llmCalls?: AuditLlmCall[];
   bankFailure?: { operation?: string; statusCode?: number };
   documentId?: number | string | null;
   documentVersion?: number | null;
@@ -297,6 +312,7 @@ export type AuditEventMeta = {
   statusId?: number | null;
   reason?: string;
   code?: string;
+  text?: string;
   [key: string]: unknown;
 };
 

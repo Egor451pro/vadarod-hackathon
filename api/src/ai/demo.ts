@@ -217,9 +217,18 @@ export class DemoAiProvider implements AiProvider {
     return this.httpCalls.run([], fn);
   }
 
-  private attachHttpCalls(response: AiResponse): AiResponse {
+  private attachHttpCalls(response: AiResponse, userMessage?: string): AiResponse {
     const bankHttpCalls = this.takeHttpCalls();
-    if (!bankHttpCalls?.length) return response;
+    const llmCalls = response.llmCalls?.length
+      ? response.llmCalls
+      : [{
+          purpose: 'route',
+          provider: 'demo',
+          promptPreview: userMessage?.slice(0, 500) || undefined,
+        }];
+
+    let next: AiResponse = { ...response, llmCalls };
+    if (!bankHttpCalls?.length) return next;
 
     const traceSteps = bankHttpCalls.map((call, index) => {
       const fallback = call.path.includes('/db_fallback/');
@@ -237,12 +246,12 @@ export class DemoAiProvider implements AiProvider {
       };
     });
 
-    const blocks = [...response.blocks];
+    const blocks = [...next.blocks];
     if (!blocks.some((block) => block.type === 'trace')) {
       blocks.unshift({ type: 'trace', title: 'Ход агента', steps: traceSteps });
     }
 
-    return { ...response, blocks, bankHttpCalls };
+    return { ...next, blocks, bankHttpCalls };
   }
 
   private scopedBank(ctx: AiContext, intent: Intent) {
@@ -429,16 +438,19 @@ export class DemoAiProvider implements AiProvider {
       blocks: severity === 'warning' || severity === 'critical' ? withWhyButton(blocks) : blocks,
       intent: 'proactive',
       explainSteps: steps,
-    });
+    }, 'proactive');
   }
 
   async respond(ctx: AiContext, userMessage: string, requestedIntent?: Intent): Promise<AiResponse> {
     if (!ctx.pendingAction && ctx.lastResult?.riskExplanation && asksAboutRisk(userMessage)) {
       const { riskExplanation, rehearsal } = ctx.lastResult;
-      return { text: riskExplanation, rehearsal, riskExplanation, blocks: [], intent: 'cashflow' };
+      return this.attachHttpCalls(
+        { text: riskExplanation, rehearsal, riskExplanation, blocks: [], intent: 'cashflow' },
+        userMessage,
+      );
     }
     if (!ctx.pendingAction && rehearsalEdit(userMessage, ctx.lastResult?.rehearsal, minskIsoDay(new Date()))) {
-      return this.handleCashflow(ctx, userMessage, []);
+      return this.attachHttpCalls(await this.handleCashflow(ctx, userMessage, []), userMessage);
     }
     const continuation = analyticalFollowup(userMessage, ctx.lastResult);
     if (continuation) userMessage = continuation.query;
@@ -456,7 +468,10 @@ export class DemoAiProvider implements AiProvider {
       intent === 'period_compare' ||
       intent === 'obligations_checklist';
     if (!continuation && !requestedIntent && !skipKnowledge && !bypassKnowledge && isKnowledgeQuestion(userMessage, ctx.history)) {
-      return explainFromReferences(getKnowledgeReferences(userMessage, ctx.history));
+      return this.attachHttpCalls(
+        explainFromReferences(getKnowledgeReferences(userMessage, ctx.history)),
+        userMessage,
+      );
     }
     const steps: string[] = [];
     const effectiveCtx = ctx;
@@ -536,10 +551,13 @@ export class DemoAiProvider implements AiProvider {
               response = this.handleClarify(userMessage, steps, effectiveCtx.history);
           }
         }
-        return this.attachHttpCalls(response);
+        return this.attachHttpCalls(response, userMessage);
       } catch (err) {
         if (err instanceof BankUpstreamError) {
-          return this.attachHttpCalls(await this.bankErrorResponse(err, bankIntent, userMessage, effectiveCtx));
+          return this.attachHttpCalls(
+            await this.bankErrorResponse(err, bankIntent, userMessage, effectiveCtx),
+            userMessage,
+          );
         }
 
         steps.push('Не удалось получить данные для ответа');
@@ -567,7 +585,7 @@ export class DemoAiProvider implements AiProvider {
           ],
           intent: 'error',
           explainSteps: steps,
-        });
+        }, userMessage);
       }
     }));
   }

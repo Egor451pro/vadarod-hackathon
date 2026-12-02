@@ -4462,6 +4462,10 @@ body:has(.sheet-ios) {
   font-weight: 700;
 }
 
+.chat-settings-modal.chat-audit {
+  max-width: 420px;
+}
+
 .chat-audit-hint {
   margin: 0;
   font-size: 12.5px;
@@ -4494,11 +4498,34 @@ body:has(.sheet-ios) {
 
 .chat-audit-events li {
   display: grid;
-  gap: 4px;
-  padding: 10px;
+  gap: 0;
+  padding: 0;
   border: 1px solid var(--border-subtle);
   border-radius: 12px;
   font-size: 13px;
+  overflow: hidden;
+}
+
+.chat-audit-events li.open {
+  border-color: color-mix(in srgb, var(--ink, #222) 28%, transparent);
+}
+
+.chat-audit-row {
+  display: grid;
+  gap: 4px;
+  width: 100%;
+  margin: 0;
+  padding: 10px;
+  border: 0;
+  background: transparent;
+  color: inherit;
+  font: inherit;
+  text-align: left;
+  cursor: pointer;
+}
+
+.chat-audit-row:hover {
+  background: color-mix(in srgb, var(--ink, #222) 4%, transparent);
 }
 
 .chat-audit-row-head {
@@ -4522,23 +4549,52 @@ body:has(.sheet-ios) {
   color: color-mix(in srgb, #c0392b 75%, var(--ink, #222));
 }
 
-.chat-audit-action-code {
-  font-size: 11.5px;
-  opacity: 0.8;
-  word-break: break-all;
-}
-
 .chat-audit-events time {
   font-size: 12px;
   opacity: 0.75;
 }
 
+.chat-audit-preview {
+  font-size: 12px;
+}
+
+.chat-audit-details {
+  display: grid;
+  gap: 10px;
+  padding: 0 10px 10px;
+  border-top: 1px solid var(--border-subtle);
+  background: color-mix(in srgb, var(--card, #fff) 92%, var(--ink, #222) 8%);
+}
+
+.chat-audit-tech-line {
+  margin: 8px 0 0;
+  font-size: 11.5px;
+  word-break: break-all;
+}
+
+.chat-audit-block {
+  display: grid;
+  gap: 4px;
+}
+
+.chat-audit-block h4 {
+  margin: 0;
+  font-size: 12px;
+  font-weight: 700;
+}
+
+.chat-audit-block p {
+  margin: 0;
+  font-size: 12.5px;
+  line-height: 1.35;
+}
+
 .chat-audit-api,
 .chat-audit-facts {
-  margin: 2px 0 0;
+  margin: 0;
   padding-left: 1.1rem;
   display: grid;
-  gap: 2px;
+  gap: 4px;
   font-size: 12px;
 }
 
@@ -4546,23 +4602,24 @@ body:has(.sheet-ios) {
   word-break: break-all;
 }
 
-.chat-audit-request {
-  margin: 0;
+.chat-audit-prompt {
+  margin: 2px 0 0;
   font-size: 12px;
+  line-height: 1.35;
+  white-space: pre-wrap;
 }
 
-.chat-audit-toggle {
-  justify-self: start;
-  margin-top: 2px;
-  padding: 0;
-  border: 0;
-  background: transparent;
-  color: inherit;
-  font: inherit;
-  font-size: 12px;
-  text-decoration: underline;
-  cursor: pointer;
-  opacity: 0.8;
+.chat-audit-json {
+  margin: 0;
+  max-height: 180px;
+  overflow: auto;
+  padding: 8px;
+  border-radius: 8px;
+  background: color-mix(in srgb, var(--ink, #222) 6%, transparent);
+  font-size: 11px;
+  line-height: 1.35;
+  white-space: pre-wrap;
+  word-break: break-word;
 }
 
 .chat-audit-error {
