@@ -134,4 +134,9 @@ test('previews cumulative audio and only finalizes the completed recording', asy
   now += 16_000;
   tick();
   assert.equal(paths.length, requestsBeforeSilence, 'silence is not sent to Whisper');
+
+  await voice.startListening();
+  recorder!.chunk(audio);
+  voice.stop();
+  assert.equal(paths.length, requestsBeforeSilence, 'manually stopping before speech does not submit silence');
 });

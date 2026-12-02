@@ -1508,7 +1508,11 @@ export class DemoAiProvider implements AiProvider {
     const today = minskIsoDay(new Date());
     const previous = ctx.lastResult?.intent === 'forecast' ? ctx.lastResult : undefined;
     const monthly = monthlyExpense(query, previous?.monthlyExpense) ?? (followup ? previous?.monthlyExpense : undefined);
-    const monthlyStart = monthly ? monthlyExpenseStart(query, today) ?? (followup ? previous?.monthlyStart : undefined) ?? today : undefined;
+    const requestedStart = monthly ? monthlyExpenseStart(query, today) : undefined;
+    if (requestedStart === null) {
+      return { text: 'Укажите действительную дату начала ежемесячных платежей.', blocks: [], intent: 'clarify' };
+    }
+    const monthlyStart = monthly ? requestedStart ?? (followup ? previous?.monthlyStart : undefined) ?? today : undefined;
     const { horizonDays, includeInflows } = runwayOptions(query + (monthly !== undefined && previous?.includeInflows ? ' с учётом поступлений' : ''), today, monthly !== undefined ? previous?.horizonDays ?? 30 : 30);
     const end = addDays(today, horizonDays - 1);
     const bank = this.source();

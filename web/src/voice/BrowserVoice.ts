@@ -231,6 +231,10 @@ export class BrowserVoice {
       if (this.stream === stream) this.stream = null;
       this.setListening(false);
       this.transcription?.abort();
+      if (!heardReply) {
+        this.transcriptHandlers.forEach(handler => handler("", { final: true }));
+        return;
+      }
       const blob = snapshot();
       if (blob.size < MIN_AUDIO_BYTES) {
         this.errorHandlers.forEach((handler) => handler("Говорите чуть дольше — запись слишком короткая."));

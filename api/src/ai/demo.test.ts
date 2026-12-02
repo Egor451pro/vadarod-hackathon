@@ -388,6 +388,12 @@ test('forecast respects horizon, currency, receipts and conversational refinemen
   assert.equal(stopped.monthlyExpense, 0);
   const delayed = await provider.respond(recurringContext, 'Каждый месяц плачу 4000, но только с января');
   assert.match(delayed.text, /За 90 дней: 2 × 4000,00 BYN/);
+  const dateFirst = await provider.respond(recurringContext, 'С 15 января ежемесячно плачу 4000');
+  assert.equal(dateFirst.monthlyExpense, 4000);
+  assert.equal(dateFirst.monthlyStart, '2027-01-15');
+  const impossibleDate = await provider.respond(recurringContext, 'С 31 февраля ежемесячно плачу 4000');
+  assert.match(impossibleDate.text, /дату/u);
+  assert.equal(impossibleDate.blocks.length, 0);
   for (const [query, days, balance] of [
     ['Прогноз на 14 дней', 14, '700.00'], ['а на неделю?', 7, '1000.00'], ['а с учётом поступлений?', 14, '900.00'],
   ] as const) {
