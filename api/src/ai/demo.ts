@@ -184,7 +184,7 @@ export class DemoAiProvider implements AiProvider {
       baseUrl: config.BANK_BASE_URL ?? defaultBankBaseUrl(bankPort),
       getToken: () => ctx.authToken!,
       getDemoBankError: () => (faults.api500 ? '500' : undefined),
-      scheduledFallback: this.bank,
+      // Battle path: schedule only via HTTP (no Drizzle fallback).
       onCall: (meta) => {
         this.httpCalls.getStore()?.push(meta);
         ctx.onBankCall?.(meta);

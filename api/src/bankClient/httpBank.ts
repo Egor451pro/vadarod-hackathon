@@ -155,6 +155,42 @@ export class HttpBankClient {
       { body: {} },
     );
   }
+
+  async signDocument(
+    clientId: number,
+    documentId: number,
+    body: { confirmed: true; otp: string; signType?: string },
+  ): Promise<{ id: number; status: string; statusId: number }> {
+    return this.request(
+      'POST',
+      `/api/v1/clients/${clientId}/documents/${documentId}/sign`,
+      {
+        body: {
+          signType: body.signType ?? 'OTP_SMS',
+          otp: body.otp,
+          confirmed: true,
+        },
+        idempotencyKey: randomUUID(),
+      },
+    );
+  }
+
+  async getDocument(clientId: number, documentId: number): Promise<{
+    id: number;
+    status: { id: number; name: string; statusColor: string; iconName: string };
+    attributes: Array<{ enumName: string; value: string }>;
+    docType: string;
+  } | null> {
+    const rows = await this.request<Array<{
+      id: number;
+      docType: string;
+      attributes: Array<{ enumName: string; value: string }> | null;
+      status: { id: number; name: string; statusColor: string; iconName: string };
+    }>>('GET', `/api/v1/clients/${clientId}/documents`, {
+      query: { limit: 200, sort: 'id_desc' },
+    });
+    return rows.find((doc) => doc.id === documentId) ?? null;
+  }
 }
 
 /**
@@ -255,7 +291,7 @@ export function createHttpBankDataSource(
     },
 
     async getScheduledPayments(clientId) {
-      try {
+      if (!fallback) {
         const rows = await client.request<Array<{
           date: string; amount: string; counterpartyName: string; account: string; purpose: string;
         }>>('GET', `/api/v1/clients/${clientId}/scheduled-payments`);
@@ -266,23 +302,22 @@ export function createHttpBankDataSource(
           account: row.account,
           purpose: row.purpose,
         }));
-      } catch (err) {
-        if (!fallback) throw err;
-        const started = Date.now();
-        const rows = await fallback.getScheduledPayments(clientId);
-        opts.onCall?.({
-          method: 'GET',
-          path: '/db_fallback/scheduled_payments',
-          requestId: 'db_fallback',
-          status: 200,
-          ms: Date.now() - started,
-        });
-        return rows;
       }
+      // Explicit test/inject fallback only (not battle path).
+      const started = Date.now();
+      const rows = await fallback.getScheduledPayments(clientId);
+      opts.onCall?.({
+        method: 'GET',
+        path: '/db_fallback/scheduled_payments',
+        requestId: 'db_fallback',
+        status: 200,
+        ms: Date.now() - started,
+      });
+      return rows;
     },
 
     async getScheduledInflows(clientId) {
-      try {
+      if (!fallback) {
         const rows = await client.request<Array<{
           date: string; amount: string; counterpartyName: string; account: string; purpose: string;
         }>>('GET', `/api/v1/clients/${clientId}/scheduled-inflows`);
@@ -293,19 +328,17 @@ export function createHttpBankDataSource(
           account: row.account,
           purpose: row.purpose,
         }));
-      } catch (err) {
-        if (!fallback) throw err;
-        const started = Date.now();
-        const rows = await fallback.getScheduledInflows(clientId);
-        opts.onCall?.({
-          method: 'GET',
-          path: '/db_fallback/scheduled_inflows',
-          requestId: 'db_fallback',
-          status: 200,
-          ms: Date.now() - started,
-        });
-        return rows;
       }
+      const started = Date.now();
+      const rows = await fallback.getScheduledInflows(clientId);
+      opts.onCall?.({
+        method: 'GET',
+        path: '/db_fallback/scheduled_inflows',
+        requestId: 'db_fallback',
+        status: 200,
+        ms: Date.now() - started,
+      });
+      return rows;
     },
   };
 

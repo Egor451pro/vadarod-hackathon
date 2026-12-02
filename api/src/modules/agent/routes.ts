@@ -23,7 +23,9 @@ import { config } from '../../config.js';
 import { isActionRecall, summarizeActions } from '../../ai/actionMemory.js';
 import { extractDemoBankFault } from '../../ai/nlu.js';
 import { createHash } from 'node:crypto';
-import { assertDemoOtp, rejectSignableDocument, signDocumentToAccepted } from '../bank/sign.js';
+import { assertDemoOtp, rejectSignableDocument } from '../bank/sign.js';
+import { HttpBankClient, defaultBankBaseUrl } from '../../bankClient/httpBank.js';
+import { BankUpstreamError } from '../../ai/bankData.js';
 import {
   createPendingConfirmation,
   evaluatePendingConfirmation,
@@ -780,15 +782,64 @@ export async function registerAgentRoutes(app: FastifyInstance) {
         throw error;
       }
 
-      const signed = await signDocumentToAccepted({
-        documentId: pendingDocumentId,
-        clientId: request.clientId,
+      const token = bearerToken(request);
+      if (!token) {
+        throw new ApiError('UNAUTHORIZED', 'Для подписания нужен JWT');
+      }
+      const bankPort = config.SERVICE_MODE === 'agent' ? config.BANK_PORT : config.PORT;
+      const bank = new HttpBankClient({
+        baseUrl: config.BANK_BASE_URL ?? defaultBankBaseUrl(bankPort),
+        getToken: () => token,
       });
-      if (!signed) {
-        throw new ApiError(
-          'DOCUMENT_WRONG_STATUS',
-          'Документ больше нельзя подписать (отменён или уже обработан)',
-        );
+
+      let signedDoc: {
+        id: number;
+        docType: string;
+        attributes: Array<{ enumName: string; value: string }>;
+        status: { id: number; name: string; statusColor: string; iconName: string };
+      };
+      try {
+        const signed = await bank.signDocument(request.clientId, pendingDocumentId, {
+          confirmed: true,
+          otp: code,
+        });
+        const fetched = await bank.getDocument(request.clientId, pendingDocumentId);
+        signedDoc = {
+          id: signed.id,
+          docType: fetched?.docType ?? 'PAYDOCBY',
+          attributes: fetched?.attributes ?? [],
+          status: fetched?.status ?? {
+            id: signed.statusId,
+            name: signed.status,
+            statusColor: '#2196F3',
+            iconName: 'Received',
+          },
+        };
+      } catch (error) {
+        // Reconcile: sign response lost but bank already accepted (17020/17041).
+        const fetched = await bank.getDocument(request.clientId, pendingDocumentId).catch(() => null);
+        if (fetched && (fetched.status.id === 17020 || fetched.status.id === 17041)) {
+          signedDoc = {
+            id: fetched.id,
+            docType: fetched.docType,
+            attributes: fetched.attributes ?? [],
+            status: fetched.status,
+          };
+          await writeAudit({
+            clientId: request.clientId,
+            action: 'agent.otp',
+            objectType: 'document',
+            objectId: String(pendingDocumentId),
+            result: 'ok',
+            requestId: request.id,
+            meta: { reconcile: true, statusId: fetched.status.id },
+          });
+        } else {
+          const message = error instanceof BankUpstreamError
+            ? error.message
+            : error instanceof Error ? error.message : 'Подписание через банк не удалось';
+          throw new ApiError('UPSTREAM_ERROR', message);
+        }
       }
 
       await db.update(agentSessions).set({
@@ -800,11 +851,17 @@ export async function registerAgentRoutes(app: FastifyInstance) {
           steps: [
             'Пользователь подтвердил платёж',
             'Проверен одноразовый код',
+            `POST /api/v1/clients/${request.clientId}/documents/${pendingDocumentId}/sign`,
             `Банк принял платёж №${pendingDocumentId} в обработку.`,
           ],
-          facts: [`Платёж №${pendingDocumentId} подтверждён одноразовым кодом и передан в банк.`],
+          facts: [
+            {
+              text: `Платёж №${pendingDocumentId} подтверждён OTP и передан в банк.`,
+              ref: `POST /api/v1/clients/${request.clientId}/documents/${pendingDocumentId}/sign`,
+            },
+          ],
           assumptions: config.DEMO_MODE
-            ? ['В демо-контуре обработка платежа имитируется.']
+            ? ['В демо-контуре обработка платежа имитируется ABS-воркером.']
             : [],
         } as unknown,
       }).where(eq(agentSessions.id, id));
@@ -817,15 +874,10 @@ export async function registerAgentRoutes(app: FastifyInstance) {
           {
             type: 'document',
             document: {
-              id: signed.id,
-              docType: 'PAYDOCBY',
-              attributes: signed.attributes,
-              status: {
-                id: 17020,
-                name: 'Принят банком',
-                statusColor: '#2196F3',
-                iconName: 'Received',
-              },
+              id: signedDoc.id,
+              docType: signedDoc.docType,
+              attributes: signedDoc.attributes,
+              status: signedDoc.status,
             },
           },
         ] as AgentUiBlock[],

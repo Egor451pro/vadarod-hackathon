@@ -52,8 +52,17 @@ function mockBankFetch(opts: {
         bic: 'BPSBBY2X',
       }]);
     }
-    if (url.pathname.includes('/clients/') && !url.pathname.includes('/documents') && method === 'GET') {
-      return json({ id: 1, name: 'Клиент', unp: '791006979', accounts: [VALID_IBAN] });
+    if (url.pathname.includes('/scheduled-payments')) {
+      return json([{
+        date: '2099-01-15',
+        amount: '100.00',
+        counterpartyName: 'ООО Альфа',
+        account: VALID_IBAN,
+        purpose: 'Аренда',
+      }]);
+    }
+    if (url.pathname.includes('/scheduled-inflows')) {
+      return json([]);
     }
     if (url.pathname.includes('/balance')) {
       return json({
@@ -66,17 +75,8 @@ function mockBankFetch(opts: {
         reserved: '0.00',
       });
     }
-    if (url.pathname.includes('/scheduled-payments')) {
-      return json([{
-        date: '2099-01-15',
-        amount: '100.00',
-        counterpartyName: 'ООО Альфа',
-        account: VALID_IBAN,
-        purpose: 'Аренда',
-      }]);
-    }
-    if (url.pathname.includes('/scheduled-inflows')) {
-      return json([]);
+    if (url.pathname.includes('/clients/') && !url.pathname.includes('/documents') && method === 'GET') {
+      return json({ id: 1, name: 'Клиент', unp: '791006979', accounts: [VALID_IBAN] });
     }
     if (method === 'POST' && url.pathname.endsWith('/documents')) {
       return json({ id: 99 }, 201);
