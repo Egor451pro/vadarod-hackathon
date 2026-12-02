@@ -73,6 +73,12 @@ export function monthlyExpense(text: string, previous?: number): number | undefi
 
 export function analyticalFollowup(text: string, last: AiContext['lastResult']): { intent: Intent; query: string } | undefined {
   if (last?.intent === 'forecast' && monthlyExpense(text, last.monthlyExpense) !== undefined) return { intent: 'forecast', query: text };
+  if (last?.intent === 'forecast' && (last.monthlyExpense ?? 0) > 0) {
+    const dateOnly = text.trim().replace(/^(?:а если|тогда|лучше|поправка)[,\s]+/iu, '').replace(/[.!?]+$/u, '').trim();
+    if (monthlyStartPattern.exec(dateOnly)?.[0] === dateOnly) {
+      return { intent: 'forecast', query: dateOnly };
+    }
+  }
   if (last?.intent === 'cashflow' && /^\s*[\d.,]+(?:\s*(?:byn|рублей|рубля|рубль))?[?!.]?\s*$/iu.test(text)) {
     return { intent: 'cashflow', query: 'а если ' + text.trim() };
   }

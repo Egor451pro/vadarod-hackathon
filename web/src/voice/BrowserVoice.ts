@@ -294,7 +294,8 @@ export class BrowserVoice {
     this.transcription = controller;
     const isCurrent = () => !controller.signal.aborted && listenGen === this.listenGeneration;
     try {
-      const response = await fetch(final ? "/voice/transcribe?final=true" : "/voice/transcribe", {
+      const path = final ? "/voice/transcribe?final=true" : "/voice/transcribe";
+      const options: RequestInit = {
         method: "POST",
         headers: {
           authorization: `Bearer ${this.token}`,
@@ -302,7 +303,12 @@ export class BrowserVoice {
         },
         body: audio,
         signal: controller.signal,
-      });
+      };
+      let response = await fetch(path, options);
+      if (final && isCurrent() && [502, 503, 504].includes(response.status)) {
+        void response.body?.cancel().catch(() => undefined);
+        response = await fetch(path, options);
+      }
       if (!response.ok) throw new Error();
       const data: { text: string } = await response.json();
       const text = normalizeTranscript(data.text ?? "");

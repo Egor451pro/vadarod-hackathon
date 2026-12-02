@@ -102,12 +102,15 @@ test('previews cumulative audio and only finalizes the completed recording', asy
   now += 1000;
   tick();
   assert.equal(recorder!.state, 'recording');
-
   now += 1000;
   tick();
-  responses.at(-1)!(Response.json({ text: 'second turn' }));
+  const beforeRetry = paths.length;
+  responses.at(-1)!(new Response(null, { status: 502 }));
   await flush();
-  assert.deepEqual(transcripts.at(-1), ['second turn', true]);
+  assert.equal(paths.length, beforeRetry + 1, 'a transient gateway error retries the final recording');
+  responses.at(-1)!(Response.json({ text: 'retry transcript' }));
+  await flush();
+  assert.deepEqual(transcripts.at(-1), ['retry transcript', true]);
 
   await voice.startListening();
   now += 14_500;
