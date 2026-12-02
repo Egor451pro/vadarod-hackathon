@@ -98,7 +98,7 @@ const drizzleStub = {
   getScheduledInflows: async () => [],
 };
 
-test('gate M01: repeat payment uses real HTTP /api/v1 chain with trace refs', async () => {
+test('gate M01: repeat payment uses real HTTP /api/v1 chain with readable steps and technical logs', async () => {
   const calls: string[] = [];
   const previous = globalThis.fetch;
   globalThis.fetch = mockBankFetch({ onCalls: (c) => calls.push(c) });
@@ -113,7 +113,9 @@ test('gate M01: repeat payment uses real HTTP /api/v1 chain with trace refs', as
     assert.ok(calls.some((c) => c.startsWith('POST /api/v1/clients/1/documents')));
     assert.ok(calls.some((c) => c.startsWith('PATCH /api/v1/clients/1/documents/')));
     const trace = result.blocks.find((b) => b.type === 'trace');
-    assert.ok(trace && trace.type === 'trace' && trace.steps.some((s) => s.ref?.includes('/api/v1/')));
+    assert.ok(trace && trace.type === 'trace' && trace.steps.some((s) => s.title === 'Создание черновика платежа'));
+    assert.doesNotMatch(JSON.stringify(result.blocks), /HTTP [0-9]{3}|\/api\/v1/u);
+    assert.ok(result.bankHttpCalls?.some((call) => call.path.includes('/api/v1/')));
   } finally {
     globalThis.fetch = previous;
   }

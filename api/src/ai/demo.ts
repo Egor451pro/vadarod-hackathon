@@ -58,6 +58,23 @@ type CounterpartySelection =
   | { kind: 'repeat'; sourceId: number; account?: string }
   | { kind: 'new'; amount: number; purpose?: string; account: string; recipientHint?: string };
 
+function paymentDraftExplanation(
+  requisites: Record<string, string>,
+  steps: string[],
+  sourceId?: number,
+): AgentUiBlock {
+  return {
+    type: 'explain',
+    steps,
+    facts: [
+      ...(sourceId ? [`Исходная операция №${sourceId} найдена в истории платежей.`] : []),
+      `Получатель платежа — ${requisites['Получатель']}.`,
+      `Сумма в черновике — ${requisites['Сумма']}.`,
+    ],
+    assumptions: [],
+  };
+}
+
 function getAttr(attrs: BankDocumentAttr[], key: string): string {
   return attrs.find((a) => a.enumName === key)?.value ?? '';
 }
@@ -187,42 +204,16 @@ export class DemoAiProvider implements AiProvider {
     if (!bankHttpCalls?.length) return response;
 
     const traceSteps = bankHttpCalls.map((call, index) => ({
-      id: call.requestId || `http-${index}`,
+      id: `bank-step-${index}`,
       kind: 'api' as const,
       title: bankActivityLabel(call.method, call.path),
       summary: bankActivityResult(call.status),
       status: call.status < 200 || call.status >= 300 ? 'error' as const : 'done' as const,
-      ref: `${call.method} ${call.path}`,
-      requestId: call.requestId,
-      ms: call.ms,
-    }));
-    const refFacts = bankHttpCalls.map((call) => ({
-      text: `${bankActivityLabel(call.method, call.path)} — ${bankActivityResult(call.status)}`,
-      ref: `${call.method} ${call.path}`,
-      requestId: call.requestId,
     }));
 
     const blocks = [...response.blocks];
     if (!blocks.some((block) => block.type === 'trace')) {
       blocks.unshift({ type: 'trace', title: 'Ход агента', steps: traceSteps });
-    }
-    const explainIdx = blocks.findIndex((block) => block.type === 'explain');
-    if (explainIdx >= 0) {
-      const explain = blocks[explainIdx]!;
-      if (explain.type === 'explain') {
-        blocks[explainIdx] = {
-          ...explain,
-          facts: [...refFacts, ...explain.facts],
-        };
-      }
-    } else {
-      const calculation = response.blocks.find(block => block.type === 'forecast' || block.type === 'runway');
-      blocks.push({
-        type: 'explain',
-        steps: response.explainSteps ?? [],
-        facts: [...(calculation?.facts ?? []), ...refFacts],
-        assumptions: calculation?.assumptions ?? [],
-      });
     }
 
     return { ...response, blocks, bankHttpCalls };
@@ -1194,7 +1185,7 @@ export class DemoAiProvider implements AiProvider {
     const created = await this.callBank(ctx, 'POST /api/v1/clients/{id}/documents', () =>
       this.source().createPaymentDraft({ clientId: ctx.clientId, attributes: attrs }),
     );
-    steps.push(`Создан черновик документа #${created.id} (статус 17010)`);
+    steps.push(`Создан черновик платежа №${created.id}.`);
 
     const requisites: Record<string, string> = {
       'Документ': String(created.id),
@@ -1230,6 +1221,7 @@ export class DemoAiProvider implements AiProvider {
             { id: 'cancel', label: 'Отмена', style: 'danger', action: { type: 'cancel' } },
           ],
         },
+        paymentDraftExplanation(requisites, steps),
       ],
       pendingAction: `create:${created.id}`,
       pendingDocumentId: created.id,
@@ -1289,7 +1281,7 @@ export class DemoAiProvider implements AiProvider {
         source = rows.find((d) =>
           matchesCounterparty(getAttr(d.attributes, 'COMMON_COLUMNS_CONTRAGENT'), hint),
         );
-        if (source) steps.push(`Найден платёж по контрагенту «${hint}»: doc #${source.id}`);
+        if (source) steps.push(`В истории найден платёж №${source.id} получателю «${hint}».`);
       } else {
         source = rows[0];
       }
@@ -1469,7 +1461,7 @@ export class DemoAiProvider implements AiProvider {
     const created = await this.callBank(ctx, 'POST /api/v1/clients/{id}/documents', () =>
       this.source().createPaymentDraft({ clientId: ctx.clientId, attributes: draftAttrs }),
     );
-    steps.push(`Создан черновик документа #${created.id} (статус 17010)`);
+    steps.push(`Создан черновик платежа №${created.id}.`);
 
     const requisites: Record<string, string> = {
       'Документ': String(created.id),
@@ -1483,7 +1475,7 @@ export class DemoAiProvider implements AiProvider {
       'Назначение платежа': get('PAYMENT_PURPOSE'),
     };
 
-    steps.push(`Платёж-источник: doc #${source.id}, контрагент: ${get('COMMON_COLUMNS_CONTRAGENT')}`);
+    steps.push(`Черновик подготовлен по операции №${source.id} в пользу ${get('COMMON_COLUMNS_CONTRAGENT')}.`);
 
     const sourceDate = getAttr(attrs, 'COMMON_COLUMNS_DOC_DATE') || undefined;
     const formatMoney = (value: string) => formatByn(value);
@@ -1562,6 +1554,7 @@ export class DemoAiProvider implements AiProvider {
             { id: 'cancel', label: 'Отмена', style: 'danger', action: { type: 'cancel' } },
           ],
         },
+        paymentDraftExplanation(requisites, steps, source.id),
       ],
       pendingAction: `repeat:${source.id}`,
       pendingDocumentId: created.id,
@@ -1801,6 +1794,19 @@ export class DemoAiProvider implements AiProvider {
               : calendar.days,
         },
         {
+          type: 'explain',
+          steps,
+          facts: [
+            `Текущий остаток на счетах в BYN — ${formatByn(openingBalance)}.`,
+            ...riskDay?.events.filter((event) => event.type !== 'rehearsal').map((event) =>
+              `${event.type === 'inflow' ? 'Ожидаемое поступление' : 'Запланированный платёж'}: ${event.title} — ${formatByn(event.amount)}.`
+            ) ?? [],
+          ],
+          assumptions: rehearsal
+            ? [`В прогноз добавлен гипотетический платёж на ${formatMinskDate(new Date(rehearsal.date + 'T12:00:00Z'))} в размере ${formatByn(rehearsal.amount)}.`]
+            : ['Ожидаемые поступления и платежи учтены по плану.'],
+        },
+        {
           type: 'rehearsal_controls',
           title: 'Репетиция платежа',
           amount: String(rehearsal?.amount ?? 3000),
@@ -1850,8 +1856,8 @@ export class DemoAiProvider implements AiProvider {
         blocks: withWhyButton([{
           type: 'explain',
           steps,
-          facts: ['Просмотрены документы клиента через /api/v1'],
-          assumptions: ['«Где деньги» смотрит статусы 0/17010/17015/17020/17041/17060'],
+          facts: ['В истории нет платежей, подходящих под условия поиска.'],
+          assumptions: ['Резерв отмечается для платежей, которые готовы к подписанию, ждут подписи или приняты банком.'],
         }]),
         intent: 'where_money',
         explainSteps: steps,
@@ -1947,7 +1953,7 @@ export class DemoAiProvider implements AiProvider {
               ? 'Уточните получателя и сумму или выберите действие ниже — могу также показать баланс и операции.'
               : 'Уточните запрос. Могу показать баланс, расходы, операции, прогноз или подготовить платёж (укажите получателя и сумму).';
     steps.push(last
-      ? `Короткое уточнение в контексте последнего запроса (${last})`
+      ? 'Запрос уточнён с учётом предыдущего ответа.'
       : 'Не удалось определить однозначный запрос — предложено уточнение');
     return {
       text,

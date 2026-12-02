@@ -140,6 +140,14 @@ function lastExplainFromAi(aiResp: {
   const forecast = aiResp.blocks.find((block) => block.type === 'forecast' || block.type === 'runway');
   const explanation = aiResp.blocks.find((block) => block.type === 'explain');
   const trace = aiResp.blocks.find((block) => block.type === 'trace');
+  const balance = aiResp.blocks.find((block) => block.type === 'balance');
+  const operations = aiResp.blocks.find((block) => block.type === 'operations');
+  const accountFacts = balance?.accounts.map(({ accountNumber, balance, currency }) =>
+    `Остаток на счёте ••${accountNumber.slice(-4)} — ${balance} ${currency.alphaCode}.`
+  );
+  const operationFacts = operations?.items.slice(0, 3).map(({ id, counterparty, amount }) =>
+    `В истории найдена операция №${id}${counterparty ? ` в пользу ${counterparty}` : ''}${amount ? ` на ${amount} BYN` : ''}.`
+  );
   return {
     horizonDays: forecast?.horizonDays,
     monthlyExpense: aiResp.monthlyExpense,
@@ -150,7 +158,7 @@ function lastExplainFromAi(aiResp: {
     steps: aiResp.explainSteps ?? [],
     intent: aiResp.intent ?? null,
     text: aiResp.text,
-    facts: explanation?.facts ?? forecast?.facts,
+    facts: explanation?.facts ?? forecast?.facts ?? accountFacts ?? operationFacts,
     assumptions: explanation?.assumptions ?? forecast?.assumptions,
     traceSteps: trace?.steps,
   };
@@ -659,13 +667,12 @@ export async function registerAgentRoutes(app: FastifyInstance) {
         lastExplain: {
           steps: [
             'Пользователь подтвердил платёж',
-            'Введён корректный OTP',
-            `Документ #${pendingDocumentId} переведён в «Принят банком»`,
-            'Оператор переведёт в «Исполнен» через ~5 секунд',
+            'Проверен одноразовый код',
+            `Банк принял платёж №${pendingDocumentId} в обработку.`,
           ],
-          facts: [`documentId=${pendingDocumentId}`, 'signType=OTP_SMS'],
+          facts: [`Платёж №${pendingDocumentId} подтверждён одноразовым кодом и передан в банк.`],
           assumptions: config.DEMO_MODE
-            ? ['DEMO_MODE: OTP фиксированный 000000']
+            ? ['В демо-контуре обработка платежа имитируется.']
             : [],
         } as unknown,
       }).where(eq(agentSessions.id, id));

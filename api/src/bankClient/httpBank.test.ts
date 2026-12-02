@@ -213,8 +213,9 @@ test('DemoAiProvider with authToken uses HTTP bank for repeat payment draft', as
     const explain = result.blocks.find((block) => block.type === 'explain');
     assert.ok(explain && explain.type === 'explain');
     assert.ok(explain.facts.some((fact) =>
-      typeof fact !== 'string' && Boolean(fact.ref?.includes('/api/v1/')),
+      typeof fact === 'string' && fact.startsWith('Сумма в черновике'),
     ));
+    assert.doesNotMatch(JSON.stringify(explain), /\/api\/v1|requestId|HTTP [0-9]{3}/u);
   } finally {
     globalThis.fetch = previous;
   }

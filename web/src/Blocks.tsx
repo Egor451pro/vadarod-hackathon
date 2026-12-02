@@ -214,18 +214,20 @@ export function Blocks({
         ) : null;
       case "trace":
         return <TraceBlock key={key} title={block.title} steps={block.steps} />;
-      case "explain":
+      case "explain": {
+        const steps = block.steps.map(friendlyStep).filter((step) => !isTechnicalExplanation(step));
         return (
           <section className="block" key={key}>
             <h3>Почему такой результат</h3>
-            {block.steps.length > 0 && (
+            {steps.length > 0 && (
               <ol className="chat-steps" aria-label="Шаги агента">
-                {block.steps.map((step, i) => <li key={i}>{friendlyStep(step)}</li>)}
+                {steps.map((step, i) => <li key={i}>{step}</li>)}
               </ol>
             )}
             <ExplanationDetails facts={block.facts} assumptions={block.assumptions} />
           </section>
         );
+      }
       case "counterparties": {
         const { selectionId } = block;
         const showChoices = selectionId && selectionId === activeRecipientSelection;
@@ -433,22 +435,23 @@ function buttonStyleClass(style: AgentUiButton["style"]) {
 }
 
 function factText(fact: string | { text: string; ref?: string; requestId?: string }) {
-  const text = typeof fact === "string" ? fact : fact.text;
-  const call = parseBankActivity(text);
-  return call ? `${call.label} — ${bankActivityResult(call.status ?? 0)}` : text;
+  return typeof fact === "string" ? fact : fact.text;
 }
 
 function parseBankActivity(text: string) {
-  const match = /^(GET|POST|PATCH|PUT|DELETE)\s+(\/\S+)(?:\s*→\s*(\d+))?/.exec(text);
-  if (!match) return;
-  return { label: bankActivityLabel(match[1]!, match[2]!), status: match[3] ? Number(match[3]) : undefined };
+  const match = /^(GET|POST|PATCH|PUT|DELETE)\s+(\/\S+)/.exec(text);
+  return match ? bankActivityLabel(match[1]!, match[2]!) : undefined;
 }
 
 function friendlyStep(text: string) {
   if (text === "Проактивный осмотр сессии") return "Проверил остатки и ближайшие платежи";
   if (text === "Детект: крупный scheduled payment") return "Нашёл крупный запланированный платёж";
   if (text === "Детект: ближайший scheduled payment") return "Нашёл ближайший запланированный платёж";
-  return parseBankActivity(text)?.label ?? text;
+  return parseBankActivity(text) ?? text;
+}
+
+function isTechnicalExplanation(text: string) {
+  return /\b(?:GET|POST|PUT|PATCH|DELETE)\s+\/|\bHTTP\s+\d{3}|\/api\/v\d+|\bdocumentId=|\bsignType=|смотрит статусы \d|\bdoc #|статус 17010|\bDEMO_MODE\b/u.test(text);
 }
 
 function ExplanationDetails({
@@ -458,23 +461,19 @@ function ExplanationDetails({
   facts: Array<string | { text: string; ref?: string; requestId?: string }>;
   assumptions: string[];
 }) {
+  const visibleFacts = facts.map(factText).filter((fact) => !isTechnicalExplanation(fact));
+  const visibleAssumptions = assumptions.filter((item) => !isTechnicalExplanation(item));
   return (
     <div className="explain-groups">
       <div className="explain-group">
         <strong>Факты</strong>
-        {facts.length ? (
-          <ul>
-            {facts.map((item, index) => (
-              <li key={index}>
-                <span>{factText(item)}</span>
-              </li>
-            ))}
-          </ul>
+        {visibleFacts.length ? (
+          <ul>{visibleFacts.map((fact, index) => <li key={index}>{fact}</li>)}</ul>
         ) : <p className="muted">Нет данных.</p>}
       </div>
       <div className="explain-group">
         <strong>Допущения</strong>
-        {assumptions.length ? <ul>{assumptions.map((item, index) => <li key={index}>{item}</li>)}</ul> : <p className="muted">Нет допущений.</p>}
+        {visibleAssumptions.length ? <ul>{visibleAssumptions.map((item, index) => <li key={index}>{item}</li>)}</ul> : <p className="muted">Нет допущений.</p>}
       </div>
     </div>
   );
@@ -487,29 +486,31 @@ function TraceBlock({
   title?: string;
   steps: Array<{
     id: string;
-    kind: string;
     title: string;
     summary: string;
     status: string;
-    ref?: string;
-    requestId?: string;
-    ms?: number;
   }>;
 }) {
+  const visibleSteps = steps.map((step) => ({
+    ...step,
+    title: friendlyStep(step.title),
+    summary: /^HTTP \d+$/.test(step.summary) ? bankActivityResult(Number(step.summary.slice(5))) : step.summary,
+  })).filter((step) => !isTechnicalExplanation(step.title) && !isTechnicalExplanation(step.summary));
+  if (!visibleSteps.length) return null;
   return (
-    <details className="block agent-trace" open={steps.length <= 6}>
+    <details className="block agent-trace" open={visibleSteps.length <= 6}>
       <summary className="agent-trace-summary">
         <strong>{title ?? "Ход агента"}</strong>
-        <span className="muted">{steps.length} шаг{steps.length === 1 ? "" : steps.length < 5 ? "а" : "ов"}</span>
+        <span className="muted">{visibleSteps.length} шаг{visibleSteps.length === 1 ? "" : visibleSteps.length < 5 ? "а" : "ов"}</span>
       </summary>
-      <ol className="agent-trace-list" aria-label="Шаги агента">
-        {steps.map((step) => (
+      <ol className="agent-trace-list" aria-label="Ход агента">
+        {visibleSteps.map((step) => (
           <li key={step.id} data-status={step.status}>
             <div className="agent-trace-row">
-              <span className="agent-trace-title">{friendlyStep(step.title)}</span>
+              <span className="agent-trace-title">{step.title}</span>
             </div>
             <div className="agent-trace-meta muted">
-              <span>{/^HTTP \d+$/.test(step.summary) ? bankActivityResult(Number(step.summary.slice(5))) : step.summary}</span>
+              <span>{step.summary}</span>
             </div>
           </li>
         ))}
