@@ -95,16 +95,6 @@ function confirmFacts(meta?: AuditEventMeta | null) {
   return facts;
 }
 
-function previewHint(meta?: AuditEventMeta | null) {
-  const apiCount = Array.isArray(meta?.bankHttpCalls) ? meta!.bankHttpCalls!.length : 0;
-  const llmCount = Array.isArray(meta?.llmCalls) ? meta!.llmCalls!.length : 0;
-  const parts: string[] = [];
-  if (apiCount) parts.push(`${apiCount} API`);
-  if (llmCount) parts.push(`${llmCount} LLM`);
-  if (meta?.intent) parts.push(String(meta.intent));
-  return parts.join(" · ");
-}
-
 export function ChatAudit({
   events,
   token,
@@ -114,7 +104,6 @@ export function ChatAudit({
   token?: string;
   onClose: () => void;
 }) {
-  const [filter, setFilter] = useState("all");
   const [expanded, setExpanded] = useState<Record<string, boolean>>({});
   const [exporting, setExporting] = useState(false);
   const [exportError, setExportError] = useState<string | null>(null);
@@ -124,10 +113,11 @@ export function ChatAudit({
     const date = Date.parse(event.createdAt ?? "");
     const id = String(event.id);
     const meta = event.meta ?? null;
+    const actionCode = event.action || "unknown";
     return {
       id,
-      actionCode: event.action,
-      action: actionLabels[event.action] ?? event.action,
+      actionCode,
+      action: actionLabels[actionCode] ?? actionCode,
       resultCode: event.result ?? null,
       result: resultLabel(event.result),
       createdAt: Number.isFinite(date) ? new Date(date).toISOString() : undefined,
@@ -135,7 +125,6 @@ export function ChatAudit({
       requestId: event.requestId ?? undefined,
       meta,
       success: event.result === "ok",
-      hint: previewHint(meta),
       userText: meta?.userText ?? meta?.text ?? undefined,
       apiCalls: formatApiCalls(meta),
       llmCalls: formatLlmCalls(meta),
@@ -143,7 +132,6 @@ export function ChatAudit({
       steps: Array.isArray(meta?.steps) ? meta!.steps!.filter(Boolean) : [],
     };
   });
-  const visible = rows.filter((row) => filter === "all" || row.success === (filter === "ok"));
 
   useEffect(() => { close.current?.focus(); }, []);
 
@@ -177,19 +165,11 @@ export function ChatAudit({
           </button>
         </div>
         <p className="chat-audit-hint muted">
-          Кратко — что сделал агент. Нажмите на строку, чтобы увидеть запросы к ИИ, API и другие технические детали.
+          Список действий агента простым языком. Нажмите на строку — откроются запросы к ИИ, API и другие технические детали.
         </p>
-        <label className="chat-audit-filter">
-          Результат
-          <select value={filter} onChange={(event) => setFilter(event.target.value)}>
-            <option value="all">Все события</option>
-            <option value="ok">Выполнено</option>
-            <option value="other">Ошибки и другие статусы</option>
-          </select>
-        </label>
-        {visible.length ? (
+        {rows.length ? (
           <ol className="chat-audit-events" aria-label="События журнала">
-            {visible.map((row) => {
+            {rows.map((row) => {
               const open = Boolean(expanded[row.id]);
               return (
                 <li key={row.id} data-result={row.resultCode ?? "unknown"} className={open ? "open" : undefined}>
@@ -209,7 +189,6 @@ export function ChatAudit({
                     {row.createdAt && (
                       <time dateTime={row.createdAt}>{dateFormat.format(new Date(row.createdAt))}</time>
                     )}
-                    {row.hint && <span className="chat-audit-preview muted">{row.hint}</span>}
                   </button>
                   {open && (
                     <div className="chat-audit-details">
@@ -280,8 +259,8 @@ export function ChatAudit({
             })}
           </ol>
         ) : (
-          <p className="muted" role="status">
-            {rows.length ? "По этому фильтру событий нет." : "В журнале пока нет событий."}
+          <p className="chat-audit-empty" role="status">
+            В журнале пока нет событий. Отправьте сообщение ассистенту — действия появятся здесь.
           </p>
         )}
         {exportError && <p className="chat-audit-error" role="alert">{exportError}</p>}
