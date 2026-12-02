@@ -53,11 +53,13 @@ export type AgentExplainFact = z.infer<typeof agentExplainFactSchema>;
 export const agentExplanationSchema = z.object({
   summary: z.string(),
   facts: z.array(agentExplainFactSchema),
-  steps: z.array(agentStepSchema),
+  steps: z.array(agentStepSchema).default([]),
   formula: z.string().optional(),
-  assumptions: z.array(z.string()),
+  assumptions: z.array(z.string()).default([]),
   gaps: z.array(z.string()).default([]),
   decision: z.string().optional(),
+  clarifyReason: z.string().optional(),
+  error: z.string().optional(),
   next: z.array(z.string()).optional(),
 });
 
@@ -164,9 +166,15 @@ export const agentUiBlockSchema = z.discriminatedUnion("type", [
   }),
   z.object({
     type: z.literal("explain"),
-    steps: z.array(z.string()),
-    facts: z.array(agentExplainFactSchema),
-    assumptions: z.array(z.string()),
+    steps: z.array(z.string()).default([]),
+    facts: z.array(agentExplainFactSchema).default([]),
+    assumptions: z.array(z.string()).default([]),
+    formula: z.string().optional(),
+    gaps: z.array(z.string()).default([]),
+    decision: z.string().optional(),
+    clarifyReason: z.string().optional(),
+    error: z.string().optional(),
+    next: z.array(z.string()).optional(),
   }),
   z.object({
     type: z.literal("trace"),

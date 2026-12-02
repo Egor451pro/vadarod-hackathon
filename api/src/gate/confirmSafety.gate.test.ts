@@ -93,6 +93,17 @@ test('gate confirm: CONFIRM_TEXT_ENABLED=false blocks text «да»', () => {
   );
 });
 
+test('gate confirm: jury Variant A default string parses to false', async () => {
+  const { z } = await import('zod');
+  const flag = z
+    .string()
+    .default('false')
+    .transform((v) => v === 'true');
+  assert.equal(flag.parse(undefined), false);
+  assert.equal(flag.parse('false'), false);
+  assert.equal(flag.parse('true'), true);
+});
+
 test('gate confirm: matching hash proceeds', () => {
   const pending = createPendingConfirmation({
     documentId: 7,

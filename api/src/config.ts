@@ -20,10 +20,10 @@ const schema = z.object({
   PORT: z.coerce.number().default(3000),
   /** Loopback bank API for agent HTTP client (same Fastify process by default). */
   BANK_BASE_URL: z.string().url().optional(),
-  /** Confirm policy B: text/voice «да» → awaiting_otp. Set false for variant A (button only). */
+  /** Confirm policy A (jury default): text/voice «да» does NOT open OTP. Set true for UX variant B. */
   CONFIRM_TEXT_ENABLED: z
     .string()
-    .default('true')
+    .default('false')
     .transform((v) => v === 'true'),
   WEB_ORIGIN: z.string().optional(),
 });

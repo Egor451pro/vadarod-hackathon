@@ -224,7 +224,14 @@ export function Blocks({
                 {steps.map((step, i) => <li key={i}>{step}</li>)}
               </ol>
             )}
-            <ExplanationDetails facts={block.facts} assumptions={block.assumptions} />
+            <ExplanationDetails
+              facts={block.facts}
+              assumptions={block.assumptions}
+              formula={block.formula}
+              gaps={block.gaps}
+              decision={block.decision}
+              error={block.error}
+            />
           </section>
         );
       }
@@ -457,14 +464,40 @@ function isTechnicalExplanation(text: string) {
 function ExplanationDetails({
   facts,
   assumptions,
+  formula,
+  gaps,
+  decision,
+  error,
 }: {
   facts: Array<string | { text: string; ref?: string; requestId?: string }>;
   assumptions: string[];
+  formula?: string;
+  gaps?: string[];
+  decision?: string;
+  error?: string;
 }) {
   const visibleFacts = facts.map(factText).filter((fact) => !isTechnicalExplanation(fact));
   const visibleAssumptions = assumptions.filter((item) => !isTechnicalExplanation(item));
   return (
     <div className="explain-groups">
+      {error ? (
+        <div className="explain-group">
+          <strong>Ошибка</strong>
+          <p>{error}</p>
+        </div>
+      ) : null}
+      {decision ? (
+        <div className="explain-group">
+          <strong>Решение</strong>
+          <p>{decision}</p>
+        </div>
+      ) : null}
+      {formula ? (
+        <div className="explain-group">
+          <strong>Формула</strong>
+          <p className="explain-formula">{formula}</p>
+        </div>
+      ) : null}
       <div className="explain-group">
         <strong>Факты</strong>
         {visibleFacts.length ? (
@@ -475,6 +508,12 @@ function ExplanationDetails({
         <strong>Допущения</strong>
         {visibleAssumptions.length ? <ul>{visibleAssumptions.map((item, index) => <li key={index}>{item}</li>)}</ul> : <p className="muted">Нет допущений.</p>}
       </div>
+      {gaps && gaps.length > 0 ? (
+        <div className="explain-group">
+          <strong>Пробелы</strong>
+          <ul>{gaps.map((item, index) => <li key={index}>{item}</li>)}</ul>
+        </div>
+      ) : null}
     </div>
   );
 }

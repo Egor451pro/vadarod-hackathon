@@ -16,18 +16,20 @@ Jury rubric rewards a real multi-step bank API chain. Today `DemoAiProvider` tal
 4. Every call sends a fresh `X-Request-ID` (UUID). Mutations send `X-Idempotency-Key`.
 5. Errors map to `BankUpstreamError` (`operation`, `statusCode`, optional `requestId`).
 6. `DEMO_MODE` faults: HTTP layer forwards `x-demo-bank-error: 500` when session faults request it; `wrapBankDataSource` remains for unit tests with in-memory banks.
-7. Confirm policy: **Variant B** — chat/voice «да» may move the session to `awaiting_otp`, but **sign** happens only via OTP UI / OTP submit. Flag `CONFIRM_TEXT_ENABLED` (default `true`) can disable text confirm (Variant A) without code rewrite.
+7. Confirm policy: **Variant A (jury default)** — chat/voice «да» does **not** open OTP. Only UI «Подтвердить» → OTP → sign. Flag `CONFIRM_TEXT_ENABLED=true` restores Variant B for UX demos.
 
 ## Consequences
 
 - Payment draft creation becomes `POST /documents` + `PATCH` (attributes + status 17010), not a single Drizzle insert.
 - Scheduled payments / inflows still have no `/api/v1` routes; cashflow/runway may keep a narrow Drizzle fallback until those endpoints exist.
 - Trace/explain (Phase B) will attach `requestId` / `ref` from the HTTP client.
+- Parity plan splits bank into a separate Compose service; loopback remains valid for `SERVICE_MODE=all`.
 
-## Confirm policy (B)
+## Confirm policy (A default)
 
 | Step | Chat «да» / voice confirm | UI Confirm button | OTP submit |
 |---|---|---|---|
-| Draft ready | → `awaiting_otp` (if `CONFIRM_TEXT_ENABLED`) | → `awaiting_otp` | — |
+| Draft ready | reminder: press Confirm (if `CONFIRM_TEXT_ENABLED=false`) | → `awaiting_otp` | — |
+| Draft ready + B enabled | → `awaiting_otp` | → `awaiting_otp` | — |
 | Awaiting OTP | ignored / reminder | ignored | → bank `POST .../sign` |
 | Sign without OTP gate | blocked by bank `CONFIRMATION_REQUIRED` | — | — |
