@@ -2,6 +2,31 @@ import assert from 'node:assert/strict';
 import test from 'node:test';
 import { BrowserVoice } from './BrowserVoice.js';
 
+test('reads long replies from beginning to end in order', async (t) => {
+  const originalAudio = Object.getOwnPropertyDescriptor(globalThis, 'Audio');
+  Object.defineProperty(globalThis, 'Audio', {
+    configurable: true,
+    value: class {
+      onended: (() => void) | null = null;
+      async play() { this.onended?.(); }
+    },
+  });
+  t.after(() => originalAudio
+    ? Object.defineProperty(globalThis, 'Audio', originalAudio)
+    : Reflect.deleteProperty(globalThis, 'Audio'));
+  const chunks: string[] = [];
+  t.mock.method(globalThis, 'fetch', async (_url: string, options: RequestInit) => {
+    const { text } = JSON.parse(String(options.body)) as { text: string };
+    chunks.push(text);
+    return new Response('synthetic audio');
+  });
+  const reply = 'Первый абзац. '.repeat(40) + 'Последнее предложение.';
+  await new BrowserVoice('token').speak(reply, 'xenia');
+  assert.ok(chunks.length > 1);
+  assert.ok(chunks.every(chunk => chunk.length <= 400));
+  assert.equal(chunks.join(' '), reply);
+});
+
 test('previews cumulative audio and only finalizes the completed recording', async (t) => {
   function mockGlobal(name: string, value: unknown) {
     const previous = Object.getOwnPropertyDescriptor(globalThis, name);
@@ -102,8 +127,9 @@ test('previews cumulative audio and only finalizes the completed recording', asy
   now += 1000;
   tick();
   assert.equal(recorder!.state, 'recording');
-  now += 1000;
+  now += 1800;
   tick();
+  assert.equal(paths.at(-1), '/voice/transcribe?final=true');
   const beforeRetry = paths.length;
   responses.at(-1)!(new Response(null, { status: 502 }));
   await flush();

@@ -339,10 +339,18 @@ export class BrowserVoice {
     this.setSpeaking(true);
 
     try {
-      const { audio, caption } = await fetchSpeechAudio(this.token, JSON.stringify({ text, speaker }), signal);
-      if (signal.aborted) return;
-      if (caption && onCaption) onCaption(new TextDecoder().decode(Uint8Array.from(atob(caption), ch => ch.charCodeAt(0))));
-      await this.playSpeech(audio, signal);
+      let remaining = text.trim();
+      while (remaining && !signal.aborted) {
+        const limit = 400;
+        const boundary = remaining.length > limit ? remaining.slice(0, limit + 1).search(/\s+\S*$/u) : -1;
+        const end = boundary > 0 ? boundary : Math.min(limit, remaining.length);
+        const chunk = remaining.slice(0, end);
+        remaining = remaining.slice(end).trimStart();
+        const { audio, caption } = await fetchSpeechAudio(this.token, JSON.stringify({ text: chunk, speaker }), signal);
+        if (signal.aborted) return;
+        if (caption && onCaption) onCaption(new TextDecoder().decode(Uint8Array.from(atob(caption), ch => ch.charCodeAt(0))));
+        await this.playSpeech(audio, signal);
+      }
     } catch {
       if (!signal.aborted) this.errorHandlers.forEach((handler) => handler("Не удалось озвучить ответ. Его можно прочитать в чате."));
     } finally {

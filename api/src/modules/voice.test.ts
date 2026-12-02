@@ -29,12 +29,13 @@ test('voice synthesis accepts a supported speaker and defaults to xenia', async 
   await app.inject({ method: 'POST', url: '/tts', headers: { authorization }, payload: {
     text: 'Ивану Иванову, ООО Астра, УНП 123456789. Остаток: 1200 BYN.',
   } });
-  assert.deepEqual(sent.at(-1), { speaker: 'xenia', text: 'Остаток: одна тысяча двести рублей.' });
+  assert.deepEqual(sent.at(-1), { speaker: 'xenia', text: 'Ивану Иванову, ООО Астра, УНП 123456789. Остаток: одна тысяча двести рублей.' });
 });
 
-test('calendar figures reach the synthesizer in spoken Russian', async () => {
-  const { spokenSummary } = await import('./spokenSummary.js');
-  assert.equal(spokenSummary('24 декабря останется −1 231,02 BYN. Код 739051.'),
-    'Дата: двадцать четвёртое декабря. Останется: минус одна тысяча двести тридцать один рубль две копейки.');
-  assert.equal(spokenSummary('Хватит на 22 дня.'), 'Период: двадцать два дня.');
+test('preserves the full reply and expands currency only in place', async () => {
+  const { prepareSpeechText } = await import('./spokenSummary.js');
+  const reply = 'Могу показать прогноз, календарь кэша или помочь с черновиком письма.\nОбъясню каждый шаг.';
+  assert.equal(prepareSpeechText(reply), reply);
+  assert.equal(prepareSpeechText('24 декабря останется −1 231,02 BYN. Проверьте прогноз.'),
+    '24 декабря останется минус одна тысяча двести тридцать один рубль две копейки. Проверьте прогноз.');
 });
