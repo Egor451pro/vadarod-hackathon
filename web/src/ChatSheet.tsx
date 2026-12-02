@@ -1442,6 +1442,9 @@ export function ChatSheet({
               <ProgressiveMessage
                 key={message.id}
                 message={message}
+                showExplanation={explanations.some(explanation => explanation.id === message.id) ||
+                  message.text === "Вот как получился предыдущий результат."}
+                onExplain={awaitingOtp ? undefined : () => onExplain(message)}
                 hideText={false}
                 animate={!animatedIdsRef.current.has(message.id)}
                 onDone={(id) => {
@@ -1594,6 +1597,8 @@ export function ChatSheet({
 
 function ProgressiveMessage({
   message,
+  showExplanation,
+  onExplain,
   hideText = false,
   animate,
   onDone,
@@ -1608,6 +1613,8 @@ function ProgressiveMessage({
   onCancelRecipientSelection,
 }: {
   message: AgentMessage;
+  showExplanation: boolean;
+  onExplain?: () => void;
   hideText?: boolean;
   animate: boolean;
   onDone: (id: string) => void;
@@ -1629,7 +1636,11 @@ function ProgressiveMessage({
     : text;
   const words = fullText ? fullText.split(/(\s+)/) : [];
   const totalWords = words.length;
-  const totalBlocks = message.blocks.length;
+  const displayedBlocks = showExplanation ? message.blocks : message.blocks.filter(block => block.type !== "explain");
+  const totalBlocks = displayedBlocks.length;
+  const needsWhyButton = !showExplanation && message.blocks.some(block => block.type === "explain") &&
+    !displayedBlocks.some(block => block.type === "actions" &&
+      block.buttons.some(button => button.action.type === "ui" && button.action.name === "explain"));
 
   const [wordCount, setWordCount] = useState(animate ? 0 : totalWords);
   const [blockCount, setBlockCount] = useState(animate ? 0 : totalBlocks);
@@ -1691,7 +1702,7 @@ function ProgressiveMessage({
 
   const visibleText = words.slice(0, wordCount).join("");
   const isTyping = animate && wordCount < totalWords;
-  const visibleBlocks = message.blocks.slice(0, blockCount);
+  const visibleBlocks = displayedBlocks.slice(0, blockCount);
 
   return (
     <div className="bubble assistant">
@@ -1715,6 +1726,9 @@ function ProgressiveMessage({
             onCancelRecipientSelection={onCancelRecipientSelection}
           />
         </div>
+      )}
+      {needsWhyButton && onExplain && wordCount >= totalWords && blockCount >= totalBlocks && (
+        <button type="button" className="secondary" disabled={disabled} onClick={onExplain}>Почему?</button>
       )}
     </div>
   );
