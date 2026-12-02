@@ -67,7 +67,8 @@ function priorBankRoute(text: string, last: Intent): Intent {
   if (
     /остаток|баланс|что (?:ты )?показал|напомни|предыдущ|повтори (?:что|остаток|баланс)/iu.test(text)
     && (last === 'balance' || last === 'expenses' || last === 'search_ops'
-      || last === 'forecast' || last === 'runway' || last === 'cashflow')
+      || last === 'forecast' || last === 'runway' || last === 'cashflow'
+      || last === 'counterparty_profile' || last === 'period_compare' || last === 'obligations_checklist')
   ) {
     return last;
   }

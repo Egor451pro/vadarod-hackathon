@@ -1,4 +1,4 @@
-import { useEffect, useState } from "react";
+import { useEffect, useState, type CSSProperties } from "react";
 import {
   bankActivityLabel,
   bankActivityResult,
@@ -63,9 +63,7 @@ export function Blocks({
     onUiAction?.({ actionId: button.id, action: button.action });
   }
 
-  return blocks.map((block, index) => {
-    const blockId = "id" in block ? block.id : undefined;
-    const key = blockId || `${block.type}-${index}`;
+  function renderBlock(block: AgentUiBlock, key: string) {
     switch (block.type) {
       case "text":
         return <div className="block" key={key}>{block.text}</div>;
@@ -271,8 +269,27 @@ export function Blocks({
         );
       }
       case "document": {
-        const isExecuted = block.document.status.id === documentStatusIds.executed;
-        const isInBank = isExecuted || block.document.status.id === documentStatusIds.acceptedByBank;
+        const statusId = block.document.status.id;
+        const isExecuted = statusId === documentStatusIds.executed;
+        const isInBank = isExecuted || statusId === documentStatusIds.acceptedByBank;
+        const isConfirmed = isInBank || statusId === documentStatusIds.awaitingSecondSign;
+        const isReady = isConfirmed || statusId === documentStatusIds.readyToSign;
+        const isRejected = statusId === documentStatusIds.rejected;
+        const stages = [
+          { label: "Черновик", state: "done" },
+          {
+            label: "Подтверждён",
+            state: isConfirmed ? "done" : isReady ? "active" : "",
+          },
+          {
+            label: "Принят банком",
+            state: isExecuted ? "done" : isInBank ? "active" : "",
+          },
+          {
+            label: isRejected ? "Отклонён" : "Исполнен",
+            state: isExecuted ? "done" : isRejected ? "rejected" : "",
+          },
+        ];
         return (
           <section className="block block-card doc-status-card" key={key}>
             <div className="block-head">
@@ -285,20 +302,22 @@ export function Blocks({
                 {block.document.status.name}
               </strong>
             </div>
-            <div className="doc-steps" aria-label="Статус исполнения">
-              <div className="doc-step done">
-                <span className="doc-step-dot" />
-                <span>Создан</span>
-              </div>
-              <div className={`doc-step${isInBank ? " done" : ""}`}>
-                <span className="doc-step-dot" />
-                <span>В банке</span>
-              </div>
-              <div className={`doc-step${isExecuted ? " done" : ""}`}>
-                <span className="doc-step-dot" />
-                <span>Исполнен</span>
-              </div>
+            <div className="doc-steps doc-steps-4" aria-label="Статус исполнения">
+              {stages.map((stage) => (
+                <div
+                  key={stage.label}
+                  className={`doc-step${stage.state ? ` ${stage.state}` : ""}`}
+                >
+                  <span className="doc-step-dot" />
+                  <span>{stage.label}</span>
+                </div>
+              ))}
             </div>
+            {isInBank && !isExecuted && (
+              <p className="doc-live-note">
+                Банк проводит документ — статус перейдёт в «Исполнен» автоматически.
+              </p>
+            )}
           </section>
         );
       }
@@ -426,6 +445,32 @@ export function Blocks({
         return <AuditReceiptBlock key={key} block={block} />;
       case "memory_status":
         return <MemoryStatusBlock key={key} block={block} />;
+      case "counterparty_profile":
+        return (
+          <CounterpartyProfileBlock
+            key={key}
+            block={block}
+            disabled={disabled}
+            onRepeat={onUiAction ? () => onUiAction({
+              actionId: `cp:repeat:${block.unp}`,
+              action: { type: "message", text: `Повтори последний платёж ${block.name}` },
+            }) : undefined}
+          />
+        );
+      case "period_compare":
+        return <PeriodCompareBlock key={key} block={block} />;
+      case "obligations_checklist":
+        return (
+          <ObligationsChecklistBlock
+            key={key}
+            block={block}
+            disabled={disabled}
+            onPrepare={onUiAction ? (prompt, itemId) => onUiAction({
+              actionId: `obl:draft:${itemId}`,
+              action: { type: "message", text: prompt },
+            }) : undefined}
+          />
+        );
       default:
         return (
           <section className="block block-card" key={key}>
@@ -433,6 +478,23 @@ export function Blocks({
           </section>
         );
     }
+  }
+
+  return blocks.map((block, index) => {
+    const blockId = "id" in block ? block.id : undefined;
+    const key = blockId || `${block.type}-${index}`;
+    const content = renderBlock(block, key);
+    if (!content) return null;
+    const delayMs = Math.min(index, 6) * 75;
+    return (
+      <div
+        key={key}
+        className="genui-enter"
+        style={{ "--genui-delay": `${delayMs}ms` } as CSSProperties}
+      >
+        {content}
+      </div>
+    );
   });
 }
 
@@ -1149,6 +1211,186 @@ function PaymentDiffBlock({
           )}
         </div>
       )}
+    </section>
+  );
+}
+
+function CounterpartyProfileBlock({
+  block,
+  disabled,
+  onRepeat,
+}: {
+  block: Extract<AgentUiBlock, { type: "counterparty_profile" }>;
+  disabled?: boolean;
+  onRepeat?: () => void;
+}) {
+  return (
+    <section className="block block-card cp-profile-card">
+      <div className="block-head">
+        <h3>{block.name}</h3>
+        <span className="block-pill">УНП {block.unp}</span>
+      </div>
+      <div className="cp-kpis">
+        <div className="cp-kpi">
+          <span className="muted">Всего оплачено</span>
+          <strong>{block.totalPaidByn}</strong>
+        </div>
+        <div className="cp-kpi">
+          <span className="muted">Платежей</span>
+          <strong>{block.paymentsCount}</strong>
+        </div>
+        <div className="cp-kpi">
+          <span className="muted">Средний чек</span>
+          <strong>{block.avgCheckByn}</strong>
+        </div>
+      </div>
+      <dl className="cp-meta">
+        <div>
+          <dt>Банк</dt>
+          <dd>{block.bank} · {block.bic}</dd>
+        </div>
+        <div>
+          <dt>Счёт</dt>
+          <dd>{block.account}</dd>
+        </div>
+        {block.lastPaymentDate && (
+          <div>
+            <dt>Последний платёж</dt>
+            <dd>
+              {block.lastPaymentDate}
+              {block.lastPaymentAmountByn ? ` · ${block.lastPaymentAmountByn}` : ""}
+              {block.lastPurpose ? ` — ${block.lastPurpose}` : ""}
+            </dd>
+          </div>
+        )}
+      </dl>
+      {onRepeat && block.paymentsCount > 0 && (
+        <div className="chat-actions draft-actions">
+          <button type="button" className="primary" disabled={disabled} onClick={onRepeat}>
+            Повторить последний платёж
+          </button>
+        </div>
+      )}
+    </section>
+  );
+}
+
+function PeriodCompareBlock({
+  block,
+}: {
+  block: Extract<AgentUiBlock, { type: "period_compare" }>;
+}) {
+  const deltaText = `${block.deltaPercent > 0 ? "+" : ""}${block.deltaPercent}%`;
+  return (
+    <section className="block block-card period-compare-card">
+      <div className="block-head">
+        <h3>{block.title}</h3>
+        <span className={`delta-pill ${block.direction}`}>{deltaText}</span>
+      </div>
+      <div className="compare-totals">
+        <div className="compare-col">
+          <span className="muted">{block.currentLabel}</span>
+          <strong>{block.currentTotalByn}</strong>
+        </div>
+        <div className="compare-col">
+          <span className="muted">{block.previousLabel}</span>
+          <strong>{block.previousTotalByn}</strong>
+        </div>
+      </div>
+      <p className="compare-summary">{block.summary}</p>
+      {block.items.length > 0 && (
+        <ul className="compare-rows">
+          {block.items.map((item) => (
+            <li key={item.label}>
+              <div className="compare-row-main">
+                <strong>{item.label}</strong>
+                <span className="muted">{item.currentByn} vs {item.previousByn}</span>
+              </div>
+              <span className={`delta-mini ${item.deltaPercent > 0 ? "up" : item.deltaPercent < 0 ? "down" : "flat"}`}>
+                {item.deltaPercent > 0 ? `+${item.deltaPercent}%` : `${item.deltaPercent}%`}
+              </span>
+            </li>
+          ))}
+        </ul>
+      )}
+    </section>
+  );
+}
+
+const categoryLabels: Record<Extract<AgentUiBlock, { type: "obligations_checklist" }>["items"][number]["category"], string> = {
+  tax: "Налог",
+  social: "ФСЗН",
+  rent: "Аренда",
+  supplier: "Поставка",
+};
+
+const statusLabels: Record<Extract<AgentUiBlock, { type: "obligations_checklist" }>["items"][number]["status"], string> = {
+  covered: "Хватает",
+  tight: "Впритык",
+  shortfall: "Дефицит",
+};
+
+function ObligationsChecklistBlock({
+  block,
+  disabled,
+  onPrepare,
+}: {
+  block: Extract<AgentUiBlock, { type: "obligations_checklist" }>;
+  disabled?: boolean;
+  onPrepare?: (prompt: string, itemId: string) => void;
+}) {
+  return (
+    <section className="block block-card obligations-card">
+      <div className="block-head">
+        <h3>{block.title}</h3>
+        <span className="block-pill">Покрытие {block.coveragePercent}%</span>
+      </div>
+      <div className="obligations-summary">
+        <div>
+          <span className="muted">На счетах BYN</span>
+          <strong>{block.balanceByn}</strong>
+        </div>
+        <div>
+          <span className="muted">К оплате</span>
+          <strong>{block.totalObligationsByn}</strong>
+        </div>
+      </div>
+      <div className="obligations-bar" role="progressbar" aria-valuenow={block.coveragePercent} aria-valuemin={0} aria-valuemax={100}>
+        <div
+          className={`obligations-bar-fill${block.shortfallByn ? " warn" : ""}`}
+          style={{ width: `${Math.min(100, Math.max(4, block.coveragePercent))}%` }}
+        />
+      </div>
+      {block.shortfallByn && (
+        <p className="obligations-warn">Не хватает {block.shortfallByn} до полного закрытия обязательств.</p>
+      )}
+      <ul className="obligations-list">
+        {block.items.map((item) => (
+          <li key={item.id} className={`obligation-row status-${item.status}`}>
+            <div className="obligation-main">
+              <div className="obligation-top">
+                <span className="obligation-cat">{categoryLabels[item.category]}</span>
+                <strong>{item.title}</strong>
+              </div>
+              <span className="muted">{item.counterparty} · до {item.dueDate}</span>
+            </div>
+            <div className="obligation-side">
+              <strong>{item.amountByn}</strong>
+              <span className={`obligation-status ${item.status}`}>{statusLabels[item.status]}</span>
+              {onPrepare && (
+                <button
+                  type="button"
+                  className="secondary obligation-draft-btn"
+                  disabled={disabled}
+                  onClick={() => onPrepare(item.draftPrompt, item.id)}
+                >
+                  Черновик
+                </button>
+              )}
+            </div>
+          </li>
+        ))}
+      </ul>
     </section>
   );
 }

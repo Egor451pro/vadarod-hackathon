@@ -3,7 +3,23 @@ import type { Intent } from './demo.js';
 import { OpenAiCompatibleProvider } from './openai.js';
 import { createBankFailureWording } from './bankFailure.js';
 
-const intents: Intent[] = ['balance', 'search_ops', 'expenses', 'repeat_payment', 'create_payment', 'forecast', 'runway', 'cashflow', 'where_money', 'manage_rules', 'explain', 'clarify'];
+const intents: Intent[] = [
+  'balance',
+  'search_ops',
+  'expenses',
+  'counterparty_profile',
+  'period_compare',
+  'obligations_checklist',
+  'repeat_payment',
+  'create_payment',
+  'forecast',
+  'runway',
+  'cashflow',
+  'where_money',
+  'manage_rules',
+  'explain',
+  'clarify',
+];
 
 export async function classifyIntent(
   apiKey: string,
