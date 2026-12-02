@@ -1073,7 +1073,7 @@ export function ChatSheet({ token, loadingProfile = false, initialPrompt, autoSt
             <div className="sheet-brand-text">
               <strong>ИИ-ассистент</strong>
               <span className="sheet-sub">
-                {listening ? "Слушаю голос…" : busy ? busy : online ? "Онлайн" : token || loadingProfile ? (error ? "Нет соединения" : "Подключаемся…") : "Деморежим"}
+                {listening ? "Слушаю голос…" : busy ? busy : "Онлайн"}
               </span>
             </div>
           </div>
@@ -1133,60 +1133,56 @@ export function ChatSheet({ token, loadingProfile = false, initialPrompt, autoSt
                 </button>
               </div>
 
-              {online && (
-                <div className="chat-settings-group">
-                  <div className="voice-settings-header">
-                    <h3>Голос ассистента</h3>
-                    <button
-                      type="button"
-                      className="voice-preview"
-                      disabled={listening}
-                      onClick={() => {
-                        setError(null);
-                        void voice.speak("Здравствуйте! Чем могу помочь?", speaker);
-                      }}
-                    >
-                      <HomeIcon name="play" />
-                      Прослушать
-                    </button>
-                  </div>
-                  <fieldset className="voice-options">
-                    <legend className="visually-hidden">Выберите голос</legend>
-                    {voiceSpeakers.map((value) => (
-                      <label key={value} className="voice-option">
-                        <input
-                          type="radio"
-                          name="assistant-voice"
-                          value={value}
-                          checked={speaker === value}
-                          onChange={() => chooseVoice(value)}
-                        />
-                        <span>{voiceLabels[value]}</span>
-                      </label>
-                    ))}
-                  </fieldset>
+              <div className="chat-settings-group">
+                <div className="voice-settings-header">
+                  <h3>Голос ассистента</h3>
+                  <button
+                    type="button"
+                    className="voice-preview"
+                    disabled={listening}
+                    onClick={() => {
+                      setError(null);
+                      void voice.speak("Здравствуйте! Чем могу помочь?", speaker);
+                    }}
+                  >
+                    <HomeIcon name="play" />
+                    Прослушать
+                  </button>
                 </div>
-              )}
+                <fieldset className="voice-options">
+                  <legend className="visually-hidden">Выберите голос</legend>
+                  {voiceSpeakers.map((value) => (
+                    <label key={value} className="voice-option">
+                      <input
+                        type="radio"
+                        name="assistant-voice"
+                        value={value}
+                        checked={speaker === value}
+                        onChange={() => chooseVoice(value)}
+                      />
+                      <span>{voiceLabels[value]}</span>
+                    </label>
+                  ))}
+                </fieldset>
+              </div>
 
-              {demoFaultsEnabled && (
-                <div className="chat-settings-group">
-                  <h3>Режим тестирования</h3>
-                  <fieldset disabled={blocked} className="chat-settings-checks" aria-label="Сценарии сбоев">
-                    <label className="break-me-toggle">
-                      <input type="checkbox" checked={demoFaults.api500} onChange={() => void toggleDemoFault("api500")} />
-                      <span>Ошибка API (500)</span>
-                    </label>
-                    <label className="break-me-toggle">
-                      <input type="checkbox" checked={demoFaults.searchEmpty} onChange={() => void toggleDemoFault("searchEmpty")} />
-                      <span>Пустой поиск</span>
-                    </label>
-                    <label className="break-me-toggle">
-                      <input type="checkbox" checked={demoFaults.slow} onChange={() => void toggleDemoFault("slow")} />
-                      <span>Медленный ответ</span>
-                    </label>
-                  </fieldset>
-                </div>
-              )}
+              <div className="chat-settings-group">
+                <h3>Режим тестирования</h3>
+                <fieldset disabled={blocked} className="chat-settings-checks" aria-label="Сценарии сбоев">
+                  <label className="break-me-toggle">
+                    <input type="checkbox" checked={demoFaults.api500} onChange={() => void toggleDemoFault("api500")} />
+                    <span>Ошибка API (500)</span>
+                  </label>
+                  <label className="break-me-toggle">
+                    <input type="checkbox" checked={demoFaults.searchEmpty} onChange={() => void toggleDemoFault("searchEmpty")} />
+                    <span>Пустой поиск</span>
+                  </label>
+                  <label className="break-me-toggle">
+                    <input type="checkbox" checked={demoFaults.slow} onChange={() => void toggleDemoFault("slow")} />
+                    <span>Медленный ответ</span>
+                  </label>
+                </fieldset>
+              </div>
 
               <div className="chat-settings-group">
                 <button
