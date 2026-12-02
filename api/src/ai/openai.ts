@@ -147,6 +147,9 @@ export class OpenAiCompatibleProvider implements AiProvider {
     ].filter(Boolean).join('\n');
 
     const historyMessages = demoLegalQuestion ? [] : historyForLlm(ctx.history, this.publicReferencesOnly);
+    const definition = /^\s*(?:а\s+)?(?:что такое|что значит|что означает)\s/iu.test(userMessage)
+      && !/покажи|открой|построй/iu.test(userMessage);
+    const allowViews = this.chooseViews && !definition;
 
     try {
       const response = await fetch(endpoint, {
@@ -160,10 +163,10 @@ export class OpenAiCompatibleProvider implements AiProvider {
           ...(this.disableThinking ? { thinking: { type: 'disabled' } } : {}),
           temperature: 0.2,
           max_tokens: 1000,
-          ...(this.chooseViews ? { tools: [{ type: 'function', function: {
+          ...(allowViews ? { tools: [{ type: 'function', function: {
             name: 'show_view', description: 'Показать данные пользователя или подготовить черновик. balance — остатки, search_ops — поиск операций, expenses — расходы, forecast — прогноз, runway — на сколько хватит денег, cashflow — календарь и репетиция, explain — объяснение последнего расчёта, create_payment и repeat_payment — черновики.',
             parameters: { type: 'object', properties: { view: { type: 'string', enum: views.options } }, required: ['view'], additionalProperties: false },
-          } }], tool_choice: /^\s*(?:а\s+)?(?:что такое|что значит|что означает)\s/iu.test(userMessage) && !/покажи|открой|построй/iu.test(userMessage) ? 'none' : 'auto' } : { response_format: { type: 'json_object' } }),
+          } }], tool_choice: 'auto' } : { response_format: { type: 'json_object' } }),
           messages: [
             { role: 'system', content: systemPrompt + (this.chooseViews ? '\nПоследний сценарий: ' + (ctx.lastResult?.intent ?? 'нет') : '') },
             ...historyMessages,
@@ -175,7 +178,7 @@ export class OpenAiCompatibleProvider implements AiProvider {
       if (!response.ok) return fallback();
       const payload = await response.json() as { choices?: { message?: { content?: string; tool_calls?: {function?: {name?: string; arguments?: string}}[] } }[] };
       const calls = payload.choices?.[0]?.message?.tool_calls;
-      if (this.chooseViews && calls?.length) {
+      if (allowViews && calls?.length) {
         const fn = calls[0]?.function;
         if (calls.length !== 1 || fn?.name !== 'show_view') return fallback();
         const args = z.object({ view: views }).strict().safeParse(JSON.parse(fn.arguments ?? '{}'));

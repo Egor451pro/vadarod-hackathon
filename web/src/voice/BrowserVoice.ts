@@ -263,7 +263,7 @@ export class BrowserVoice {
     this.transcription = controller;
     const isCurrent = () => !controller.signal.aborted && listenGen === this.listenGeneration;
     try {
-      const response = await fetch("/voice/transcribe", {
+      const response = await fetch(final ? "/voice/transcribe?final=true" : "/voice/transcribe", {
         method: "POST",
         headers: {
           authorization: `Bearer ${this.token}`,

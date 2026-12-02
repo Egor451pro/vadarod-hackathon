@@ -12,7 +12,13 @@ test('calendar definition stays conversational and a model tool call opens the c
     { tool_calls: [{ function: { name: 'show_view', arguments: JSON.stringify({ view: 'cashflow' }) } }] },
   ];
   t.mock.method(globalThis, 'fetch', async (_url: string, init: RequestInit) => {
-    assert.equal(JSON.parse(String(init.body)).tools[0].function.name, 'show_view');
+    const body = JSON.parse(String(init.body));
+    if (responses.length === 2) {
+      assert.equal(body.tools, undefined);
+      assert.equal(body.response_format.type, 'json_object');
+    } else {
+      assert.equal(body.tools[0].function.name, 'show_view');
+    }
     return Response.json({ choices: [{ message: responses.shift() }] });
   });
   const definition = await provider.respond(ctx, 'Что такое календарь кэша?');

@@ -5,7 +5,7 @@ import { config } from '../config.js';
 import { requireAuth } from '../auth/jwt.js';
 import { ApiError } from '../errors.js';
 
-import { normalizeVoiceTranscript } from './voiceNormalize.js';
+import { correctVoiceTranscript, normalizeVoiceTranscript } from './voiceNormalize.js';
 import { spokenSummary } from './spokenSummary.js';
 
 /** Whisper-style vocabulary bias for banking demo phrases (ru). */
@@ -65,7 +65,10 @@ export async function registerVoiceRoutes(app: FastifyInstance) {
     const text = normalizeVoiceTranscript(parsed.data.text);
     if (!text) throw new ApiError('EMPTY_RESULT', 'Речь не распознана. Повторите фразу чуть громче.');
 
-    return reply.send({ text });
+    const { final } = request.query as { final?: string };
+    return reply.send({ text: final === 'true' && config.DEMO_MODE
+      ? await correctVoiceTranscript(text, config.DEEPSEEK_API_KEY)
+      : text });
   });
 
   app.post('/tts', { preHandler: requireAuth }, async (request, reply) => {

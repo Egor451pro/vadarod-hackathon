@@ -972,7 +972,17 @@ export function ChatSheet({ token, loadingProfile = false, initialPrompt, autoSt
     });
   }
 
-  function onExplain() {
+  function onExplain(source: AgentMessage) {
+    const calculation = source.blocks.find(block => block.type === "forecast" || block.type === "runway");
+    if (calculation) {
+      setExplanations(current => [...current, {
+        id: crypto.randomUUID(),
+        role: "assistant",
+        blocks: [{ type: "explain", steps: [], facts: calculation.facts, assumptions: calculation.assumptions }],
+        createdAt: new Date().toISOString(),
+      }]);
+      return;
+    }
     if (!token || !sessionId || blocked) return;
     void run("Готовим объяснение…", async () => {
       const { explain } = await api.explainSession(token, sessionId);
@@ -986,7 +996,7 @@ export function ChatSheet({ token, loadingProfile = false, initialPrompt, autoSt
     });
   }
 
-  function onUiAction(event: UiActionEvent) {
+  function onUiAction(event: UiActionEvent, source: AgentMessage) {
     if (blocked) return;
     if (event.action.type === "confirm" || event.action.type === "cancel") return;
     // Harden forged ids like "pay.confirm": never route them as a plain ui-action.
@@ -999,7 +1009,7 @@ export function ChatSheet({ token, loadingProfile = false, initialPrompt, autoSt
       return;
     }
     if (event.action.type === "ui" && event.action.name === "explain") {
-      onExplain();
+      onExplain(source);
       return;
     }
     if (event.actionId === "rehearsal.apply" && event.payload) {
@@ -1228,7 +1238,7 @@ export function ChatSheet({ token, loadingProfile = false, initialPrompt, autoSt
                 activeRecipientSelection={recipientSelection}
                 onCancelRecipientSelection={() => onCancel()}
                 onOtp={message.id === otpMessage?.id ? onOtp : undefined}
-                onUiAction={onUiAction}
+                onUiAction={event => onUiAction(event, message)}
               />
             )
           ))}

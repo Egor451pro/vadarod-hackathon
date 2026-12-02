@@ -1542,6 +1542,11 @@ export class DemoAiProvider implements AiProvider {
     if (includeInflows) facts.push(`Ожидаемые поступления — ${formatByn(inflow)}`);
     const assumptions = ['Учтены известные платежи со счетов в BYN.', includeInflows ? 'Поступления ожидаются по графику.' : 'Будущие поступления исключены из расчёта.'];
     steps.push('Сложены остатки на счетах в BYN.', `Учтён график с ${today} по ${end} включительно.`);
+    if (monthly) {
+      facts.push(`Дополнительные расходы — ${payments} × ${formatByn(monthly)} = ${formatByn(extra)}.`);
+      assumptions.push('Первый дополнительный платёж условно сегодня, затем раз в месяц сверх уже запланированных.');
+      steps.push('Дополнительные ежемесячные расходы вычтены из прогнозного остатка.');
+    }
     return { text: rationale, blocks: withWhyButton([{ type: 'forecast', horizonDays, projectedBalance: projected.toFixed(2), rationale, facts, assumptions }]), intent: 'forecast', includeInflows, explainSteps: steps };
   }
 
