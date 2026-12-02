@@ -20,6 +20,8 @@ import {
   evaluatePendingConfirmation,
   type PendingConfirmation,
 } from './pendingConfirmation.js';
+import { classifyConfirmAttempt } from './confirmPolicy.js';
+import { isConfirmText } from './confirmText.js';
 
 const aiProvider = createAiProvider(config);
 const paymentAcceptedText = 'Платёж отправлен. Статус обновится автоматически.';
@@ -384,8 +386,15 @@ export async function registerAgentRoutes(app: FastifyInstance) {
 
       // Text "Да" confirms a pending draft (before OTP), same as the confirm button.
       // Variant A: CONFIRM_TEXT_ENABLED=false → button-only.
-      if (session.pendingDocumentId && session.status !== 'awaiting_otp' && isConfirmText(text)) {
-        if (!config.CONFIRM_TEXT_ENABLED) {
+      if (isConfirmText(text)) {
+        const textConfirm = classifyConfirmAttempt({
+          confirmTextEnabled: config.CONFIRM_TEXT_ENABLED,
+          via: 'message',
+          text,
+          sessionStatus: session.status,
+          hasPendingDocument: Boolean(session.pendingDocumentId),
+        });
+        if (textConfirm === 'button_only') {
           const [assistantMsg] = await db.insert(agentMessages).values({
             sessionId: id,
             role: 'assistant',
@@ -413,14 +422,16 @@ export async function registerAgentRoutes(app: FastifyInstance) {
           });
           return reply.send(msgToDto(assistantMsg!));
         }
-        const confirmMsg = await confirmPendingPayment({
-          sessionId: id,
-          clientId: request.clientId,
-          session,
-          requestId: request.id,
-          via: 'message',
-        });
-        return reply.send(msgToDto(confirmMsg));
+        if (textConfirm === 'proceed' || textConfirm === 'idempotent_otp') {
+          const confirmMsg = await confirmPendingPayment({
+            sessionId: id,
+            clientId: request.clientId,
+            session,
+            requestId: request.id,
+            via: 'message',
+          });
+          return reply.send(msgToDto(confirmMsg));
+        }
       }
 
       // Freeze payment fields while awaiting OTP — do not let AI swap pendingDocumentId.
@@ -921,11 +932,6 @@ async function getSession(sessionId: string, { clientId, loginId }: FastifyReque
 function isCancelText(text: string): boolean {
   const t = text.trim().toLowerCase().replace(/[.!?…]+$/u, '').trim();
   return /^(нет|не|отмена|отменить|отклонить|отмени(?:те)? (?:этот )?плат[её]ж|не отправляй(?:те)?(?: (?:этот )?плат[её]ж)?|cancel|no)$/u.test(t);
-}
-
-function isConfirmText(text: string): boolean {
-  const t = text.trim().toLowerCase().replace(/[.!?…]+$/u, '').trim();
-  return /^(да|подтверждаю|подтвердить|отправляй|отправь|yes|ok|ок)$/u.test(t);
 }
 
 async function applyAiPendingState(params: {
