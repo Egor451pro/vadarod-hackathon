@@ -10,8 +10,9 @@ export interface VoiceEngine {
   onError(handler: (message: string) => void): () => void;
   onSpeakingChange(handler: (speaking: boolean) => void): () => void;
   onListeningChange(handler: (listening: boolean) => void): () => void;
-  startListening(): Promise<void>;
+  startListening(duringReply?: boolean, manual?: boolean): Promise<void>;
   stop(): void;
+  cancelListening(): void;
   speak(text: string, speaker: VoiceSpeaker, onCaption?: (text: string) => void): Promise<void>;
   interrupt(): void;
   dispose(): void;
@@ -25,6 +26,7 @@ export class DemoVoice implements VoiceEngine {
   private listeningHandlers = new Set<(listening: boolean) => void>();
   private timer: ReturnType<typeof setTimeout> | null = null;
   private listening = false;
+  private manual = false;
 
   onTranscript(handler: (text: string, meta?: { final?: boolean }) => void) {
     this.transcriptHandlers.add(handler);
@@ -59,9 +61,11 @@ export class DemoVoice implements VoiceEngine {
     }
   }
 
-  async startListening() {
+  async startListening(_duringReply = false, manual = false) {
     this.clearTimer();
+    this.manual = manual;
     this.setListening(true);
+    if (manual) return;
     this.timer = setTimeout(() => {
       this.timer = null;
       this.setListening(false);
@@ -70,6 +74,14 @@ export class DemoVoice implements VoiceEngine {
   }
 
   stop() {
+    const finalize = this.manual && this.listening;
+    this.cancelListening();
+    if (finalize) {
+      for (const handler of this.transcriptHandlers) handler(DEMO_PHRASE, { final: true });
+    }
+  }
+
+  cancelListening() {
     this.clearTimer();
     this.setListening(false);
   }
@@ -83,6 +95,6 @@ export class DemoVoice implements VoiceEngine {
   }
 
   dispose() {
-    this.stop();
+    this.cancelListening();
   }
 }

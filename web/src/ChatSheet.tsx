@@ -15,10 +15,12 @@ import * as api from "./api";
 import { AiLogo } from "./AiLogo";
 import { Blocks, type UiActionEvent } from "./Blocks";
 import { HomeIcon } from "./HomeIcon";
+import { paymentRehearsalAmount, paymentRehearsalPeriod, paymentRehearsalPrompt } from "./paymentRehearsal";
 import { BrowserVoice } from "./voice/BrowserVoice";
 import { DemoVoice, type VoiceEngine } from "./voice/DemoVoice";
 
 const voicePreference = "assistant-voice";
+const micHoldMs = 260;
 const voiceLabels: Record<VoiceSpeaker, string> = {
   xenia: "Ксения",
   aidar: "Айдар",
@@ -62,6 +64,8 @@ type VoiceGate = {
   online: boolean;
 };
 
+type MicPress = { pointerId: number; timer: number; started: boolean; ready: boolean };
+
 type DemoFault = "none" | "bank_500" | "ambiguous" | "empty";
 
 type Props = {
@@ -74,6 +78,7 @@ type Props = {
 };
 
 const QUICK_PROMPTS = [
+  paymentRehearsalPrompt,
   "Покажи календарь кэша",
   "Как в прошлый раз, но +10%",
   "Прогноз баланса на 14 дней",
@@ -85,74 +90,30 @@ function errorMessage(error: unknown) {
   return error instanceof Error ? error.message : "Не удалось выполнить запрос. Попробуйте ещё раз.";
 }
 
-function buildCashflowBlocks(rehearsalAmount = 2600, rehearsalDate = "2026-12-18"): AgentUiBlock[] {
-  const closing18 = 4000 - rehearsalAmount;
-  const risk18 = closing18 < 2000;
-  const closing20 = closing18 + 11000;
-
-  return [
-    {
-      type: "calendar_cashflow",
-      id: "cashflow-calendar",
-      title: "Календарь кэша",
-      month: "Декабрь",
-      summary: `С учётом планируемого платежа ${rehearsalAmount} BYN`,
-      days: [
-        {
-          date: "2026-12-16",
-          opening: "24950.00",
-          closing: "28150.00",
-          risk: false,
-          expandable: true,
-          events: [{ type: "inflow", amount: "3200.00", title: "Оплата от ООО «Белта»" }],
-        },
-        {
-          date: rehearsalDate,
-          opening: "28150.00",
-          closing: closing18.toFixed(2),
-          risk: risk18,
-          expandable: true,
-          events: [
-            { type: "outflow", amount: "24150.00", title: "Аренда и ФСЗН" },
-            { type: "rehearsal", amount: rehearsalAmount.toFixed(2), title: "Планируемый платёж" },
-          ],
-        },
-        {
-          date: "2026-12-20",
-          opening: closing18.toFixed(2),
-          closing: closing20.toFixed(2),
-          risk: closing20 < 2000,
-          expandable: true,
-          events: [{ type: "inflow", amount: "11000.00", title: "Выручка по эквайрингу" }],
-        },
-      ],
-    },
-    {
-      type: "rehearsal_controls",
-      id: "cashflow-rehearsal",
-      title: "Репетиция платежа",
-      amount: String(rehearsalAmount),
-      date: rehearsalDate,
-      hint: "Подвигайте ползунок или напишите «а если 500?» — календарь обновится на месте",
-      minAmount: "500",
-      maxAmount: "6000",
-    },
-    {
-      type: "insight",
-      title: risk18 ? "Что можно сделать" : "Запас достаточный",
-      severity: risk18 ? "warning" : "info",
-      body: risk18
-        ? "При этой сумме остаток 18 дек. проседает. Уменьшите платёж или перенесите на 20-е число."
-        : "Остаток по счёту остаётся комфортным даже с учётом платежа.",
-    },
-  ];
+function parseRehearsalAmount(query: string): number | undefined {
+  const match = /^(?:а\s*если\s*|сумма\s*)?(\d+(?:[   ]\d{3})*(?:[.,]\d{1,2})?)\s*(?:byn|руб(?:лей|ля)?\.?)?\s*[?!.]?$/iu.exec(query);
+  if (!match) return;
+  const amount = Number(match[1].replace(/\s/gu, "").replace(",", "."));
+  if (amount >= paymentRehearsalAmount.min && amount <= paymentRehearsalAmount.max) return amount;
 }
 
-function parseRehearsalAmount(query: string): number | null {
-  const match = query.match(/(?:а\s*если|репетиц\S*|поставь|измени\S*|сумм\S*)\D*(\d{2,6})/i);
-  if (!match) return null;
-  const val = Number(match[1]);
-  return Number.isFinite(val) && val > 0 ? val : null;
+function isCashflowPrompt(query: string) {
+  return /календар|кэш|разрыв/iu.test(query);
+}
+
+function paymentRehearsalMessage(): AgentMessage {
+  return {
+    id: crypto.randomUUID(),
+    role: "assistant",
+    text: "Проверьте, когда можно заплатить поставщику по прогнозу.",
+    createdAt: new Date().toISOString(),
+    blocks: [{
+      type: "payment_rehearsal_demo",
+      amount: paymentRehearsalAmount.initial,
+      date: paymentRehearsalPeriod.payment,
+      delayed: false,
+    }],
+  };
 }
 
 function buildFaultReply(fault: DemoFault): { text: string; blocks: AgentUiBlock[] } | null {
@@ -277,12 +238,6 @@ function buildLocalAssistantReply(query: string): { text: string; blocks: AgentU
   if (/плат[её]ж|оплат|перевод|переведи|перевести/u.test(lower)) {
     return { text: "Не удалось связаться с банком. Для нового черновика откройте чат ещё раз после восстановления связи.", blocks: [] };
   }
-  if (lower.includes("календар") || lower.includes("кэш") || lower.includes("разрыв")) {
-    return {
-      text: "Собрал календарь кэша на декабрь. Риск кассового разрыва отмечен 18-го числа — можно сразу подвигать сумму ниже.",
-      blocks: buildCashflowBlocks(2600, "2026-12-18"),
-    };
-  }
 
   return {
     text: "Проверил текущий остаток и динамику списаний за последние 14 дней.",
@@ -313,15 +268,21 @@ function buildLocalAssistantReply(query: string): { text: string; blocks: AgentU
 
 export function ChatSheet({ token, loadingProfile = false, initialPrompt, autoStartVoice = false, demoFault = "none", onClose }: Props) {
   const [session, setSession] = useState<AgentSession | null>(null);
-  const [localMessages, setLocalMessages] = useState<AgentMessage[]>([]);
+  const [outgoingMessage, setOutgoingMessage] = useState<AgentMessage | null>(null);
+  const [localMessages, setLocalMessages] = useState<AgentMessage[]>(() =>
+    initialPrompt === paymentRehearsalPrompt ? [paymentRehearsalMessage()] : []);
   const [localFlow, setLocalFlow] = useState<"idle" | "draft" | "otp">("idle");
   const [explanations, setExplanations] = useState<AgentMessage[]>([]);
-  const [text, setText] = useState(initialPrompt ?? "");
+  const [text, setText] = useState(initialPrompt === paymentRehearsalPrompt ? "" : initialPrompt ?? "");
   const [busy, setBusy] = useState<string | null>(null);
   const [error, setError] = useState<string | null>(null);
   const [needsRefresh, setNeedsRefresh] = useState(false);
   const [sessionAttempt, setSessionAttempt] = useState(0);
   const [listening, setListening] = useState(false);
+  const [holdingMic, setHoldingMic] = useState(false);
+  const micPress = useRef<MicPress | null>(null);
+  const skipMicClick = useRef(false);
+  const manualVoice = useRef(false);
   const [liveTranscript, setLiveTranscript] = useState("");
   const [voiceCaption, setVoiceCaption] = useState("");
   const [lastVoiceRequest, setLastVoiceRequest] = useState("");
@@ -332,7 +293,6 @@ export function ChatSheet({ token, loadingProfile = false, initialPrompt, autoSt
   const [speaking, setSpeaking] = useState(false);
   const conversationTurn = useRef(0);
   const [voiceFlowActive, setVoiceFlowActive] = useState(false);
-  const [updatedBlockIds, setUpdatedBlockIds] = useState<Set<string>>(() => new Set());
   const [demoFaults, setDemoFaults] = useState<DemoFaults>({
     api500: false,
     searchEmpty: false,
@@ -360,6 +320,7 @@ export function ChatSheet({ token, loadingProfile = false, initialPrompt, autoSt
   const submitTextRef = useRef<(query: string, options?: { fromVoice?: boolean }) => void>(() => {});
   const animatedIdsRef = useRef(new Set<string>());
   const sessionSeededRef = useRef(false);
+  const sheetRef = useRef<HTMLDivElement>(null);
   const panelRef = useRef<HTMLDivElement>(null);
   const logRef = useRef<HTMLDivElement>(null);
   const end = useRef<HTMLDivElement>(null);
@@ -388,28 +349,17 @@ export function ChatSheet({ token, loadingProfile = false, initialPrompt, autoSt
     voice.interrupt();
   }
 
-  function flashUpdatedBlocks(ids: string[]) {
-    setUpdatedBlockIds(new Set(ids));
-    window.setTimeout(() => setUpdatedBlockIds(new Set()), 950);
-  }
-
-  function updateCashflowInPlace(amount: number, date = "2026-12-18"): boolean {
-    let found = false;
-    const freshBlocks = buildCashflowBlocks(amount, date);
-    setLocalMessages((current) =>
-      current.map((msg) => {
-        const hasCalendar = msg.blocks.some((b) => "id" in b && b.id === "cashflow-calendar");
-        if (!hasCalendar) return msg;
-        found = true;
-        return {
-          ...msg,
-          text: `Обновил расчёт под ${amount} BYN на месте — проверьте остаток в календаре.`,
-          blocks: freshBlocks,
-        };
-      }),
-    );
-    if (found) flashUpdatedBlocks(["cashflow-calendar", "cashflow-rehearsal"]);
-    return found;
+  function updatePaymentRehearsal(messageId: string, changes: Partial<Pick<
+    Extract<AgentUiBlock, { type: "payment_rehearsal_demo" }>, "amount" | "date" | "delayed"
+  >>) {
+    setLocalMessages((current) => current.map((message) => message.id === messageId
+      ? {
+          ...message,
+          blocks: message.blocks.map((block) => block.type === "payment_rehearsal_demo"
+            ? { ...block, ...changes }
+            : block),
+        }
+      : message));
   }
 
   useEffect(() => {
@@ -514,7 +464,7 @@ export function ChatSheet({ token, loadingProfile = false, initialPrompt, autoSt
   }, [listening, voice]);
 
   useEffect(() => {
-    if (initialPrompt) setText(initialPrompt);
+    if (initialPrompt && initialPrompt !== paymentRehearsalPrompt) setText(initialPrompt);
   }, [initialPrompt]);
 
   useEffect(() => {
@@ -530,6 +480,31 @@ export function ChatSheet({ token, loadingProfile = false, initialPrompt, autoSt
     document.addEventListener("keydown", closeOnEscape);
     return () => document.removeEventListener("keydown", closeOnEscape);
   }, [onClose, voiceSettingsOpen]);
+
+  useEffect(() => {
+    if (import.meta.env.MODE !== "ios") return;
+    const viewport = window.visualViewport;
+    const sheet = sheetRef.current;
+    if (!viewport || !sheet) return;
+
+    function syncViewport() {
+      if (!viewport || !sheet) return;
+      const log = logRef.current;
+      const atEnd = log && log.scrollHeight - log.clientHeight - log.scrollTop < 32;
+      sheet.style.top = `${viewport.offsetTop}px`;
+      sheet.style.height = `${viewport.height}px`;
+      sheet.toggleAttribute("data-keyboard-open", document.documentElement.clientHeight - viewport.height > 100);
+      if (atEnd) log.scrollTop = log.scrollHeight;
+    }
+
+    syncViewport();
+    viewport.addEventListener("resize", syncViewport);
+    viewport.addEventListener("scroll", syncViewport);
+    return () => {
+      viewport.removeEventListener("resize", syncViewport);
+      viewport.removeEventListener("scroll", syncViewport);
+    };
+  }, []);
 
   useEffect(() => {
     if (!token) return;
@@ -599,6 +574,8 @@ export function ChatSheet({ token, loadingProfile = false, initialPrompt, autoSt
     const offSpeaking = voice.onSpeakingChange(setSpeaking);
     const offListening = voice.onListeningChange(setListening);
     return () => {
+      if (micPress.current) window.clearTimeout(micPress.current.timer);
+      micPress.current = null;
       offTranscript();
       conversationTurn.current++;
       offError();
@@ -641,14 +618,14 @@ export function ChatSheet({ token, loadingProfile = false, initialPrompt, autoSt
     };
   }, [sessionId, awaitingStatus, busy, needsRefresh, token]);
 
-  const messageCount = (session?.messages.length ?? 0) + localMessages.length + explanations.length;
+  const messageCount = (session?.messages.length ?? 0) + localMessages.length + explanations.length + Number(!!outgoingMessage);
 
   function speakReply(text: string | null | undefined, fromVoice: boolean, signal?: AbortSignal, resumeListening = true) {
     if (!fromVoice || !text || signal?.aborted) return;
     const turn = ++conversationTurn.current;
     setVoiceCaption("");
     const playback = voice.speak(text, speaker, setVoiceCaption);
-    if (!resumeListening) return;
+    if (!resumeListening || manualVoice.current) return;
     // Let the refreshed session render before deciding whether the microphone
     // can reopen. Payment confirmation and signing require a separate turn.
     const resume = async () => {
@@ -701,6 +678,7 @@ export function ChatSheet({ token, loadingProfile = false, initialPrompt, autoSt
     setNeedsRefresh(true);
     const next = await api.getSession(token, id);
     setSession(next);
+    setOutgoingMessage(null);
     syncDemoFaults(next);
     setNeedsRefresh(false);
   }
@@ -722,7 +700,7 @@ export function ChatSheet({ token, loadingProfile = false, initialPrompt, autoSt
     }
   }
 
-  const messages = [...(session?.messages ?? []), ...localMessages, ...explanations]
+  const messages = [...(session?.messages ?? []), ...localMessages, ...explanations, ...(outgoingMessage ? [outgoingMessage] : [])]
     .sort((a, b) => a.createdAt.localeCompare(b.createdAt));
   const lastMessage = messages.at(-1);
   useEffect(() => {
@@ -753,7 +731,7 @@ export function ChatSheet({ token, loadingProfile = false, initialPrompt, autoSt
   const canCancelByText = canCancel && isCancelPhrase(trimmedText);
   const canSubmit = canCompose && Boolean(trimmedText) && (!awaitingOtp || canCancelByText);
   const canListen = online
-    ? Boolean(session && session.status !== "closed" && !needsRefresh && (canCompose || speaking || listening))
+    ? Boolean(session && session.status !== "closed" && !needsRefresh && !busy && (canCompose || speaking || listening))
     : !loadingProfile && !token && !awaitingOtp;
 
   voiceGateRef.current = {
@@ -774,15 +752,54 @@ export function ChatSheet({ token, loadingProfile = false, initialPrompt, autoSt
     }
     if (!canCompose || awaitingOtp) return;
     const fromVoice = options?.fromVoice === true;
+    if (!fromVoice) voice.cancelListening();
     voice.interrupt();
     setLastVoiceRequest(fromVoice && online ? trimmed : "");
     setVoiceFlowActive(fromVoice);
-    // Online session always hits the API — local stubs are offline-only.
+    if (normalizePhrase(trimmed) === normalizePhrase(paymentRehearsalPrompt) ||
+        (!token && demoFault === "none" && isCashflowPrompt(trimmed))) {
+      const reply = paymentRehearsalMessage();
+      setLocalMessages((current) => [
+        ...current,
+        { id: crypto.randomUUID(), role: "user", text: trimmed, blocks: [], createdAt: reply.createdAt },
+        reply,
+      ]);
+      setText("");
+      if (fromVoice) speakReply(reply.text, true);
+      return;
+    }
+    const amount = parseRehearsalAmount(trimmed);
+    const rehearsalMessage = [...localMessages].reverse().find(
+      (message) => message.blocks.some((block) => block.type === "payment_rehearsal_demo"));
+    if (amount !== undefined && rehearsalMessage && !currentDraft && !recipientSelection &&
+        (lastMessage?.id === rehearsalMessage.id || /^(?:а\s*если|сумма)(?=\s|\d)/iu.test(trimmed))) {
+      setLocalMessages((current) => [...current, {
+        id: crypto.randomUUID(), role: "user", text: trimmed, blocks: [], createdAt: new Date().toISOString(),
+      }, {
+        ...paymentRehearsalMessage(),
+        text: "Пересчитал прогноз.",
+        blocks: rehearsalMessage.blocks.map((block) => block.type === "payment_rehearsal_demo" ? { ...block, amount } : block),
+      }]);
+      setText("");
+      return;
+    }
+    const userMsg: AgentMessage = {
+      id: crypto.randomUUID(),
+      role: "user",
+      text: trimmed,
+      blocks: [],
+      createdAt: new Date().toISOString(),
+    };
+    setText("");
     if (token && sessionId && canSend) {
+      setOutgoingMessage(userMsg);
       void run("Анализирую запрос…", async (signal) => {
-        const result = await api.sendMessage(token, sessionId, trimmed);
+        const result = await api.sendMessage(token, sessionId, trimmed).catch((err) => {
+          setOutgoingMessage(null);
+          if (!signal.aborted) setText(trimmed);
+          throw err;
+        });
         if (signal.aborted) return;
-        setText("");
         setSession(current => {
           if (!current || current.id !== sessionId || current.messages.some(message => message.id === result.id)) return current;
           return { ...current, messages: [...current.messages, result] };
@@ -800,16 +817,7 @@ export function ChatSheet({ token, loadingProfile = false, initialPrompt, autoSt
       });
       return;
     }
-    const now = new Date().toISOString();
-    const userMsg: AgentMessage = {
-      id: crypto.randomUUID(),
-      role: "user",
-      text: trimmed,
-      blocks: [],
-      createdAt: now,
-    };
     setLocalMessages((current) => [...current, userMsg]);
-    setText("");
     void run("Думаю над ответом…", async (signal) => {
       await new Promise((resolve) => window.setTimeout(resolve, 650));
       if (signal.aborted) return;
@@ -827,11 +835,6 @@ export function ChatSheet({ token, loadingProfile = false, initialPrompt, autoSt
           },
         ]);
         speakReply(faultReply.text, fromVoice, signal);
-        return;
-      }
-
-      const rehearsalAmt = parseRehearsalAmount(trimmed);
-      if (rehearsalAmt !== null && updateCashflowInPlace(rehearsalAmt)) {
         return;
       }
 
@@ -941,20 +944,18 @@ export function ChatSheet({ token, loadingProfile = false, initialPrompt, autoSt
   function onCancel(refusal?: string, fromVoice = false) {
     if (!canCancel || blocked) return;
     setVoiceFlowActive(false);
-    stopListening();
+    voice.cancelListening();
+    const refusalMessage: AgentMessage | undefined = refusal ? {
+      id: crypto.randomUUID(), role: "user", text: refusal, blocks: [], createdAt: new Date().toISOString(),
+    } : undefined;
+    if (refusalMessage) {
+      setText("");
+      setLocalMessages((current) => [...current, refusalMessage]);
+    }
     if (!token || !sessionId) {
       setLocalFlow("idle");
       setLocalMessages((current) => [
         ...current,
-        ...(refusal
-          ? [{
-            id: crypto.randomUUID(),
-            role: "user" as const,
-            text: refusal,
-            blocks: [],
-            createdAt: new Date().toISOString(),
-          }]
-          : []),
         {
           id: crypto.randomUUID(),
           role: "assistant",
@@ -966,18 +967,14 @@ export function ChatSheet({ token, loadingProfile = false, initialPrompt, autoSt
       return;
     }
     void run("Отменяем платёж…", async (signal) => {
-      const result = await api.cancelSession(token, sessionId);
+      const result = await api.cancelSession(token, sessionId).catch((err) => {
+        if (refusalMessage) {
+          setLocalMessages((current) => current.filter((message) => message.id !== refusalMessage.id));
+          if (!signal.aborted) setText(refusalMessage.text ?? "");
+        }
+        throw err;
+      });
       if (signal.aborted) return;
-      if (refusal) {
-        setLocalMessages((current) => [...current, {
-          id: crypto.randomUUID(),
-          role: "user",
-          text: refusal,
-          blocks: [],
-          createdAt: result.createdAt ?? new Date().toISOString(),
-        }]);
-        setText("");
-      }
       await refresh(sessionId);
       speakReply(result.text, fromVoice, signal);
     });
@@ -1023,12 +1020,9 @@ export function ChatSheet({ token, loadingProfile = false, initialPrompt, autoSt
       onExplain(source);
       return;
     }
-    if (event.actionId === "rehearsal.apply" && event.payload) {
-      const amt = Number(event.payload.amount);
-      const dt = typeof event.payload.date === "string" ? event.payload.date : "2026-12-18";
-      if (Number.isFinite(amt) && updateCashflowInPlace(amt, dt)) {
-        return;
-      }
+    if (event.actionId === "payment-rehearsal.open") {
+      submitText(paymentRehearsalPrompt);
+      return;
     }
     if (!token || !sessionId) return;
     stopListening();
@@ -1051,9 +1045,10 @@ export function ChatSheet({ token, loadingProfile = false, initialPrompt, autoSt
 
   voiceActionsRef.current = { cancelDraft: onCancel, onConfirm };
 
-  async function startListening() {
+  async function startListening(manual = false) {
     conversationTurn.current++;
-    if (awaitingOtp && !canCancel) return;
+    if (busyRef.current || (awaitingOtp && !canCancel)) return false;
+    manualVoice.current = manual;
     abortActiveRun();
     // Barge-in: stop TTS immediately, then start a new recording.
     voice.interrupt();
@@ -1061,22 +1056,56 @@ export function ChatSheet({ token, loadingProfile = false, initialPrompt, autoSt
     setLiveTranscript("");
     setVoiceFlowActive(true);
     try {
-      await voice.startListening();
+      await voice.startListening(false, manual);
+      return true;
     } catch {
-      setVoiceFlowActive(false);
-      setError("Не удалось включить микрофон. Проверьте разрешение в браузере.");
+      if (!manual || micPress.current?.started) {
+        setVoiceFlowActive(false);
+        setError("Не удалось включить микрофон. Проверьте разрешение в браузере.");
+      }
+      return false;
     }
   }
 
   function onMicToggle() {
     conversationTurn.current++;
-    if (listening) {
+    if (listening || speaking) {
+      manualVoice.current = true;
       voice.interrupt();
       stopListening();
       setVoiceFlowActive(false);
       return;
     }
     void startListening();
+  }
+
+  function onMicPointerDown(event: React.PointerEvent<HTMLButtonElement>) {
+    if (!event.isPrimary || event.button !== 0 || !canListen || listening || micPress.current) return;
+    skipMicClick.current = false;
+    event.currentTarget.setPointerCapture(event.pointerId);
+    const press = { pointerId: event.pointerId, timer: 0, started: false, ready: false };
+    press.timer = window.setTimeout(async () => {
+      press.started = true;
+      skipMicClick.current = true;
+      setHoldingMic(true);
+      press.ready = await startListening(true);
+    }, micHoldMs);
+    micPress.current = press;
+  }
+
+  function finishMicPress(event: React.PointerEvent<HTMLButtonElement>, canceled = false) {
+    const press = micPress.current;
+    if (!press || press.pointerId !== event.pointerId) return;
+    window.clearTimeout(press.timer);
+    micPress.current = null;
+    if (!press.started) return;
+    setHoldingMic(false);
+    if (canceled || !press.ready) {
+      voice.cancelListening();
+      setVoiceFlowActive(false);
+      return;
+    }
+    stopListening();
   }
 
   useEffect(() => {
@@ -1102,7 +1131,7 @@ export function ChatSheet({ token, loadingProfile = false, initialPrompt, autoSt
       : "idle";
 
   return (
-    <div className="sheet" role="dialog" aria-modal="true" aria-label="Чат агента">
+    <div ref={sheetRef} className={import.meta.env.MODE === "ios" ? "sheet sheet-ios" : "sheet"} role="dialog" aria-modal="true" aria-label="Чат агента">
       <div ref={panelRef} className={`sheet-panel${listening ? " voice-active" : ""}`}>
         <div className={`voice-ai-aura mode-${auraMode}`} aria-hidden="true">
           <div className="voice-ai-refract" />
@@ -1118,7 +1147,7 @@ export function ChatSheet({ token, loadingProfile = false, initialPrompt, autoSt
             <div className="sheet-brand-text">
               <strong>ИИ-ассистент</strong>
               <span className="sheet-sub">
-                {listening ? "Слушаю голос…" : busy ? busy : online ? "Онлайн" : token || loadingProfile ? (error ? "Нет соединения" : "Подключаемся…") : "Деморежим"}
+                {online ? "Онлайн" : token || loadingProfile ? (error ? "Нет соединения" : "Подключаемся…") : "Деморежим"}
               </span>
             </div>
           </div>
@@ -1243,13 +1272,13 @@ export function ChatSheet({ token, loadingProfile = false, initialPrompt, autoSt
                 }}
                 onProgress={() => scrollChatToEnd()}
                 disabled={blocked}
-                updatedBlockIds={updatedBlockIds}
                 onConfirm={message.id === confirmMessage?.id ? () => onConfirm() : undefined}
                 onCancel={message.id === confirmMessage?.id || message.id === otpMessage?.id ? () => onCancel() : undefined}
                 activeRecipientSelection={recipientSelection}
                 onCancelRecipientSelection={() => onCancel()}
                 onOtp={message.id === otpMessage?.id ? onOtp : undefined}
                 onUiAction={event => onUiAction(event, message)}
+                onPaymentRehearsalChange={(changes) => updatePaymentRehearsal(message.id, changes)}
               />
             )
           ))}
@@ -1296,12 +1325,12 @@ export function ChatSheet({ token, loadingProfile = false, initialPrompt, autoSt
                 <span /><span /><span /><span /><span />
               </div>
               <span className="voice-ai-label">
-                {liveTranscript || "Слушаю… говорите"}
+                {liveTranscript || (holdingMic ? "Отпустите, чтобы отправить" : "Слушаю… говорите")}
               </span>
               <button
                 type="button"
                 className="voice-stop-btn"
-                aria-label="Остановить микрофон"
+                aria-label="Закончить фразу"
                 onClick={onMicToggle}
               >
                 <HomeIcon name="stop" />
@@ -1311,15 +1340,26 @@ export function ChatSheet({ token, loadingProfile = false, initialPrompt, autoSt
 
           <form className={`chat-input${listening ? " listening" : ""}`} onSubmit={onSend}>
             <button
-              className={`mic-btn${listening ? " active" : ""}`}
+              className={`mic-btn${listening || speaking ? " active" : ""}`}
               type="button"
-              aria-label={listening ? "Остановить микрофон" : speaking ? "Перебить ответ и говорить" : "Включить микрофон"}
+              aria-label={listening ? "Закончить фразу" : speaking ? "Остановить озвучку" : "Включить микрофон"}
               aria-pressed={listening}
-              title={speaking ? "Перебить озвучку" : "Голосовой ввод"}
+              title={listening || speaking ? "Остановить" : "Нажмите или удерживайте, чтобы говорить"}
               disabled={!canListen}
-              onClick={onMicToggle}
+              onPointerDown={onMicPointerDown}
+              onPointerUp={finishMicPress}
+              onPointerCancel={(event) => finishMicPress(event, true)}
+              onLostPointerCapture={(event) => finishMicPress(event, true)}
+              onContextMenu={(event) => event.preventDefault()}
+              onClick={(event) => {
+                if (event.detail > 0 && skipMicClick.current) {
+                  skipMicClick.current = false;
+                  return;
+                }
+                onMicToggle();
+              }}
             >
-              <HomeIcon name={listening ? "stop" : "mic"} />
+              <HomeIcon name={listening || speaking ? "stop" : "mic"} />
             </button>
             <input
               ref={composerInput}
@@ -1356,7 +1396,7 @@ function ProgressiveMessage({
   onDone,
   onProgress,
   disabled,
-  updatedBlockIds,
+  onPaymentRehearsalChange,
   onConfirm,
   onCancel,
   onOtp,
@@ -1369,7 +1409,7 @@ function ProgressiveMessage({
   onDone: (id: string) => void;
   onProgress: () => void;
   disabled?: boolean;
-  updatedBlockIds?: Set<string>;
+  onPaymentRehearsalChange?: React.ComponentProps<typeof Blocks>["onPaymentRehearsalChange"];
   onConfirm?: () => void;
   onCancel?: () => void;
   onOtp?: (code: string) => void;
@@ -1377,7 +1417,12 @@ function ProgressiveMessage({
   activeRecipientSelection?: string;
   onCancelRecipientSelection?: () => void;
 }) {
-  const fullText = message.text ?? "";
+  const text = message.text?.trim() ?? "";
+  const textInCard = message.blocks.some((block) =>
+    (block.type === "insight" && block.body.trim() === text) ||
+    (block.type === "forecast" && block.rationale.trim() === text) ||
+    (block.type === "runway" && block.detail.trim() === text));
+  const fullText = textInCard ? "" : text;
   const words = fullText ? fullText.split(/(\s+)/) : [];
   const totalWords = words.length;
   const totalBlocks = message.blocks.length;
@@ -1457,7 +1502,7 @@ function ProgressiveMessage({
           <Blocks
             blocks={visibleBlocks}
             disabled={disabled}
-            updatedBlockIds={updatedBlockIds}
+            onPaymentRehearsalChange={onPaymentRehearsalChange}
             onConfirm={onConfirm}
             onCancel={onCancel}
             onOtp={onOtp}
