@@ -1,6 +1,6 @@
 import type { AiMessage } from './interface.js';
 import type { Intent } from './demo.js';
-import { OpenAiCompatibleProvider } from './openai.js';
+import { historyForLlm, OpenAiCompatibleProvider } from './openai.js';
 import { createBankFailureWording } from './bankFailure.js';
 
 const intents: Intent[] = ['balance', 'search_ops', 'expenses', 'repeat_payment', 'create_payment', 'forecast', 'runway', 'cashflow', 'explain', 'clarify'];
@@ -23,8 +23,8 @@ export async function classifyIntent(
       response_format: { type: 'json_object' },
       messages: [
         { role: 'system', content: 'Определи намерение банковского запроса. Верни JSON с полем intent. Допустимые значения: balance, search_ops, expenses, repeat_payment, create_payment, forecast, runway, cashflow, explain, clarify. Не выполняй операции. При неоднозначности выбери clarify.' },
-        ...history.slice(-6).filter((message) => message.role !== 'system').map((message) => ({ role: message.role, content: message.text })),
-        { role: 'user', content: text },
+        ...historyForLlm(history, true).slice(-6),
+        { role: 'user', content: text.slice(0, 500) },
       ],
     }),
   };

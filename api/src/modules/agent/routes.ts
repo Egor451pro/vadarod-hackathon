@@ -31,6 +31,7 @@ import {
 } from './pendingConfirmation.js';
 import { classifyConfirmAttempt } from './confirmPolicy.js';
 import { isConfirmText } from './confirmText.js';
+import { t } from '../../ai/i18n.js';
 
 const aiProvider = createAiProvider(config);
 const paymentAcceptedText = 'Платёж отправлен. Статус обновится автоматически.';
@@ -445,8 +446,7 @@ export async function registerAgentRoutes(app: FastifyInstance) {
           const [assistantMsg] = await db.insert(agentMessages).values({
             sessionId: id,
             role: 'assistant',
-            text:
-              'Текстовое подтверждение отключено. Нажмите кнопку «Перейти к подписанию» в карточке платежа.',
+            text: t('ru', 'buttonOnlyConfirm'),
             blocks: [
               {
                 type: 'actions',

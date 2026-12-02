@@ -61,7 +61,22 @@ function mockBankFetch(opts: {
         clientId: 1,
         currency: { code: '933', alphaCode: 'BYN' },
         balance: '5000.00',
+        available: '5000.00',
+        ledger: '5000.00',
+        reserved: '0.00',
       });
+    }
+    if (url.pathname.includes('/scheduled-payments')) {
+      return json([{
+        date: '2099-01-15',
+        amount: '100.00',
+        counterpartyName: 'ООО Альфа',
+        account: VALID_IBAN,
+        purpose: 'Аренда',
+      }]);
+    }
+    if (url.pathname.includes('/scheduled-inflows')) {
+      return json([]);
     }
     if (method === 'POST' && url.pathname.endsWith('/documents')) {
       return json({ id: 99 }, 201);
@@ -183,6 +198,43 @@ test('gate M05: default DemoAiProvider (no inject) never calls drizzle createPay
     assert.ok(calls.some((c) => c.startsWith('PATCH /api/v1/clients/1/documents/')));
     assert.equal(drizzleDraft, false);
     assert.equal(typeof createDrizzleBankDataSource, 'function');
+  } finally {
+    globalThis.fetch = previous;
+  }
+});
+
+test('gate M06: where_money returns operations timeline via HTTP documents', async () => {
+  const calls: string[] = [];
+  const previous = globalThis.fetch;
+  globalThis.fetch = mockBankFetch({ onCalls: (c) => calls.push(c) });
+  try {
+    const { DemoAiProvider } = await import('../ai/demo.js');
+    const result = await new DemoAiProvider(drizzleStub).respond(
+      { clientId: 1, sessionId: 'gate-6', history: [], authToken: 'jwt' },
+      'Где мои деньги?',
+    );
+    assert.equal(result.intent, 'where_money');
+    assert.ok(calls.some((c) => c.includes('/documents')));
+    assert.ok(result.blocks.some((b) => b.type === 'operations' || b.type === 'explain'));
+  } finally {
+    globalThis.fetch = previous;
+  }
+});
+
+test('gate M07: forecast explain includes formula and gaps', async () => {
+  const previous = globalThis.fetch;
+  globalThis.fetch = mockBankFetch({});
+  try {
+    const { DemoAiProvider } = await import('../ai/demo.js');
+    const result = await new DemoAiProvider(drizzleStub).respond(
+      { clientId: 1, sessionId: 'gate-7', history: [], authToken: 'jwt' },
+      'Прогноз на 30 дней',
+    );
+    assert.equal(result.intent, 'forecast');
+    const explain = result.blocks.find((b) => b.type === 'explain');
+    assert.ok(explain && explain.type === 'explain');
+    assert.ok(explain.formula && /projected/i.test(explain.formula));
+    assert.ok((explain.gaps?.length ?? 0) > 0);
   } finally {
     globalThis.fetch = previous;
   }

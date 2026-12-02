@@ -77,13 +77,20 @@ type Props = {
 
 const QUICK_PROMPTS = [
   "Где мои деньги?",
-  "Проверь счёт МотоДетали (рентген)",
-  "Закрой аренду, ФСЗН и МотоДеталь, оставь 5000 BYN",
-  "План спасения кассового разрыва",
-  "Запомни: несгораемый остаток 5000 BYN",
+  "Повтори последний платёж",
   paymentRehearsalPrompt,
   "Покажи календарь кэша",
+  "Прогноз на 30 дней",
 ];
+
+/** Client-only killer prototypes — off by default; enable via localStorage vadarod.killer=1 */
+function killerPrototypesEnabled() {
+  try {
+    return localStorage.getItem("vadarod.killer") === "1";
+  } catch {
+    return false;
+  }
+}
 
 function errorMessage(error: unknown) {
   if (error instanceof TypeError) return "Нет связи с сервисом. Проверьте подключение и попробуйте ещё раз.";
@@ -716,8 +723,8 @@ export function ChatSheet({ token, loadingProfile = false, initialPrompt, autoSt
     setLastVoiceRequest(fromVoice && online ? trimmed : "");
     setVoiceFlowActive(fromVoice);
 
-    // Killer features + Safe Structured Memory + Prompt Injection Guard (works both online & offline).
-    const killerReply = matchKillerFeatureIntent(trimmed);
+    // Optional client prototypes (not live bank API) — only if explicitly enabled.
+    const killerReply = killerPrototypesEnabled() ? matchKillerFeatureIntent(trimmed) : null;
     if (killerReply) {
       const now = new Date().toISOString();
       setLocalMessages((current) => [
