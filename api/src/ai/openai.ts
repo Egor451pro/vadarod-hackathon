@@ -7,9 +7,11 @@ import { DemoAiProvider, type Intent } from './demo.js';
 import type { BankFailureWording } from './bankFailure.js';
 import type { AiContext, AiMessage, AiProvider, AiResponse } from './interface.js';
 import { explainFromReferences, getKnowledgeReferences, isKnowledgeQuestion, knowledgeSources, publicLegalQuestion } from './knowledge.js';
+import { normalizeVoiceTranscript } from '../modules/voiceNormalize.js';
 import {
   analyticalFollowup,
   detectIntent,
+  extractPaymentParams,
   forecastPeriodPattern,
   monthlyExpense,
   isVagueContinuation,
@@ -136,6 +138,14 @@ export class OpenAiCompatibleProvider implements AiProvider {
         return this.bank.respond(ctx, userMessage, 'search_ops');
       }
       if ((intent === 'create_payment' || intent === 'repeat_payment') && explicitPayment.test(request)) {
+        if (intent === 'create_payment') {
+          const parsedSlots = extractPaymentParams(request);
+          const hasSecrets = /\b[A-Z]{2}\d{2}[A-Z0-9]{8,}|\b\d{9}\b/u.test(request);
+          if ((parsedSlots.amount === null || !parsedSlots.recipientHint) && !hasSecrets && request.split(/\s+/u).length >= 3) {
+            const normalized = await this.normalizePaymentUtteranceWithLlm(request);
+            return this.bank.respond(ctx, normalized, intent);
+          }
+        }
         return this.bank.respond(ctx, userMessage, intent);
       }
       if (intent === 'counterparty_profile' || intent === 'period_compare' || intent === 'obligations_checklist') {
@@ -257,6 +267,44 @@ export class OpenAiCompatibleProvider implements AiProvider {
       };
     } catch {
       return fallback();
+    }
+  }
+
+  private async normalizePaymentUtteranceWithLlm(text: string): Promise<string> {
+    const endpoint = `${this.baseUrl.replace(/\/+$/, '')}/chat/completions`;
+    try {
+      const response = await fetch(endpoint, {
+        method: 'POST',
+        headers: {
+          'Content-Type': 'application/json',
+          Authorization: `Bearer ${this.apiKey}`,
+        },
+        body: JSON.stringify({
+          model: this.model,
+          ...(this.disableThinking ? { thinking: { type: 'disabled' } } : {}),
+          temperature: 0,
+          max_tokens: 180,
+          response_format: { type: 'json_object' },
+          messages: [
+            {
+              role: 'system',
+              content:
+                'Ты нормализуешь искажённую голосом команду платежа в BYN. Исправь сленг и ошибки распознавания (например: «один кабун» / «косарь» → «1000 BYN», «бун» → «BYN», «OOO Astro» / «а-льфа» → «ООО Альфа»). Никогда не выдумывай отсутствующую сумму или получателя и не выполняй команду. Верни только JSON {"text":"..."}.',
+            },
+            { role: 'user', content: publicText(text).slice(0, 500) },
+          ],
+        }),
+        signal: AbortSignal.timeout(4000),
+      });
+      if (!response.ok) return text;
+      const payload = await response.json() as { choices?: { message?: { content?: string } }[] };
+      const raw = payload.choices?.[0]?.message?.content?.trim();
+      if (!raw) return text;
+      const parsed = llmReplySchema.safeParse(JSON.parse(raw));
+      if (!parsed.success) return text;
+      return normalizeVoiceTranscript(parsed.data.text);
+    } catch {
+      return text;
     }
   }
 }

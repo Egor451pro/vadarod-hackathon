@@ -35,8 +35,20 @@ function pickRecorderMimeType(): string | undefined {
 export function normalizeTranscript(text: string): string {
   let value = text.replace(/\s+/g, " ").trim();
   if (!value) return value;
-  // Spoken "О-о-о" / "о о о" → legal form ООО
-  value = value.replace(/(?<!\p{L})о(?:[\s\-–—]*о){2}(?!\p{L})/giu, "ООО");
+  // Spoken "О-о-о" / "о о о" / "OOO" → legal form ООО
+  value = value.replace(/(?<!\p{L})[oо](?:[\s\-–—]*[oо]){2}(?!\p{L})/giu, "ООО");
+  value = value.replace(/(?<!\p{L})ООО[\s\-–—]+/giu, "ООО ");
+  value = value.replace(/(?<!\p{L})а[\s\-–—]*льф([аеуы])(?!\p{L})/giu, "Альф$1");
+  value = value.replace(/(?<!\p{L})а[\s\-–—]*стр([аеуы])(?!\p{L})/giu, "Астр$1");
+  value = value.replace(/(?<!\p{L})(?:один|одна|1)\s*(?:ка[\s-]*бун|k[\s-]*boon|к[\s-]*(?:бун|byn))(?=[\s\-–—.,!?]|$)/giu, "1000 BYN ");
+  value = value.replace(/(?<!\p{L})(\d+)\s*(?:ка[\s-]*бун|k[\s-]*boon|к[\s-]*(?:бун|byn))(?=[\s\-–—.,!?]|$)/giu, (_, n: string) => `${Number(n) * 1000} BYN `);
+  value = value.replace(/(\d+\s*BYN)\s*[-–—]+\s*/giu, "$1 ");
+  value = value.replace(/(?<=\d\s*)(?:бун|boon|bun)(?!\p{L})/giu, "BYN");
+  value = value
+    .replace(/\bAstro\b/giu, "Астра")
+    .replace(/\bAlpha\b/giu, "Альфа")
+    .replace(/\bBeta\b/giu, "Бета")
+    .replace(/\bGamma\b/giu, "Гамма");
   value = value.replace(
     /(?<=(?:ООО|ОАО|РУП|УП|ИП|ЗАО|ЧУП|банк)\s+[\p{L}"«»-]{2,40})!+/giu,
     "",

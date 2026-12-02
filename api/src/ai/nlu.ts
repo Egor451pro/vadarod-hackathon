@@ -87,6 +87,8 @@ const COMMAND_STOPWORDS = new Set([
   'досье', 'профиль', 'карточка', 'карточку', 'кто', 'такой', 'такая', 'такие',
   'увеличь', 'увеличить', 'уменьши', 'уменьшить', 'прибавь', 'добавь', 'снизь',
   'больше', 'меньше', 'выше', 'ниже', 'год', 'года', 'году', 'лет',
+  'косарь', 'косаря', 'косарей', 'штука', 'штуки', 'штуку', 'штук',
+  'пятихатка', 'пятихатку', 'полторашка', 'полторашку', 'сотка', 'сотку',
 ]);
 
 export function extractDemoBankFault(text: string): string | undefined {
@@ -416,6 +418,31 @@ export function spokenValue(group: string): number {
 }
 
 function extractSpokenAmount(text: string): { amount: number; raw: string } | undefined {
+  const slang = new RegExp(
+    `(?<![\\p{L}\\p{N}])(?:(?<negative>минус\\s+|-\\s*)?(?:(?<count>${spokenGroup})\\s+)?)?(?<word>косар[ьяеюй]*|штук[аиу]?|пятихатк[аиу]?|полторашк[аиу]?|сотк[аиу]?)(?!\\p{L})`,
+    'iu',
+  ).exec(text);
+  if (slang?.groups?.word) {
+    const w = slang.groups.word.toLowerCase();
+    const base = w.startsWith('косар') || w.startsWith('штук')
+      ? 1000
+      : w.startsWith('полтораш')
+        ? 1500
+        : w.startsWith('пятихат')
+          ? 500
+          : 100;
+    const count = slang.groups.count ? spokenValue(slang.groups.count) : 1;
+    const amount = (slang.groups.negative ? -1 : 1) * base * count;
+    return { amount, raw: slang[0] };
+  }
+  const directK = text.match(/(?<![\p{L}\p{N}])(\d+)к(?!\p{L})/iu);
+  if (directK) {
+    return { amount: Number(directK[1]) * 1000, raw: directK[0] };
+  }
+  const kWithCurr = text.match(new RegExp(`(?<![\\p{L}\\p{N}])(\\d+)\\s+к\\s+${currency}(?!\\p{L})`, 'iu'));
+  if (kWithCurr) {
+    return { amount: Number(kWithCurr[1]) * 1000, raw: kWithCurr[0] };
+  }
   const thousands = spokenThousands.exec(text);
   const match = thousands ?? spokenRubles.exec(text);
   if (!match?.groups) return undefined;

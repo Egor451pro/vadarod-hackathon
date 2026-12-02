@@ -58,10 +58,14 @@ export function normalizeVoiceTranscript(text: string): string {
 
   // Spoken "О-о-о" / "о о о" / "OOO" → legal form ООО
   value = value.replace(/(?<!\p{L})[oо](?:[\s\-–—]*[oо]){2}(?!\p{L})/giu, 'ООО');
+  value = value.replace(/(?<!\p{L})ООО[\s\-–—]+/giu, 'ООО ');
+  value = value.replace(/(?<!\p{L})а[\s\-–—]*льф([аеуы])(?!\p{L})/giu, 'Альф$1');
+  value = value.replace(/(?<!\p{L})а[\s\-–—]*стр([аеуы])(?!\p{L})/giu, 'Астр$1');
 
-  // Spoken Whisper slang/transliterations for BYN thousands ("1 к бун", "один кабун", "один K-Boon")
-  value = value.replace(/(?<!\p{L})(?:один|одна|1)\s*(?:кабун|k[\s-]*boon|к[\s-]*(?:бун|byn))(?!\p{L})/giu, '1000 BYN');
-  value = value.replace(/(?<!\p{L})(\d+)\s*(?:кабун|k[\s-]*boon|к[\s-]*(?:бун|byn))(?!\p{L})/giu, (_, n: string) => `${Number(n) * 1000} BYN`);
+  // Spoken Whisper slang/transliterations for BYN thousands ("1 к бун", "один кабун", "один ка-бун", "один K-Boon")
+  value = value.replace(/(?<!\p{L})(?:один|одна|1)\s*(?:ка[\s-]*бун|k[\s-]*boon|к[\s-]*(?:бун|byn))(?=[\s\-–—.,!?]|$)/giu, '1000 BYN ');
+  value = value.replace(/(?<!\p{L})(\d+)\s*(?:ка[\s-]*бун|k[\s-]*boon|к[\s-]*(?:бун|byn))(?=[\s\-–—.,!?]|$)/giu, (_, n: string) => `${Number(n) * 1000} BYN `);
+  value = value.replace(/(\d+\s*BYN)\s*[-–—]+\s*/giu, '$1 ');
   value = value.replace(/(?<=\d\s*)(?:бун|boon|bun)(?!\p{L})/giu, 'BYN');
 
   // Latin Whisper transliterations of Russian demo counterparties

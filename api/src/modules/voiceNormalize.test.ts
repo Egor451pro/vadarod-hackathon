@@ -41,5 +41,6 @@ test('accepts a transcript correction and rejects changed figures or negation', 
 test('normalizes Whisper BYN slang and Latin counterparty slips', () => {
   assert.equal(normalizeVoiceTranscript('Переведи один кабун OOO Astro.'), 'Переведи 1000 BYN ООО Астра.');
   assert.equal(normalizeVoiceTranscript('Переведи один K-Boon OOO Astro.'), 'Переведи 1000 BYN ООО Астра.');
+  assert.equal(normalizeVoiceTranscript('Переведи один ка-бун-ООО-а-льфа.'), 'Переведи 1000 BYN ООО Альфа.');
   assert.equal(normalizeVoiceTranscript('Переведи 2 к бун OOO Alpha'), 'Переведи 2000 BYN ООО Альфа');
 });
