@@ -13,7 +13,14 @@ import { registerVoiceRoutes } from './modules/voice.js';
 
 const __dirname = path.dirname(fileURLToPath(import.meta.url));
 
-export async function buildApp() {
+export type ServiceMode = 'all' | 'bank' | 'agent';
+
+export type BuildAppOptions = {
+  mode?: ServiceMode;
+};
+
+export async function buildApp(opts: BuildAppOptions = {}) {
+  const mode = opts.mode ?? config.SERVICE_MODE;
   const app = Fastify({
     logger: {
       level: process.env['LOG_LEVEL'] ?? 'info',
@@ -22,18 +29,14 @@ export async function buildApp() {
     genReqId: () => crypto.randomUUID(),
   });
 
-  // ── Decorators ───────────────────────────────────────────────────────────
-  // clientId placeholder – actual value set by requireAuth preHandler
   app.decorateRequest('clientId', 0);
 
-  // ── CORS ─────────────────────────────────────────────────────────────────
   await app.register(cors, {
     origin: config.WEB_ORIGIN ?? true,
     credentials: true,
     methods: ['GET', 'POST', 'PATCH', 'PUT', 'DELETE', 'OPTIONS'],
   });
 
-  // ── Error handler ────────────────────────────────────────────────────────
   app.setErrorHandler((error, _request, reply) => {
     if (error instanceof ApiError) {
       return reply.status(error.statusCode).send({
@@ -45,7 +48,6 @@ export async function buildApp() {
       });
     }
 
-    // Fastify validation error
     if (error !== null && typeof error === 'object' && 'validation' in error && (error as Record<string, unknown>)['validation']) {
       return reply.status(400).send({
         error: {
@@ -62,30 +64,50 @@ export async function buildApp() {
     });
   });
 
-  // ── Health ───────────────────────────────────────────────────────────────
-  app.get('/health', async () => ({ status: 'ok', ts: new Date().toISOString() }));
+  app.get('/health', async () => ({
+    status: 'ok',
+    mode,
+    ts: new Date().toISOString(),
+  }));
 
-  // ── Routes ───────────────────────────────────────────────────────────────
-  await app.register(registerAuthRoutes);
-  await app.register(registerBankRoutes, { prefix: '/api/v1' });
-  await app.register(registerAgentRoutes, { prefix: '/agent' });
-  await app.register(registerVoiceRoutes, { prefix: '/voice' });
+  const withBank = mode === 'all' || mode === 'bank';
+  const withAgent = mode === 'all' || mode === 'agent';
 
-  // Production: serve built web from api/public
-  const publicDir = path.resolve(__dirname, '../public');
-  if (fs.existsSync(publicDir)) {
-    await app.register(fastifyStatic, {
-      root: publicDir,
-      wildcard: false,
-    });
-    app.setNotFoundHandler((request, reply) => {
-      if (request.method === 'GET' && !request.url.startsWith('/api') && !request.url.startsWith('/agent') && !request.url.startsWith('/auth') && request.url !== '/me' && !request.url.startsWith('/audit') && request.url !== '/health') {
-        return reply.sendFile('index.html');
-      }
-      return reply.status(404).send({
-        error: { code: 'NOT_FOUND', message: 'Не найдено' },
+  if (withAgent) {
+    await app.register(registerAuthRoutes);
+  }
+  if (withBank) {
+    await app.register(registerBankRoutes, { prefix: '/api/v1' });
+  }
+  if (withAgent) {
+    await app.register(registerAgentRoutes, { prefix: '/agent' });
+    await app.register(registerVoiceRoutes, { prefix: '/voice' });
+  }
+
+  if (withAgent) {
+    const publicDir = path.resolve(__dirname, '../public');
+    if (fs.existsSync(publicDir)) {
+      await app.register(fastifyStatic, {
+        root: publicDir,
+        wildcard: false,
       });
-    });
+      app.setNotFoundHandler((request, reply) => {
+        if (
+          request.method === 'GET'
+          && !request.url.startsWith('/api')
+          && !request.url.startsWith('/agent')
+          && !request.url.startsWith('/auth')
+          && request.url !== '/me'
+          && !request.url.startsWith('/audit')
+          && request.url !== '/health'
+        ) {
+          return reply.sendFile('index.html');
+        }
+        return reply.status(404).send({
+          error: { code: 'NOT_FOUND', message: 'Не найдено' },
+        });
+      });
+    }
   }
 
   return app;

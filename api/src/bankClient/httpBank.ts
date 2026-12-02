@@ -240,12 +240,30 @@ export function createHttpBankDataSource(
 
     async getScheduledPayments(clientId) {
       if (!fallback) return [] as BankScheduledRecord[];
-      return fallback.getScheduledPayments(clientId);
+      const started = Date.now();
+      const rows = await fallback.getScheduledPayments(clientId);
+      opts.onCall?.({
+        method: 'GET',
+        path: '/db_fallback/scheduled_payments',
+        requestId: 'db_fallback',
+        status: 200,
+        ms: Date.now() - started,
+      });
+      return rows;
     },
 
     async getScheduledInflows(clientId) {
       if (!fallback) return [] as BankScheduledRecord[];
-      return fallback.getScheduledInflows(clientId);
+      const started = Date.now();
+      const rows = await fallback.getScheduledInflows(clientId);
+      opts.onCall?.({
+        method: 'GET',
+        path: '/db_fallback/scheduled_inflows',
+        requestId: 'db_fallback',
+        status: 200,
+        ms: Date.now() - started,
+      });
+      return rows;
     },
   };
 

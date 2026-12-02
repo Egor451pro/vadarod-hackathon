@@ -5,13 +5,15 @@
   "type": "module",
   "scripts": {
     "dev": "tsx watch src/server.ts",
+    "dev:bank": "tsx watch src/bankServer.ts",
     "build": "tsc -p tsconfig.json --noEmit",
-    "test": "node --import tsx --test tests/*.test.ts src/ai/nlu.test.ts src/ai/demo.test.ts src/ai/openai.memory.test.ts src/modules/voiceNormalize.test.ts src/bankClient/httpBank.test.ts src/modules/agent/pendingConfirmation.test.ts src/modules/bank/guard.test.ts src/modules/bank/payment-validation.test.ts src/gate/httpAgent.gate.test.ts src/gate/confirmSafety.gate.test.ts ../packages/shared/src/money.test.ts ../packages/shared/src/events.test.ts",
+    "test": "node --import tsx --test tests/*.test.ts src/ai/nlu.test.ts src/ai/demo.test.ts src/ai/openai.memory.test.ts src/modules/voiceNormalize.test.ts src/bankClient/httpBank.test.ts src/modules/agent/pendingConfirmation.test.ts src/modules/bank/guard.test.ts src/modules/bank/payment-validation.test.ts src/gate/httpAgent.gate.test.ts src/gate/confirmSafety.gate.test.ts src/gate/serviceMode.gate.test.ts ../packages/shared/src/money.test.ts ../packages/shared/src/events.test.ts",
     "test:report": "tsx scripts/run-test-report.ts",
     "db:migrate": "tsx src/db/migrate.ts",
     "db:seed": "tsx src/db/seed.ts",
     "verify:seed": "tsx scripts/verify-seed-quality.ts",
-    "start": "tsx src/server.ts"
+    "start": "tsx src/server.ts",
+    "start:bank": "tsx src/bankServer.ts"
   },
   "dependencies": {
     "@fastify/cors": "^11.0.0",

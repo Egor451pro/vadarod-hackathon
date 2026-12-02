@@ -17,9 +17,12 @@
 		reverse_proxy api:3000
 	}
 
+	handle /voice/* {
+		reverse_proxy api:3000
+	}
 
 	handle /api/* {
-		reverse_proxy api:3000
+		reverse_proxy bank:3001
 	}
 
 	handle {

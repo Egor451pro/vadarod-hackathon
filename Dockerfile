@@ -22,6 +22,6 @@ COPY --from=deps /app/package.json ./package.json
 COPY packages/shared ./packages/shared
 COPY api ./api
 COPY --from=build /app/web/dist ./api/public
-EXPOSE 3000
+EXPOSE 3000 3001
 WORKDIR /app/api
 CMD ["npx", "tsx", "src/server.ts"]

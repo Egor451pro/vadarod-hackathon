@@ -60,13 +60,13 @@ AI_PROVIDER=demo
 
 ```bash
 docker compose -f docker-compose.prod.yml up -d --wait db
-docker compose -f docker-compose.prod.yml build api
+docker compose -f docker-compose.prod.yml build bank api
 docker compose -f docker-compose.prod.yml run --rm --no-deps api ../node_modules/.bin/tsx src/db/migrate.ts
 docker compose -f docker-compose.prod.yml run --rm --no-deps api ../node_modules/.bin/tsx src/db/seed.ts
-docker compose -f docker-compose.prod.yml up -d api caddy
+docker compose -f docker-compose.prod.yml up -d bank api caddy
 ```
 
-Откройте **[http://localhost](http://localhost)**, выберите демо-клиента и нажмите **«ИИ агент»**. Готовность API проверяется по [`/health`](http://localhost/health). Для журнала запуска используйте `docker compose -f docker-compose.prod.yml logs -f api caddy`. Команда `docker compose -f docker-compose.prod.yml down` остановит контейнеры с сохранением данных.
+Откройте **[http://localhost](http://localhost)**, выберите демо-клиента и нажмите **«ИИ агент»**. Готовность API проверяется по [`/health`](http://localhost/health). Для журнала запуска используйте `docker compose -f docker-compose.prod.yml logs -f bank api caddy`. Команда `docker compose -f docker-compose.prod.yml down` остановит контейнеры с сохранением данных.
 
 ### DeepSeek и голос
 
@@ -74,10 +74,11 @@ docker compose -f docker-compose.prod.yml up -d api caddy
 |---|---|
 | `AI_PROVIDER=deepseek`, `DEEPSEEK_API_KEY` | Подключают DeepSeek для свободных ответов и выбора доступных карточек. Ключ задаётся на сервере. |
 | `VOICE_SERVICE_URL`, `VOICE_SERVICE_TOKEN` | Подключают отдельно развёрнутый голосовой сервис с `/transcribe` и `/tts`. URL должен быть доступен из контейнера API. |
-| `BANK_BASE_URL` | Адрес mock-банка для HTTP-адаптера агента. По умолчанию используется `http://127.0.0.1:3000` внутри API. |
+| `BANK_BASE_URL` | В prod Compose: `http://bank:3001`. Локально при `SERVICE_MODE=all` — loopback на тот же процесс. |
 | `CONFIRM_TEXT_ENABLED` | Жюри-default `false` (Variant A): текстовое/голосовое «да» **не** открывает OTP — только кнопка «Подтвердить». `true` включает UX-вариант B. |
+| `SERVICE_MODE` | `all` (локальный монолит), `bank` (`/api/v1`), `agent` (auth/agent/voice → HTTP bank). |
 
-Стандартный Compose поднимает веб и банковский сервер. Whisper и Silero подключаются отдельным голосовым сервисом. Для публичного HTTPS укажите домен в `API_DOMAIN`, установите соответствующий `WEB_ORIGIN` и направьте DNS на сервер. Caddy использует порты 80 и 443.
+Стандартный Compose поднимает **отдельные** сервисы `bank` и `api` (agent) за Caddy. Whisper и Silero — отдельный голосовой сервис. Для публичного HTTPS укажите домен в `API_DOMAIN`, установите `WEB_ORIGIN` и направьте DNS на сервер.
 
 ## Содержание
 
@@ -206,31 +207,29 @@ docker compose -f docker-compose.prod.yml up -d api caddy
 ```
 ┌──────────────────────────────────────────────────┐
 │ web/  — демо-экран + generative UI chat           │
-│ FAB → agent · trace · confirm/OTP · журнал       │
+│ FAB → agent · live SSE · confirm/OTP · журнал    │
 └────────────────────────┬─────────────────────────┘
-                         │ HTTPS, JWT
+                         │ HTTPS, JWT (Caddy)
 ┌────────────────────────▼─────────────────────────┐
-│ API agent (Fastify)                              │
-│ sessions · DemoAiProvider · confirm B + OTP      │
-│ HttpBankClient → loopback BANK_BASE_URL          │
+│ api (SERVICE_MODE=agent)                         │
+│ sessions · DemoAiProvider · confirm A + OTP      │
+│ HttpBankClient → BANK_BASE_URL                   │
 └───────────┬──────────────────────────┬───────────┘
             │ HTTP /api/v1             │ SQL
 ┌───────────▼──────────┐    ┌──────────▼───────────┐
-│ Bank routes /api/v1  │    │ PostgreSQL           │
-│ X-Request-ID · idem  │    │ documents · audit    │
-│ IBAN/UNP guards      │    │ pending_confirmation │
+│ bank (:3001)         │    │ PostgreSQL           │
+│ /api/v1 · guards     │    │ documents · audit    │
+│ X-Request-ID · idem  │    │ pending_confirmation │
 └──────────────────────┘    └──────────────────────┘
 
-        @vadarod/shared — типы, zod-схемы, статусы, money (kop), ошибки
+        @vadarod/shared — типы, zod, SSE events, money (kop)
 ```
 
-Catch-up: [`docs/PLAN-catch-up-vadarod_hack.md`](docs/PLAN-catch-up-vadarod_hack.md) ·
-ADR: [`docs/adr/001-http-bank-client.md`](docs/adr/001-http-bank-client.md) ·
+Parity: [`PLAN-parity-vadarod_hack.md`](PLAN-parity-vadarod_hack.md) ·
+ADR: [`docs/adr/001-http-bank-client.md`](docs/adr/001-http-bank-client.md), [`docs/adr/002-sse-events.md`](docs/adr/002-sse-events.md) ·
 сид: [`docs/QUALITY.md`](docs/QUALITY.md).
 
-Bank mock живёт **в том же Fastify** отдельным модулем. Агент ходит в него через
-внутренние tool-вызовы с контрактом `/api/v1/...` из материалов хакатона, чтобы
-цепочка была реалистичной и проверяемой вручную на демо.
+В Docker bank и agent — **разные контейнеры**. Локально `SERVICE_MODE=all` оставляет монолит для быстрой разработки.
 
 Права и safety — в коде API (как в picPac), не через RLS.
 
@@ -547,9 +546,11 @@ Web: phone-shell главного экрана + FAB чата.
 | `AI_*` | по провайдеру | URL / ключ / модель — только на сервере |
 | `VOICE_SERVICE_URL` | для голоса | Базовый URL внешнего STT/TTS (`/transcribe`, `/tts`) |
 | `VOICE_SERVICE_TOKEN` | нет | Bearer для voice upstream |
-| `PORT` | нет | Порт API, по умолчанию `3000` |
-| `BANK_BASE_URL` | нет | База HTTP-банка для агента; по умолчанию `http://127.0.0.1:$PORT` |
-| `CONFIRM_TEXT_ENABLED` | нет | `true` (B): текстовое «да» → OTP; `false` (A): только кнопка Confirm |
+| `PORT` | нет | Порт agent API, по умолчанию `3000` |
+| `BANK_PORT` | нет | Порт bank-сервиса, по умолчанию `3001` |
+| `BANK_BASE_URL` | нет | База HTTP-банка; в compose `http://bank:3001` |
+| `SERVICE_MODE` | нет | `all` \| `bank` \| `agent` |
+| `CONFIRM_TEXT_ENABLED` | нет | Jury default `false` (A, кнопка); `true` = UX B |
 | `WEB_ORIGIN` | нет | CORS для `web/` |
 
 Секреты не коммитятся. На сервере они задаются только в `.env` или в секретах окружения.

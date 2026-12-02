@@ -114,7 +114,8 @@ test('gate M01: repeat payment uses real HTTP /api/v1 chain with readable steps 
     assert.ok(calls.some((c) => c.startsWith('PATCH /api/v1/clients/1/documents/')));
     const trace = result.blocks.find((b) => b.type === 'trace');
     assert.ok(trace && trace.type === 'trace' && trace.steps.some((s) => s.title === 'Создание черновика платежа'));
-    assert.doesNotMatch(JSON.stringify(result.blocks), /HTTP [0-9]{3}|\/api\/v1/u);
+    assert.ok(trace.type === 'trace' && trace.steps.every((s) => !/HTTP [0-9]{3}/u.test(s.title)));
+    assert.ok(trace.type === 'trace' && trace.steps.some((s) => s.ref?.includes('/api/v1/')));
     assert.ok(result.bankHttpCalls?.some((call) => call.path.includes('/api/v1/')));
   } finally {
     globalThis.fetch = previous;

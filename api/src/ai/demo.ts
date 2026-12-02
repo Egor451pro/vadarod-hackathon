@@ -179,8 +179,9 @@ export class DemoAiProvider implements AiProvider {
     if (!ctx.authToken) {
       throw new BankUpstreamError(401, 'Authorization', 'Для банковских вызовов агента нужен JWT (authToken)');
     }
+    const bankPort = config.SERVICE_MODE === 'agent' ? config.BANK_PORT : config.PORT;
     return createHttpBankDataSource({
-      baseUrl: config.BANK_BASE_URL ?? defaultBankBaseUrl(config.PORT),
+      baseUrl: config.BANK_BASE_URL ?? defaultBankBaseUrl(bankPort),
       getToken: () => ctx.authToken!,
       getDemoBankError: () => (faults.api500 ? '500' : undefined),
       scheduledFallback: this.bank,
@@ -203,13 +204,21 @@ export class DemoAiProvider implements AiProvider {
     const bankHttpCalls = this.takeHttpCalls();
     if (!bankHttpCalls?.length) return response;
 
-    const traceSteps = bankHttpCalls.map((call, index) => ({
-      id: `bank-step-${index}`,
-      kind: 'api' as const,
-      title: bankActivityLabel(call.method, call.path),
-      summary: bankActivityResult(call.status),
-      status: call.status < 200 || call.status >= 300 ? 'error' as const : 'done' as const,
-    }));
+    const traceSteps = bankHttpCalls.map((call, index) => {
+      const fallback = call.path.includes('/db_fallback/');
+      return {
+        id: `bank-step-${index}`,
+        kind: fallback ? 'check' as const : 'api' as const,
+        title: fallback ? `DB fallback: ${call.path.replace('/db_fallback/', '')}` : bankActivityLabel(call.method, call.path),
+        summary: fallback ? 'schedule via Drizzle until HTTP routes exist' : bankActivityResult(call.status),
+        status: fallback
+          ? 'warn' as const
+          : call.status < 200 || call.status >= 300 ? 'error' as const : 'done' as const,
+        ref: `${call.method} ${call.path}`,
+        requestId: call.requestId,
+        ms: call.ms,
+      };
+    });
 
     const blocks = [...response.blocks];
     if (!blocks.some((block) => block.type === 'trace')) {
