@@ -2443,12 +2443,18 @@ body:has(.sheet-ios) {
   margin-top: 6px;
 }
 
+.doc-steps.doc-steps-4 {
+  grid-template-columns: repeat(4, minmax(0, 1fr));
+}
+
 .doc-step {
   display: grid;
   justify-items: center;
   gap: 4px;
   font-size: 11px;
+  text-align: center;
   color: var(--muted);
+  transition: color 240ms ease;
 }
 
 .doc-step-dot {
@@ -2456,6 +2462,7 @@ body:has(.sheet-ios) {
   height: 4px;
   border-radius: 999px;
   background: #e4ecef;
+  transition: background-color 280ms ease;
 }
 
 .doc-step.done {
@@ -2465,6 +2472,47 @@ body:has(.sheet-ios) {
 
 .doc-step.done .doc-step-dot {
   background: var(--teal);
+}
+
+.doc-step.active {
+  color: var(--teal-deep);
+  font-weight: 700;
+}
+
+.doc-step.active .doc-step-dot {
+  background: linear-gradient(90deg, var(--teal) 0%, #5eead4 50%, var(--teal) 100%);
+  background-size: 200% 100%;
+  animation: docStepPulse 1.4s ease-in-out infinite;
+}
+
+.doc-step.rejected {
+  color: #b42318;
+  font-weight: 600;
+}
+
+.doc-step.rejected .doc-step-dot {
+  background: #f04438;
+}
+
+.doc-live-note {
+  margin: 10px 0 0;
+  font-size: 12px;
+  color: var(--teal-deep);
+}
+
+@keyframes docStepPulse {
+  0% {
+    background-position: 100% 50%;
+    opacity: 0.78;
+  }
+  50% {
+    background-position: 0% 50%;
+    opacity: 1;
+  }
+  100% {
+    background-position: 100% 50%;
+    opacity: 0.78;
+  }
 }
 
 .demo-fault-box {
@@ -4647,4 +4695,284 @@ body:has(.sheet-ios) {
   background: var(--surface-soft);
   color: var(--ink);
   font-size: 14px;
+}
+
+/* === GenUI Cards: Counterparty 360, Period Compare, Obligations Checklist, Streaming Skeleton === */
+.cp-kpis,
+.compare-totals,
+.obligations-summary {
+  display: grid;
+  grid-template-columns: repeat(3, minmax(0, 1fr));
+  gap: 8px;
+  margin-bottom: 10px;
+}
+
+.compare-totals,
+.obligations-summary {
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+}
+
+.cp-kpi,
+.compare-col,
+.obligations-summary > div {
+  padding: 8px 10px;
+  border-radius: 12px;
+  background: var(--surface-soft);
+  border: 1px solid var(--line);
+  display: grid;
+  gap: 2px;
+}
+
+.cp-kpi .muted,
+.compare-col .muted,
+.obligations-summary .muted {
+  font-size: 11px;
+}
+
+.cp-kpi strong,
+.compare-col strong,
+.obligations-summary strong {
+  font-size: 13.5px;
+  font-variant-numeric: tabular-nums;
+}
+
+.cp-meta {
+  display: grid;
+  gap: 6px;
+  margin: 0;
+}
+
+.cp-meta > div {
+  display: grid;
+  gap: 1px;
+  padding-top: 6px;
+  border-top: 1px solid var(--line);
+}
+
+.cp-meta dt {
+  font-size: 11px;
+  color: var(--muted);
+}
+
+.cp-meta dd {
+  margin: 0;
+  font-size: 12.5px;
+  word-break: break-word;
+}
+
+.delta-pill,
+.delta-mini {
+  padding: 3px 9px;
+  border-radius: 999px;
+  font-size: 11.5px;
+  font-weight: 700;
+  font-variant-numeric: tabular-nums;
+  white-space: nowrap;
+}
+
+.delta-pill.up,
+.delta-mini.up {
+  background: rgba(240, 68, 56, 0.12);
+  color: #b42318;
+}
+
+.delta-pill.down,
+.delta-mini.down {
+  background: rgba(20, 166, 162, 0.14);
+  color: var(--teal-deep);
+}
+
+.delta-pill.flat,
+.delta-mini.flat {
+  background: var(--surface-soft);
+  color: var(--muted);
+}
+
+.compare-summary {
+  margin: 0 0 10px;
+  font-size: 12.5px;
+  color: var(--muted);
+}
+
+.compare-rows,
+.obligations-list {
+  list-style: none;
+  margin: 0;
+  padding: 0;
+  display: grid;
+  gap: 8px;
+}
+
+.compare-rows li,
+.obligation-row {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 10px;
+  padding: 8px 10px;
+  border-radius: 12px;
+  background: var(--surface-soft);
+  border: 1px solid var(--line);
+}
+
+.compare-row-main,
+.obligation-main {
+  display: grid;
+  gap: 2px;
+  min-width: 0;
+}
+
+.compare-row-main strong,
+.obligation-top strong {
+  font-size: 12.5px;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+
+.compare-row-main .muted,
+.obligation-main .muted {
+  font-size: 11.5px;
+}
+
+.obligations-bar {
+  width: 100%;
+  height: 7px;
+  border-radius: 999px;
+  background: #e4ecef;
+  overflow: hidden;
+  margin-bottom: 10px;
+}
+
+.obligations-bar-fill {
+  height: 100%;
+  border-radius: 999px;
+  background: var(--teal);
+  transition: width 420ms cubic-bezier(0.22, 1, 0.36, 1);
+}
+
+.obligations-bar-fill.warn {
+  background: #f79009;
+}
+
+.obligations-warn {
+  margin: 0 0 10px;
+  font-size: 12px;
+  font-weight: 600;
+  color: #b54708;
+}
+
+.obligation-top {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  flex-wrap: wrap;
+}
+
+.obligation-cat {
+  font-size: 10px;
+  font-weight: 700;
+  padding: 2px 6px;
+  border-radius: 6px;
+  background: rgba(20, 166, 162, 0.12);
+  color: var(--teal-deep);
+}
+
+.obligation-side {
+  display: grid;
+  justify-items: end;
+  gap: 4px;
+  flex-shrink: 0;
+}
+
+.obligation-side strong {
+  font-size: 13px;
+  font-variant-numeric: tabular-nums;
+}
+
+.obligation-status {
+  font-size: 10.5px;
+  font-weight: 700;
+  padding: 2px 7px;
+  border-radius: 999px;
+}
+
+.obligation-status.covered {
+  background: rgba(20, 166, 162, 0.14);
+  color: var(--teal-deep);
+}
+
+.obligation-status.tight {
+  background: rgba(247, 144, 9, 0.16);
+  color: #b54708;
+}
+
+.obligation-status.shortfall {
+  background: rgba(240, 68, 56, 0.14);
+  color: #b42318;
+}
+
+.obligation-draft-btn {
+  padding: 4px 9px !important;
+  font-size: 11px !important;
+  border-radius: 8px !important;
+}
+
+.genui-skeleton-card {
+  margin-top: 10px;
+  padding: 12px;
+  border-radius: 14px;
+  border: 1px solid var(--border-subtle);
+  background: var(--card);
+  display: grid;
+  gap: 8px;
+}
+
+.skel-metrics {
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  gap: 8px;
+}
+
+.skel-bar {
+  border-radius: 8px;
+  background: linear-gradient(90deg, rgba(16, 35, 42, 0.06) 25%, rgba(20, 166, 162, 0.16) 50%, rgba(16, 35, 42, 0.06) 75%);
+  background-size: 220% 100%;
+  animation: genuiShimmer 1.35s ease-in-out infinite;
+}
+
+.skel-title {
+  height: 14px;
+  width: 58%;
+}
+
+.skel-metric {
+  height: 36px;
+}
+
+.skel-line {
+  height: 10px;
+  width: 92%;
+}
+
+.skel-line.short {
+  width: 64%;
+}
+
+@keyframes genuiShimmer {
+  0% {
+    background-position: 100% 0;
+  }
+  100% {
+    background-position: -100% 0;
+  }
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .doc-step.active .doc-step-dot,
+  .skel-bar {
+    animation: none !important;
+  }
+  .obligations-bar-fill {
+    transition: none;
+  }
 }

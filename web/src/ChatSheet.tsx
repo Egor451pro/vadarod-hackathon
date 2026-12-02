@@ -1451,6 +1451,15 @@ export function ChatSheet({
                 <span className="typing-dots" aria-hidden="true"><span /><span /><span /></span>
                 <span className="muted">{busy}</span>
               </div>
+              <div className="genui-skeleton-card" aria-hidden="true">
+                <div className="skel-bar skel-title" />
+                <div className="skel-metrics">
+                  <div className="skel-bar skel-metric" />
+                  <div className="skel-bar skel-metric" />
+                </div>
+                <div className="skel-bar skel-line" />
+                <div className="skel-bar skel-line short" />
+              </div>
             </div>
           )}
 

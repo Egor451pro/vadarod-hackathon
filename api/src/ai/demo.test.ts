@@ -456,3 +456,98 @@ test('keeps session memory for short follow-ups after balance', async () => {
   assert.equal(expenses.intent, 'expenses');
   assert.equal(expensesRead, true);
 });
+
+test('emits counterparty_profile, period_compare and obligations_checklist GenUI blocks', async () => {
+  const docs = [
+    {
+      id: 101,
+      clientId: 1,
+      docType: 'PAYDOCBY',
+      statusId: 17041,
+      statusName: 'Исполнен',
+      statusColor: '#21A19A',
+      statusIcon: 'Success',
+      isFavorite: false,
+      serviceType: null,
+      customerCreatorId: null,
+      postClientCreatorId: 1,
+      acceptedAt: null,
+      attributes: [
+        { enumName: 'COMMON_COLUMNS_CONTRAGENT', value: 'ООО «Альфа-Трейд»' },
+        { enumName: 'COMMON_COLUMNS_AMOUNT', value: '1200.00' },
+        { enumName: 'COMMON_COLUMNS_DOC_DATE', value: '25.11.2026' },
+        { enumName: 'PAYMENT_PURPOSE', value: 'Оплата за товары' },
+      ],
+    },
+    {
+      id: 102,
+      clientId: 1,
+      docType: 'PAYDOCBY',
+      statusId: 17041,
+      statusName: 'Исполнен',
+      statusColor: '#21A19A',
+      statusIcon: 'Success',
+      isFavorite: false,
+      serviceType: null,
+      customerCreatorId: null,
+      postClientCreatorId: 1,
+      acceptedAt: null,
+      attributes: [
+        { enumName: 'COMMON_COLUMNS_CONTRAGENT', value: 'ООО «Альфа-Трейд»' },
+        { enumName: 'COMMON_COLUMNS_AMOUNT', value: '800.00' },
+        { enumName: 'COMMON_COLUMNS_DOC_DATE', value: '15.10.2026' },
+        { enumName: 'PAYMENT_PURPOSE', value: 'Доставка' },
+      ],
+    },
+  ] as BankDocumentRecord[];
+
+  const provider = new DemoAiProvider({
+    ...bank,
+    getAccounts: async () => [{
+      iban: 'BY02BPSB30121962750139330010',
+      clientId: 1,
+      currencyCode: '933',
+      currencyAlpha: 'BYN',
+      balance: '15000.00',
+    }],
+    getCounterparties: async () => [{
+      rowId: 1,
+      id: 'CP-1',
+      clientId: 1,
+      name: 'ООО «Альфа-Трейд»',
+      unp: '191234567',
+      account: 'BY18BPSB30124455667788990011',
+      bank: 'ОАО «Сбер Банк»',
+      bic: 'BPSBBY2X',
+    }],
+    getDocuments: async () => docs,
+    getScheduledPayments: async () => [],
+  });
+
+  const cpRes = await provider.respond(ctx, 'Покажи досье по Альфа');
+  assert.equal(cpRes.intent, 'counterparty_profile');
+  const cpBlock = cpRes.blocks.find((b) => b.type === 'counterparty_profile');
+  assert.ok(cpBlock);
+  if (cpBlock?.type === 'counterparty_profile') {
+    assert.equal(cpBlock.paymentsCount, 2);
+    assert.match(cpBlock.totalPaidByn, /2\s*000/);
+  }
+
+  const cmpRes = await provider.respond(ctx, 'Сравни периоды расходов');
+  assert.equal(cmpRes.intent, 'period_compare');
+  const cmpBlock = cmpRes.blocks.find((b) => b.type === 'period_compare');
+  assert.ok(cmpBlock);
+  if (cmpBlock?.type === 'period_compare') {
+    assert.equal(cmpBlock.direction, 'up');
+    assert.equal(cmpBlock.deltaPercent, 50);
+  }
+
+  const oblRes = await provider.respond(ctx, 'Налоговый чеклист ИП');
+  assert.equal(oblRes.intent, 'obligations_checklist');
+  const oblBlock = oblRes.blocks.find((b) => b.type === 'obligations_checklist');
+  assert.ok(oblBlock);
+  if (oblBlock?.type === 'obligations_checklist') {
+    assert.ok(oblBlock.items.length >= 2);
+    assert.equal(oblBlock.coveragePercent, 100);
+  }
+});

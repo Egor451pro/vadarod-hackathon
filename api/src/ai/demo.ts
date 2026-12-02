@@ -45,6 +45,9 @@ export type Intent =
   | 'balance'
   | 'search_ops'
   | 'expenses'
+  | 'counterparty_profile'
+  | 'period_compare'
+  | 'obligations_checklist'
   | 'repeat_payment'
   | 'create_payment'
   | 'forecast'
@@ -435,7 +438,12 @@ export class DemoAiProvider implements AiProvider {
       && intent === 'clarify'
       && isVagueContinuation(userMessage)
       && Boolean(lastBankingUserIntent(ctx.history));
-    if (!continuation && !requestedIntent && !skipKnowledge && intent !== 'runway' && isKnowledgeQuestion(userMessage, ctx.history)) {
+    const bypassKnowledge =
+      intent === 'runway' ||
+      intent === 'counterparty_profile' ||
+      intent === 'period_compare' ||
+      intent === 'obligations_checklist';
+    if (!continuation && !requestedIntent && !skipKnowledge && !bypassKnowledge && isKnowledgeQuestion(userMessage, ctx.history)) {
       return explainFromReferences(getKnowledgeReferences(userMessage, ctx.history));
     }
     const steps: string[] = [];
@@ -471,6 +479,15 @@ export class DemoAiProvider implements AiProvider {
               break;
             case 'expenses':
               response = await this.handleExpenses(effectiveCtx, userMessage, steps);
+              break;
+            case 'counterparty_profile':
+              response = await this.handleCounterpartyProfile(effectiveCtx, userMessage, steps);
+              break;
+            case 'period_compare':
+              response = await this.handlePeriodCompare(effectiveCtx, steps);
+              break;
+            case 'obligations_checklist':
+              response = await this.handleObligationsChecklist(effectiveCtx, steps);
               break;
             case 'repeat_payment': {
               const operation = /^повтори плат[её]ж по операции №(\d+)$/iu.exec(userMessage.trim());
@@ -1999,6 +2016,413 @@ export class DemoAiProvider implements AiProvider {
         assumptions: [],
       }]),
       intent: 'manage_rules',
+      explainSteps: steps,
+    };
+  }
+
+  private async handleCounterpartyProfile(ctx: AiContext, userMessage: string, steps: string[]): Promise<AiResponse> {
+    steps.push('Загрузка справочника контрагентов и истории операций');
+    const [cps, docs] = await Promise.all([
+      this.callBank(ctx, 'GET /api/v1/clients/{id}/counterparties', () => this.source().getCounterparties(ctx.clientId)),
+      this.callBank(ctx, 'GET /api/v1/clients/{id}/documents', () => this.source().getDocuments(ctx.clientId, { statusId: 17041, limit: 500 })),
+    ]);
+
+    if (!cps.length) {
+      return {
+        text: 'В справочнике пока нет контрагентов для карточки.',
+        blocks: [],
+        intent: 'counterparty_profile',
+        explainSteps: steps,
+      };
+    }
+
+    const bynDocs = docs.filter((d) => {
+      const curr = getAttr(d.attributes, 'COMMON_COLUMNS_CUSTOMER_CURRENCY_CODE');
+      return !curr || curr === '933';
+    });
+
+    const hint = extractCounterpartyHint(userMessage);
+    let chosen: BankCounterpartyRecord | undefined;
+    if (hint) {
+      const matched = cps.filter((c) => matchesCounterparty(c.name, hint));
+      const uniqueNames = new Set(matched.map((c) => c.name.trim().toLowerCase()));
+      if (uniqueNames.size > 1) {
+        steps.push(`Найдено ${uniqueNames.size} контрагента по запросу «${hint}»`);
+        return {
+          text: `Найдено несколько контрагентов по запросу «${hint}». Уточните название для карточки 360°:`,
+          blocks: withWhyButton([{ type: 'counterparties', items: mapCounterparties(matched) }]),
+          intent: 'counterparty_profile',
+          explainSteps: steps,
+        };
+      }
+      chosen = matched[0];
+      if (!chosen) {
+        steps.push(`Контрагент «${hint}» не найден в справочнике`);
+        return {
+          text: `Контрагент «${hint}» не найден в справочнике. Выберите получателя из списка:`,
+          blocks: withWhyButton([{ type: 'counterparties', items: mapCounterparties(cps.slice(0, 6)) }]),
+          intent: 'counterparty_profile',
+          explainSteps: steps,
+        };
+      }
+    } else {
+      const totalsKop = new Map<string, number>();
+      for (const d of bynDocs) {
+        const name = getAttr(d.attributes, 'COMMON_COLUMNS_CONTRAGENT').trim().toLowerCase();
+        if (!name) continue;
+        totalsKop.set(name, (totalsKop.get(name) ?? 0) + toKop(getAttr(d.attributes, 'COMMON_COLUMNS_AMOUNT') || '0'));
+      }
+      let bestCp = cps[0]!;
+      let bestKop = -1;
+      for (const cp of cps) {
+        const total = totalsKop.get(cp.name.trim().toLowerCase()) ?? 0;
+        if (total > bestKop) {
+          bestKop = total;
+          bestCp = cp;
+        }
+      }
+      chosen = bestCp;
+    }
+
+    const cpDocs = bynDocs
+      .filter((d) => matchesCounterparty(getAttr(d.attributes, 'COMMON_COLUMNS_CONTRAGENT'), chosen.name))
+      .sort((a, b) => {
+        const da = docDateToIso(getAttr(a.attributes, 'COMMON_COLUMNS_DOC_DATE')) ?? '';
+        const db = docDateToIso(getAttr(b.attributes, 'COMMON_COLUMNS_DOC_DATE')) ?? '';
+        return db.localeCompare(da) || b.id - a.id;
+      });
+
+    let totalPaidKop = 0;
+    for (const d of cpDocs) {
+      totalPaidKop += toKop(getAttr(d.attributes, 'COMMON_COLUMNS_AMOUNT') || '0');
+    }
+    const paymentsCount = cpDocs.length;
+    const avgCheckKop = paymentsCount > 0 ? Math.round(totalPaidKop / paymentsCount) : 0;
+    const latest = cpDocs[0];
+    const latestKop = latest ? toKop(getAttr(latest.attributes, 'COMMON_COLUMNS_AMOUNT') || '0') : 0;
+
+    steps.push(`Собрано досье по ${chosen.name}: платежей ${paymentsCount}, оборот ${formatByn(fromKop(totalPaidKop))}`);
+
+    return {
+      text: paymentsCount > 0
+        ? `Карточка 360° по контрагенту ${chosen.name}: всего оплачено ${formatByn(fromKop(totalPaidKop))} за ${paymentsCount} платёж(ей), средний чек ${formatByn(fromKop(avgCheckKop))}.`
+        : `Карточка 360° по контрагенту ${chosen.name}: исполненных платежей в истории пока нет.`,
+      blocks: withWhyButton([
+        {
+          type: 'counterparty_profile',
+          name: chosen.name,
+          unp: chosen.unp,
+          account: chosen.account,
+          bank: chosen.bank,
+          bic: chosen.bic,
+          totalPaidByn: formatByn(fromKop(totalPaidKop)),
+          paymentsCount,
+          avgCheckByn: formatByn(fromKop(avgCheckKop)),
+          lastPaymentDate: latest ? (getAttr(latest.attributes, 'COMMON_COLUMNS_DOC_DATE') || undefined) : undefined,
+          lastPaymentId: latest?.id,
+          lastPaymentAmountByn: latest ? formatByn(fromKop(latestKop)) : undefined,
+          lastPurpose: latest ? (getAttr(latest.attributes, 'PAYMENT_PURPOSE') || undefined) : undefined,
+        },
+        {
+          type: 'actions',
+          buttons: [
+            {
+              id: `message:Повтори последний платёж ${chosen.name}`,
+              label: 'Повторить платёж',
+              style: 'primary',
+              action: { type: 'message', text: `Повтори последний платёж ${chosen.name}` },
+            },
+            {
+              id: 'message:Сравни периоды расходов',
+              label: 'Сравнить периоды',
+              style: 'secondary',
+              action: { type: 'message', text: 'Сравни периоды расходов' },
+            },
+          ],
+        },
+      ]),
+      intent: 'counterparty_profile',
+      explainSteps: steps,
+    };
+  }
+
+  private async handlePeriodCompare(ctx: AiContext, steps: string[]): Promise<AiResponse> {
+    steps.push('Сбор исполненных платежей для сравнения периодов');
+    const docs = await this.callBank(ctx, 'GET /api/v1/clients/{id}/documents', () =>
+      this.source().getDocuments(ctx.clientId, { statusId: 17041, limit: 500 }),
+    );
+    const dated = docs
+      .map((d) => {
+        const curr = getAttr(d.attributes, 'COMMON_COLUMNS_CUSTOMER_CURRENCY_CODE');
+        const iso = docDateToIso(getAttr(d.attributes, 'COMMON_COLUMNS_DOC_DATE'));
+        const kop = toKop(getAttr(d.attributes, 'COMMON_COLUMNS_AMOUNT') || '0');
+        const cp = getAttr(d.attributes, 'COMMON_COLUMNS_CONTRAGENT') || 'Прочее';
+        return { curr, iso, kop, cp };
+      })
+      .filter((row) => (!row.curr || row.curr === '933') && row.iso && row.kop > 0)
+      .sort((a, b) => b.iso!.localeCompare(a.iso!));
+
+    if (dated.length < 2) {
+      return {
+        text: 'Для сравнения периодов нужно минимум два исполненных платежа в BYN.',
+        blocks: withWhyButton([]),
+        intent: 'period_compare',
+        explainSteps: steps,
+      };
+    }
+
+    const latestIso = dated[0]!.iso!;
+    const currentFrom = addDays(latestIso, -29);
+    const prevFrom = addDays(currentFrom, -30);
+    let currentRows = dated.filter((r) => r.iso! >= currentFrom);
+    let previousRows = dated.filter((r) => r.iso! >= prevFrom && r.iso! < currentFrom);
+    let currentLabel = `${currentFrom.slice(5)} — ${latestIso.slice(5)}`;
+    let previousLabel = `${prevFrom.slice(5)} — ${addDays(currentFrom, -1).slice(5)}`;
+
+    if (previousRows.length === 0) {
+      const mid = Math.ceil(dated.length / 2);
+      currentRows = dated.slice(0, mid);
+      previousRows = dated.slice(mid);
+      const cMin = currentRows[currentRows.length - 1]!.iso!.slice(5);
+      const cMax = currentRows[0]!.iso!.slice(5);
+      const pMin = previousRows[previousRows.length - 1]!.iso!.slice(5);
+      const pMax = previousRows[0]!.iso!.slice(5);
+      currentLabel = cMin === cMax ? cMax : `${cMin} — ${cMax}`;
+      previousLabel = pMin === pMax ? pMax : `${pMin} — ${pMax}`;
+    }
+
+    const sumKop = (rows: typeof dated) => rows.reduce((s, r) => s + r.kop, 0);
+    const currentTotalKop = sumKop(currentRows);
+    const previousTotalKop = sumKop(previousRows);
+    const deltaKop = currentTotalKop - previousTotalKop;
+    const deltaPercent = previousTotalKop > 0
+      ? Math.round((deltaKop * 100) / previousTotalKop)
+      : (currentTotalKop > 0 ? 100 : 0);
+    const direction: 'up' | 'down' | 'flat' = deltaKop > 0 ? 'up' : deltaKop < 0 ? 'down' : 'flat';
+
+    const byCp = new Map<string, { cur: number; prev: number }>();
+    for (const r of currentRows) {
+      const entry = byCp.get(r.cp) ?? { cur: 0, prev: 0 };
+      entry.cur += r.kop;
+      byCp.set(r.cp, entry);
+    }
+    for (const r of previousRows) {
+      const entry = byCp.get(r.cp) ?? { cur: 0, prev: 0 };
+      entry.prev += r.kop;
+      byCp.set(r.cp, entry);
+    }
+
+    const items = [...byCp.entries()]
+      .sort((a, b) => (b[1].cur + b[1].prev) - (a[1].cur + a[1].prev))
+      .slice(0, 5)
+      .map(([label, { cur, prev }]) => {
+        const dPct = prev > 0 ? Math.round(((cur - prev) * 100) / prev) : (cur > 0 ? 100 : 0);
+        return {
+          label: label.slice(0, 26),
+          currentByn: formatByn(fromKop(cur)),
+          previousByn: formatByn(fromKop(prev)),
+          deltaPercent: dPct,
+        };
+      });
+
+    const absDeltaStr = formatByn(fromKop(Math.abs(deltaKop)));
+    const sign = deltaKop > 0 ? '+' : deltaKop < 0 ? '−' : '';
+    const summary = direction === 'flat'
+      ? `Расходы не изменились по сравнению с прошлым отрезком (${formatByn(fromKop(currentTotalKop))}).`
+      : direction === 'up'
+        ? `Расходы выросли на ${absDeltaStr} (+${deltaPercent}%): ${currentRows.length} оп. против ${previousRows.length} оп. ранее.`
+        : `Расходы снизились на ${absDeltaStr} (${deltaPercent}%): ${currentRows.length} оп. против ${previousRows.length} оп. ранее.`;
+
+    steps.push(`Текущий период (${currentLabel}): ${formatByn(fromKop(currentTotalKop))}`, `Предыдущий период (${previousLabel}): ${formatByn(fromKop(previousTotalKop))}`);
+
+    return {
+      text: `${summary} Детализация по ключевым контрагентам — в карточке ниже.`,
+      blocks: withWhyButton([
+        {
+          type: 'period_compare',
+          title: 'Сравнение периодов расходов',
+          currentLabel,
+          previousLabel,
+          currentTotalByn: formatByn(fromKop(currentTotalKop)),
+          previousTotalByn: formatByn(fromKop(previousTotalKop)),
+          deltaByn: `${sign}${absDeltaStr}`,
+          deltaPercent,
+          direction,
+          summary,
+          items,
+        },
+        {
+          type: 'actions',
+          buttons: [
+            {
+              id: 'message:Покажи расходы',
+              label: 'Все расходы',
+              style: 'secondary',
+              action: { type: 'message', text: 'Покажи расходы' },
+            },
+            {
+              id: 'message:Налоговый чеклист ИП',
+              label: 'Налоговый чеклист',
+              style: 'primary',
+              action: { type: 'message', text: 'Налоговый чеклист ИП' },
+            },
+          ],
+        },
+      ]),
+      intent: 'period_compare',
+      explainSteps: steps,
+    };
+  }
+
+  private async handleObligationsChecklist(ctx: AiContext, steps: string[]): Promise<AiResponse> {
+    steps.push('Проверка остатков BYN, истории расходов и графика списаний');
+    const bank = this.source();
+    const [accs, docs, scheduled] = await Promise.all([
+      this.callBank(ctx, 'GET /api/v1/clients/{id}/accounts', () => bank.getAccounts(ctx.clientId)),
+      this.callBank(ctx, 'GET /api/v1/clients/{id}/documents', () => bank.getDocuments(ctx.clientId, { statusId: 17041, limit: 200 })),
+      bank.getScheduledPayments(ctx.clientId),
+    ]);
+
+    const bynAccs = deduplicateAccounts(accs).filter((a) => a.currencyAlpha === 'BYN');
+    const balanceKop = bynAccs.reduce((sum, a) => sum + toKop(a.balance || '0'), 0);
+    const today = minskIsoDay(new Date());
+
+    const bynDocs = docs.filter((d) => {
+      const curr = getAttr(d.attributes, 'COMMON_COLUMNS_CUSTOMER_CURRENCY_CODE');
+      return !curr || curr === '933';
+    });
+    const recentTurnoverKop = bynDocs.slice(0, 10).reduce((s, d) => s + toKop(getAttr(d.attributes, 'COMMON_COLUMNS_AMOUNT') || '0'), 0);
+    const taxKop = Math.max(toKop('420.00'), Math.round(recentTurnoverKop * 0.06));
+    const fsznKop = Math.max(toKop('285.00'), Math.round(taxKop * 0.65));
+
+    const candidates: Array<{
+      id: string;
+      title: string;
+      counterparty: string;
+      dueDate: string;
+      kop: number;
+      category: 'tax' | 'social' | 'rent' | 'supplier';
+    }> = [
+      {
+        id: 'obl-tax',
+        title: 'Налог УСН за квартал',
+        counterparty: 'ИМНС по г. Минску',
+        dueDate: addDays(today, 7),
+        kop: taxKop,
+        category: 'tax',
+      },
+      {
+        id: 'obl-fszn',
+        title: 'Взносы в ФСЗН',
+        counterparty: 'ФСЗН',
+        dueDate: addDays(today, 14),
+        kop: fsznKop,
+        category: 'social',
+      },
+    ];
+
+    const scheduledUpcoming = scheduled
+      .filter((s) => s.date >= today)
+      .sort((a, b) => a.date.localeCompare(b.date))
+      .slice(0, 2);
+    for (const s of scheduledUpcoming) {
+      candidates.push({
+        id: `obl-sched-${s.id}`,
+        title: s.purpose || 'Регулярный платёж',
+        counterparty: s.counterpartyName,
+        dueDate: s.date,
+        kop: toKop(s.amount || '0'),
+        category: /аренд/iu.test(s.purpose) ? 'rent' : 'supplier',
+      });
+    }
+
+    if (scheduledUpcoming.length === 0 && bynDocs.length > 0) {
+      const topDoc = bynDocs[0]!;
+      const cp = getAttr(topDoc.attributes, 'COMMON_COLUMNS_CONTRAGENT') || 'Поставщик';
+      const kop = toKop(getAttr(topDoc.attributes, 'COMMON_COLUMNS_AMOUNT') || '0');
+      if (kop > 0) {
+        candidates.push({
+          id: `obl-cp-${topDoc.id}`,
+          title: getAttr(topDoc.attributes, 'PAYMENT_PURPOSE') || 'Оплата поставщику',
+          counterparty: cp,
+          dueDate: addDays(today, 10),
+          kop,
+          category: /аренд/iu.test(getAttr(topDoc.attributes, 'PAYMENT_PURPOSE')) ? 'rent' : 'supplier',
+        });
+      }
+    }
+
+    candidates.sort((a, b) => a.dueDate.localeCompare(b.dueDate));
+
+    let remainingKop = balanceKop;
+    const tightThresholdKop = Math.round(balanceKop * 0.15);
+    const items = candidates.map((item) => {
+      remainingKop -= item.kop;
+      const status: 'covered' | 'tight' | 'shortfall' = remainingKop < 0
+        ? 'shortfall'
+        : remainingKop < tightThresholdKop
+          ? 'tight'
+          : 'covered';
+      const amountByn = formatByn(fromKop(item.kop));
+      const draftPrompt = item.category === 'tax' || item.category === 'social'
+        ? `Переведи ${item.counterparty} ${fromKop(item.kop)} BYN за ${item.title}`
+        : `Повтори последний платёж ${item.counterparty}`;
+      return {
+        id: item.id,
+        title: item.title,
+        counterparty: item.counterparty,
+        dueDate: formatMinskDate(new Date(item.dueDate + 'T12:00:00Z')),
+        amountByn,
+        category: item.category,
+        status,
+        draftPrompt,
+      };
+    });
+
+    const totalObligationsKop = candidates.reduce((s, c) => s + c.kop, 0);
+    const shortfallKop = Math.max(0, totalObligationsKop - balanceKop);
+    const coveragePercent = totalObligationsKop > 0
+      ? Math.min(100, Math.round((balanceKop * 100) / totalObligationsKop))
+      : 100;
+
+    steps.push(
+      `Доступно на счетах BYN: ${formatByn(fromKop(balanceKop))}`,
+      `Сумма обязательных платежей: ${formatByn(fromKop(totalObligationsKop))} (покрытие ${coveragePercent}%)`,
+    );
+
+    return {
+      text: shortfallKop > 0
+        ? `Чеклист обязательных платежей ИП на ${formatByn(fromKop(totalObligationsKop))}. Текущего остатка не хватает на ${formatByn(fromKop(shortfallKop))} — отмечено в чеклисте.`
+        : `Чеклист обязательных платежей ИП на ${formatByn(fromKop(totalObligationsKop))}: текущий остаток ${formatByn(fromKop(balanceKop))} полностью покрывает все ближайшие списания.`,
+      blocks: withWhyButton([
+        {
+          type: 'obligations_checklist',
+          title: 'Обязательные платежи ИП',
+          balanceByn: formatByn(fromKop(balanceKop)),
+          totalObligationsByn: formatByn(fromKop(totalObligationsKop)),
+          coveragePercent,
+          shortfallByn: shortfallKop > 0 ? formatByn(fromKop(shortfallKop)) : undefined,
+          items,
+        },
+        {
+          type: 'actions',
+          buttons: [
+            {
+              id: 'message:Покажи календарь кэша',
+              label: 'Календарь кэша',
+              style: 'secondary',
+              action: { type: 'message', text: 'Покажи календарь кэша' },
+            },
+            {
+              id: 'message:Прогноз на 30 дней',
+              label: 'Прогноз на 30 дней',
+              style: 'secondary',
+              action: { type: 'message', text: 'Прогноз на 30 дней' },
+            },
+          ],
+        },
+      ]),
+      intent: 'obligations_checklist',
       explainSteps: steps,
     };
   }
